@@ -37,20 +37,30 @@ final class ReviewsScreenModel: ObservableObject {
 
     func load() async {
         guard !slug.isEmpty else { loading = false; error = "Нет данных заведения"; return }
-        loading = true; error = nil
+        // Возврат на экран (после видео отзыва, pop): отзывы уже показаны —
+        // обновляем тихо, без скелетона и без сброса догруженных страниц.
+        let shown = !loading && error == nil && !reviews.isEmpty
+        if !shown { loading = true; error = nil }
         gen += 1
         let myGen = gen
-        page = 1; hasMore = false; moreFailed = false; loadingMore = false
+        loadingMore = false
+        if !shown { page = 1; hasMore = false; moreFailed = false }
         do {
             let p: Page<Review> = try await API.shared.page("api/v1/shops/\(slug)/reviews")
             guard myGen == gen else { return }
-            reviews = p.items
-            hasMore = p.hasMore && !p.items.isEmpty
+            if shown && page > 1 && !p.items.contains(where: { $0.serverId == nil }) && !reviews.contains(where: { $0.serverId == nil }) {
+                let ids = Set(p.items.compactMap(\.serverId))
+                reviews = p.items + reviews.filter { !ids.contains($0.serverId!) }
+            } else {
+                reviews = p.items
+                page = 1; moreFailed = false
+                hasMore = p.hasMore && !p.items.isEmpty
+            }
         } catch is CancellationError {
         } catch {
-            self.error = error.localizedDescription
+            if myGen == gen && !shown { self.error = error.localizedDescription }
         }
-        loading = false
+        if myGen == gen { loading = false }
     }
 
     /// Следующая страница. Пустая страница = конец; дубли по id отбрасываем.

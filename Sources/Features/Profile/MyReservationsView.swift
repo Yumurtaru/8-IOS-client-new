@@ -118,7 +118,7 @@ struct MyReservationsView: View {
             }
         }
         .task { await load() }
-        .refreshable { await load() }
+        .refreshable { await load(full: true) }
         .confirmationDialog("Отменить бронь?",
                             isPresented: Binding(get: { askCancel != nil }, set: { if !$0 { askCancel = nil } }),
                             titleVisibility: .visible) {
@@ -229,7 +229,8 @@ struct MyReservationsView: View {
 
     // MARK: Загрузка
 
-    private func load() async {
+    /// full: «потяни-обнови» — как раньше, всё заново с первой страницы.
+    private func load(full: Bool = false) async {
         guard Session.shared.isLoggedIn else { return }
         gen += 1
         let my = gen
@@ -238,9 +239,17 @@ struct MyReservationsView: View {
             let p: Page<MyReservation> = try await API.shared.page(
                 "api/v1/profile/reservations", query: ["page": "1", "per_page": "20"])
             if my != gen || Task.isCancelled { return }
-            rows = MyReservationsLogic.merge([], MyReservationsLogic.valid(p.items))
-            hasMore = p.hasMore
-            nextPage = 2
+            if !full, nextPage > 2, let shown = rows {
+                // Уже листали дальше первой страницы (возврат на экран): свежая первая
+                // страница в приоритете, догруженное ниже не выбрасываем.
+                let fresh = MyReservationsLogic.valid(p.items)
+                let ids = Set(fresh.map(\.rowId))
+                rows = MyReservationsLogic.merge(fresh, shown.filter { !ids.contains($0.rowId) })
+            } else {
+                rows = MyReservationsLogic.merge([], MyReservationsLogic.valid(p.items))
+                hasMore = p.hasMore
+                nextPage = 2
+            }
             error = nil
         } catch {
             if my != gen || Task.isCancelled { return }

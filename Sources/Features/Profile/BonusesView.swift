@@ -18,6 +18,8 @@ struct BonusesView: View {
     @State private var balances: [BonusShopBalance] = []
     @State private var history: [BonusTx] = []
     @State private var loading = true
+    /// Поколение загрузки: устаревший ответ (reload/догрузка) не применяем.
+    @State private var gen = 0
     @State private var error: String?
     // П-23.2: история постранично (meta.has_more); старый сервер — одна страница.
     @State private var historyPage = 1
@@ -171,9 +173,15 @@ struct BonusesView: View {
     // MARK: Данные
 
     private func load() async {
-        loading = true; error = nil
+        // Возврат на экран (pop, смена таба): данные уже показаны — обновляем тихо,
+        // без скелетона и без сброса догруженных страниц истории.
+        let shown = !loading && error == nil && !(balances.isEmpty && history.isEmpty)
+        gen &+= 1
+        let my = gen
+        if !shown { loading = true; error = nil }
         do {
-            balances = try await API.shared.list("api/v1/profile/bonuses")
+            let fresh: [BonusShopBalance] = try await API.shared.list("api/v1/profile/bonuses")
+            guard my == gen else { return }
             // История — best-effort: её отсутствие не должно ронять экран.
             // П-23.2: первая страница + признак has_more (нет meta — страниц больше нет).
             var p: Page<BonusTx>? = nil
@@ -185,19 +193,36 @@ struct BonusesView: View {
             } catch {
                 histFailed = (error as? APIError)?.errorDescription ?? "Не удалось загрузить историю бонусов"
             }
+            guard my == gen else { return }
+            if shown && (p == nil || histFailed != nil) {
+                // Тихое обновление не удалось по истории: балансы свежие, историю не трогаем.
+                balances = fresh
+                return
+            }
+            balances = fresh
             // Паритет с Android: истории нет и балансов нет — это ошибка, а не
             // «Бонусов пока нет» (без связи человек решал, что баллы пропали).
             if let hf = histFailed, balances.isEmpty { self.error = hf }
             historyError = balances.isEmpty ? nil : histFailed
-            history = p?.items ?? []
-            historyPage = 1
-            historyMoreFailed = false
-            historyHasMore = (p?.hasMore ?? false) && !(p?.items.isEmpty ?? true)
+            let items = p?.items ?? []
+            if shown && historyPage > 1 && !items.contains(where: { $0.id == nil }) && !history.contains(where: { $0.id == nil }) {
+                // Уже листали историю дальше первой страницы: свежую первую страницу
+                // ставим сверху, догруженное ниже не выбрасываем.
+                let ids = Set(items.compactMap(\.id))
+                history = items + history.filter { !ids.contains($0.id!) }
+            } else {
+                history = items
+                historyPage = 1
+                historyMoreFailed = false
+                historyHasMore = (p?.hasMore ?? false) && !items.isEmpty
+            }
         } catch is CancellationError {
         } catch {
-            self.error = (error as? APIError)?.errorDescription ?? "Не удалось загрузить"
+            if my == gen && !shown {
+                self.error = (error as? APIError)?.errorDescription ?? "Не удалось загрузить"
+            }
         }
-        loading = false
+        if my == gen { loading = false }
     }
 
     /// П-23.2: следующая страница истории. Пустая страница = конец; дубли по id
@@ -208,15 +233,17 @@ struct BonusesView: View {
         defer { historyLoadingMore = false }
         let next = historyPage + 1
         historyMoreFailed = false
+        let my = gen
         let p: Page<BonusTx>
         do {
             p = try await API.shared.page("api/v1/profile/bonuses/history", query: ["page": String(next)])
         } catch is CancellationError {
             return
         } catch {
-            historyMoreFailed = true
+            if my == gen { historyMoreFailed = true }
             return
         }
+        guard my == gen else { return }
         let known = Set(history.compactMap(\.id))
         history += p.items.filter { $0.id == nil || !known.contains($0.id!) }
         historyPage = next

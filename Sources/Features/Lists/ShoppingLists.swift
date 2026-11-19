@@ -549,14 +549,18 @@ final class ShoppingListViewModel: ObservableObject {
     /// Счётчик правок: ответ на устаревшую правку состав не перезаписывает.
     private var gen = 0
     private var saveTask: Task<Void, Never>?
+    /// Правка ждёт отправки (пауза 450 мс) или летит на сервер: свежий ответ GET состав не перезаписывает.
+    private var dirty = false
 
     init(id: Int) { self.id = id }
 
     func load() async {
+        let g = gen
         do {
             let c: ShoppingListCard = try await API.shared.get("api/v1/shopping-lists/\(id)", fresh: true)
             card = c
-            items = c.items ?? []
+            // Пока правка не ушла (или ушла после запроса), старый состав с сервера не применяем.
+            if g == gen && !dirty { items = c.items ?? [] }
             error = nil
         } catch is CancellationError {
         } catch {
@@ -568,6 +572,7 @@ final class ShoppingListViewModel: ObservableObject {
     func push(_ next: [ShoppingListItem]) {
         items = next
         gen += 1
+        dirty = true
         let my = gen
         saveTask?.cancel()
         // Сильная ссылка на vm (не weak): ушли с экрана в паузу 450 мс — vm уничтожился бы и правка потерялась.
@@ -582,10 +587,13 @@ final class ShoppingListViewModel: ObservableObject {
                 if my == vm.gen {
                     vm.card = r
                     if let it = r.items { vm.items = it }
+                    vm.dirty = false
                 }
             } catch is CancellationError {
+                if my == vm.gen { vm.dirty = false }
             } catch {
                 if my == vm.gen {
+                    vm.dirty = false
                     vm.toast = ListsLogic.message(error, "Не удалось сохранить изменения")
                     await vm.load()
                 }

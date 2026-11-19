@@ -94,8 +94,10 @@ final class OrderDetailViewModel: ObservableObject {
         loading = true
         async let t: TrackData?   = try? await API.shared.get("api/v1/orders/\(id)/track")
         do {
+            let g = orderGen
             let o: OrderDetail = try await API.shared.get("api/v1/orders/\(id)")
-            order = o
+            // Ответ, начатый до действия (reload после отмены), свежий заказ не затирает.
+            if g == orderGen { order = o; orderGen &+= 1 }
             loadError = nil
         } catch is CancellationError {
         } catch {

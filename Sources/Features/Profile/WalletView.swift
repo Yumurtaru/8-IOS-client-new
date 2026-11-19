@@ -39,19 +39,39 @@ final class WalletViewModel: ObservableObject {
     @Published var moreFailed = false
     private var page = 1
 
-    func load() async {
+    /// Поколение загрузки: ответ догрузки, ушедший до обновления, не применяем.
+    private var gen = 0
+
+    /// full: «потяни-обнови» — как раньше, всё заново с первой страницы.
+    func load(full: Bool = false) async {
+        gen &+= 1
+        let my = gen
         do {
             let r: WalletPage = try await API.shared.get("api/v1/wallet")
-            info = r.info
-            page = 1
-            hasMore = r.hasMore && !(r.info.transactions ?? []).isEmpty
-            moreFailed = false
+            guard my == gen else { return }
+            let freshTx = r.info.transactions ?? []
+            let oldTx = info?.transactions ?? []
+            if !full && page > 1 && !freshTx.contains(where: { $0.id == nil }) && !oldTx.contains(where: { $0.id == nil }) {
+                // Возврат на экран после «Показать ещё»: баланс и шапка свежие,
+                // первую страницу обновляем, догруженное ниже не выбрасываем.
+                var merged = r.info
+                let ids = Set(freshTx.compactMap { $0.id })
+                merged.transactions = freshTx + oldTx.filter { !ids.contains($0.id!) }
+                info = merged
+            } else {
+                info = r.info
+                page = 1
+                hasMore = r.hasMore && !freshTx.isEmpty
+                moreFailed = false
+            }
             error = nil
         } catch is CancellationError {
         } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить"
+            if my == gen, info == nil {
+                self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить"
+            }
         }
-        loading = false
+        if my == gen { loading = false }
     }
 
     /// Следующая страница истории (page=N). Дубли на стыке страниц (новая
@@ -61,8 +81,10 @@ final class WalletViewModel: ObservableObject {
         loadingMore = true
         defer { loadingMore = false }
         let next = page + 1
+        let my = gen
         do {
             let r: WalletPage = try await API.shared.get("api/v1/wallet", query: ["page": String(next)])
+            guard my == gen else { return }
             let old = info?.transactions ?? []
             let seen = Set(old.compactMap { $0.id })
             let fresh = (r.info.transactions ?? []).filter { t in t.id.map { !seen.contains($0) } ?? true }
@@ -72,7 +94,7 @@ final class WalletViewModel: ObservableObject {
             moreFailed = false
         } catch is CancellationError {
         } catch {
-            moreFailed = true
+            if my == gen { moreFailed = true }
         }
     }
 
@@ -347,7 +369,7 @@ struct WalletView: View {
             .padding(.top, YMSpace.sm)
             .padding(.bottom, YMSpace.xxxl)
         }
-        .refreshable { await vm.load() }
+        .refreshable { await vm.load(full: true) }
         .confirmationDialog("Платёж ещё проверяется", isPresented: $confirmNewTopup, titleVisibility: .visible) {
             Button("Новое пополнение") { showTopup = true }
             Button("Подождать", role: .cancel) {}
