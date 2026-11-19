@@ -599,6 +599,7 @@ struct AdFormView: View {
                     }
                 }
                 TextField("Адрес или район (необязательно)", text: $vm.address)
+                    .ymMaxLength($vm.address, 255)
             }
 
             Section("Фотографии") {

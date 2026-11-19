@@ -29,23 +29,34 @@ final class LodgingTripsVM: ObservableObject {
     private var epoch = 0
     private let perPage = 100   // максимум сервера — как до постраничной загрузки (без параметров отдавал до 100)
 
-    func load() async {
-        loading = true
+    /// full: первый показ, «потяни-обнови», после отмены — всё заново с первой страницы.
+    /// Не full (возврат на экран) и поездки уже показаны — тихо: первая страница сливается сверху,
+    /// догруженное и «Показать ещё» не сбрасываются, крутилки нет.
+    func load(full: Bool = true) async {
+        let silent = !full && !trips.isEmpty
+        if !silent { loading = true }
         epoch += 1
+        let my = epoch
         loadingMore = false
         // Отмена обновления жестом раньше опустошала список поездок (try? → []).
         do {
             let p = try await API.shared.lodgingTripsPage(page: 1, perPage: perPage)
-            trips = p.items
-            page = 1
-            hasMore = p.hasMore && !p.items.isEmpty
-            moreFailed = false
+            guard my == epoch else { return }
+            if silent {
+                let ids = Set(p.items.map(\.identifier))
+                trips = p.items + trips.filter { !ids.contains($0.identifier) }
+            } else {
+                trips = p.items
+                page = 1
+                hasMore = p.hasMore && !p.items.isEmpty
+                moreFailed = false
+            }
             loadError = nil
         } catch is CancellationError {
         } catch {
-            loadError = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить поездки"
+            if my == epoch { loadError = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить поездки" }
         }
-        loading = false
+        if my == epoch { loading = false }
     }
 
     /// Следующая страница; сбой не стирает уже показанное, а даёт повторить.
@@ -184,7 +195,7 @@ struct LodgingTripsView: View {
         .background(YMColor.bg.ignoresSafeArea())
         .navigationTitle("Мои поездки")
         .navigationBarTitleDisplayMode(.inline)
-        .task { if session.isLoggedIn { await vm.load() } }
+        .task { if session.isLoggedIn { await vm.load(full: false) } }
         .onChange(of: session.isLoggedIn) { logged in
             if logged { Task { await vm.load() } }
             // Сессия кончилась (или выход) на открытом экране: брони прежнего

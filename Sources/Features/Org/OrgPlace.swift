@@ -466,6 +466,10 @@ private struct ReserveTableView: View {
             .ymMaxLength($name, 120)
         TextField("Телефон", text: $phone).textFieldStyle(.roundedBorder).keyboardType(.phonePad).disabled(submitting)
             .ymMaxLength($phone, 20)
+        if !phone.trimmingCharacters(in: .whitespaces).isEmpty && ReservePhone.wire(phone) == nil {
+            Text("Введите телефон полностью")
+                .ymFont(13).foregroundStyle(YMColor.statusCancel)
+        }
         TextField("Пожелания (необязательно)", text: $comment).textFieldStyle(.roundedBorder).disabled(submitting)
             .ymMaxLength($comment, 255)
         if let e = error {
@@ -482,7 +486,7 @@ private struct ReserveTableView: View {
     private var canSubmit: Bool {
         !submitting && time != nil
             && !name.trimmingCharacters(in: .whitespaces).isEmpty
-            && !phone.trimmingCharacters(in: .whitespaces).isEmpty
+            && ReservePhone.wire(phone) != nil
     }
 
     @ViewBuilder private var slotsView: some View {
@@ -656,7 +660,7 @@ private struct ReserveTableView: View {
         let req = ReservationReq(
             slug: slug,
             name: name.trimmingCharacters(in: .whitespaces),
-            phone: phone.trimmingCharacters(in: .whitespaces),
+            phone: ReservePhone.wire(phone) ?? phone.trimmingCharacters(in: .whitespaces),
             date: date, time: t, guests: guests,
             comment: comment.trimmingCharacters(in: .whitespaces).isEmpty ? nil : comment.trimmingCharacters(in: .whitespaces),
             tableId: table)
@@ -697,5 +701,18 @@ struct ProductVideosBlock: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, YMForm.cardGap)
         }
+    }
+}
+
+/// Телефон брони (стол, жильё): российский номер приводим к +7XXXXXXXXXX (как при оформлении заказа),
+/// иностранный «+<11–15 цифр>» принимаем как есть — раньше бронь принимала любой номер.
+enum ReservePhone {
+    static func wire(_ p: String) -> String? {
+        if let ru = DoorLogic.phoneWire(p) { return ru }
+        let s = p.trimmingCharacters(in: .whitespaces)
+        let allowed = Set("+0123456789 -()")
+        let d = s.filter { ("0"..."9").contains($0) }
+        guard s.hasPrefix("+"), (11...15).contains(d.count), s.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return "+" + d
     }
 }

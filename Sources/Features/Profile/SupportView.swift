@@ -347,7 +347,8 @@ struct SupportView: View {
                 await MainActor.run {
                     Haptics.success()
                     status = ("Жалоба отправлена. Мы свяжемся с вами.", true)
-                    text = ""
+                    // Поле очищаем, только если пользователь не успел его изменить за время отправки.
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines) == t { text = "" }
                     sending = false
                 }
             } catch {

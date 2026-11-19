@@ -30,9 +30,15 @@ final class MyAdsViewModel: ObservableObject {
     @Published var toast: String?
     @Published var shortage: String?
 
+    /// Поколение загрузки: применяется только последний ответ (поздний не вернёт «Оплатить»/«Снять»).
+    private var gen = 0
+
     func load() async {
+        gen &+= 1
+        let my = gen
         do {
             let r = try await API.shared.myAds()
+            guard my == gen else { return }
             items = r.items ?? []
             active = r.active ?? 0
             maxActive = r.maxActive ?? 0
@@ -40,13 +46,14 @@ final class MyAdsViewModel: ObservableObject {
             error = nil
         } catch is CancellationError {
         } catch {
+            guard my == gen else { return }
             self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить"
             // Список уже на экране (обновление жестом, после оплаты/снятия) —
             // экран ошибки не показывается, и сбой был незаметен: говорим тостом.
             // Итог только что выполненного действия («Опубликовано…») не затираем.
             if !items.isEmpty && toast == nil { toast = "Не удалось обновить: " + (self.error ?? "") }
         }
-        loading = false
+        if my == gen { loading = false }
     }
 
     /// Идёт оплата/продление — второе нажатие игнорируем (сервер двойное

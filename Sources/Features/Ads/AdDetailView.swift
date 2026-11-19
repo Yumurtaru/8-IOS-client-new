@@ -26,12 +26,21 @@ final class AdDetailViewModel: ObservableObject {
     @Published var favorite = false
     @Published var toast: String?
 
+    /// Поколение избранного: ответ загрузки, ушедшей до переключения сердечка, его не затирает.
+    private var favGen = 0
+    /// Объявление, для которого уже показан телефон: повторное появление экрана его не прячет.
+    private var phoneAdId: Int?
+
     func load(_ id: Int) async {
+        let myFav = favGen
         do {
             let r = try await API.shared.ad(id)
             ad = r.ad
-            favorite = r.ad?.favorite ?? false
-            phone = r.ad?.contactPhone?.isEmpty == false ? r.ad?.contactPhone : nil
+            if myFav == favGen && !favBusy { favorite = r.ad?.favorite ?? false }
+            if !(phone != nil && phoneAdId == id) {
+                phone = r.ad?.contactPhone?.isEmpty == false ? r.ad?.contactPhone : nil
+                phoneAdId = phone != nil ? id : nil
+            }
             error = nil
         } catch is CancellationError {
         } catch {
@@ -54,7 +63,7 @@ final class AdDetailViewModel: ObservableObject {
         // любой сбой показывался как «Телефон недоступен», и человек не повторял.
         do {
             let r = try await API.shared.adContact(id)
-            if let p = r.phone, !p.isEmpty { phone = p } else { toast = "Телефон недоступен" }
+            if let p = r.phone, !p.isEmpty { phone = p; phoneAdId = id } else { toast = "Телефон недоступен" }
         } catch is CancellationError {
         } catch {
             toast = (error as? LocalizedError)?.errorDescription ?? "Телефон недоступен"
@@ -64,10 +73,12 @@ final class AdDetailViewModel: ObservableObject {
     func toggleFavorite(_ id: Int) async {
         guard !favBusy else { return }
         favBusy = true
+        favGen &+= 1
         defer { favBusy = false }
         // Текст сервера/сети вместо одного общего «Не удалось…».
         do {
             let r = try await API.shared.adFavorite(id)
+            favGen &+= 1
             favorite = r.favorite ?? favorite
         } catch is CancellationError {
         } catch {

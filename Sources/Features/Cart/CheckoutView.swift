@@ -1065,7 +1065,28 @@ struct CheckoutView: View {
     }
 
     /// «Сдача с» — необязательное поле для наличных (сервер хранит до 100 знаков).
+    /// Только ASCII-цифры, не больше 7 (как на Android); арабские и прочие цифры не пропускаем.
+    private static func asciiDigits7(_ s: String) -> String {
+        String(s.unicodeScalars.filter { $0.value >= 48 && $0.value <= 57 }.prefix(7))
+    }
+
+    /// Мягкая подсказка: купюра меньше суммы заказа — заказ всё равно можно оформить.
+    private var changeTooSmall: Bool {
+        guard let v = Decimal(string: changeDigits), !changeDigits.isEmpty else { return false }
+        return v < grandTotal
+    }
+
     private var changeField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            changeFieldRow
+            if changeTooSmall {
+                Text("Меньше суммы заказа — курьер не сможет дать сдачу")
+                    .ymFont(12).foregroundStyle(YMColor.muted)
+            }
+        }
+    }
+
+    private var changeFieldRow: some View {
         HStack(spacing: YMSpace.sm) {
             Image(systemName: "banknote").font(.system(size: 15)).foregroundStyle(YMColor.muted)
             TextField("Сдача с (сумма купюры, необязательно)", text: $changeFrom)
@@ -1074,7 +1095,10 @@ struct CheckoutView: View {
                 .ymFont(13.5)
                 .foregroundStyle(YMColor.text)
                 .tint(YMColor.accent)
-                .ymMaxLength($changeFrom, 9)
+                .onChange(of: changeFrom) { v in
+                    let f = Self.asciiDigits7(v)
+                    if f != v { changeFrom = f }
+                }
         }
         .modifier(CheckoutFieldBox(v2: newOrderLook))
     }
@@ -1723,7 +1747,7 @@ struct CheckoutView: View {
     }
 
     /// «Сдача с» — только цифры (вставка из буфера могла принести пробелы и «₽»).
-    private var changeDigits: String { changeFrom.filter { $0.isNumber } }
+    private var changeDigits: String { Self.asciiDigits7(changeFrom) }
 
     /// Как на сайте (checkout.js): «Добавьте на N ₽ до бесплатной доставки»,
     /// когда доставка платная, а у зоны/тарифа есть порог free_from (он в расчёте

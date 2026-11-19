@@ -366,9 +366,33 @@ extension View {
     /// Сервер длинное режет молча — человек должен видеть ровно то, что уйдёт.
     /// Через onChange, а не через Binding: так TextField гарантированно
     /// перерисовывается обрезанным текстом.
-    func ymMaxLength(_ text: Binding<String>, _ limit: Int) -> some View {
+    /// Длина — в кодовых точках Юникода (как mb_strlen и VARCHAR на сервере), а не в
+    /// графемах: эмодзи с оттенком кожи — 2, семейный — 7. Режем по границе символа
+    /// (Character), чтобы не разрывать эмодзи; итог не длиннее limit кодовых точек.
+    /// onOverflow — необязательный вызов, когда ввод/вставка превысили предел.
+    func ymMaxLength(_ text: Binding<String>, _ limit: Int,
+                     onOverflow: (() -> Void)? = nil) -> some View {
         onChange(of: text.wrappedValue) { v in
-            if v.count > limit { text.wrappedValue = String(v.prefix(limit)) }
+            if v.unicodeScalars.count > limit {
+                text.wrappedValue = YMScalarCut.cut(v, limit)
+                onOverflow?()
+            }
         }
+    }
+}
+
+enum YMScalarCut {
+    /// Префикс строки не длиннее limit кодовых точек, граница — по целому Character.
+    static func cut(_ s: String, _ limit: Int) -> String {
+        guard s.unicodeScalars.count > limit else { return s }
+        var out = ""
+        var used = 0
+        for ch in s {
+            let n = ch.unicodeScalars.count
+            if used + n > limit { break }
+            out.append(ch)
+            used += n
+        }
+        return out
     }
 }

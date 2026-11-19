@@ -73,6 +73,7 @@ struct ParcelsListView: View {
     @State private var page = 1
     @State private var loading = true
     @State private var loadingMore = false
+    @State private var listGen = 0
     @State private var loadError: String?
     /// Счётчик загрузок — следующий тик опроса планируется после каждой.
     @State private var loads = 0
@@ -199,10 +200,12 @@ struct ParcelsListView: View {
     @MainActor private func load(silent: Bool, fresh: Bool = false) async {
         if !silent { loading = true }
         defer { loading = false; loads &+= 1 }
+        if fresh { listGen &+= 1 }   // «Показать ещё», ушедший до обновления, не применяем (иначе дыра в страницах)
+        let myGen = listGen
         let f = filter
         do {
             let pg = try await ParcelAPI.list(status: f, page: 1)
-            guard f == filter else { return }
+            guard f == filter, myGen == listGen else { return }
             let tot = pg.meta?.total ?? pg.items.count
             if fresh || page <= 1 || items.isEmpty {
                 var first: [Parcel] = []
@@ -231,9 +234,10 @@ struct ParcelsListView: View {
         loadingMore = true
         defer { loadingMore = false }
         let f = filter
+        let myGen = listGen
         do {
             let pg = try await ParcelAPI.list(status: f, page: page + 1)
-            guard f == filter else { return }
+            guard f == filter, myGen == listGen else { return }
             page += 1
             for p in pg.items where !items.contains(where: { $0.id == p.id }) { items.append(p) }
             if let t = pg.meta?.total { total = t }
@@ -256,6 +260,8 @@ struct ParcelDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @State private var p: Parcel?
+    /// Поколение карточки: ответ опроса, ушедший до действия, не затирает результат действия.
+    @State private var gen = 0
     @State private var loadError: String?
     @State private var busy = false
     @State private var message: String?
@@ -542,7 +548,9 @@ struct ParcelDetailView: View {
     @MainActor private func load() async {
         defer { loads &+= 1 }
         do {
+            let my = gen
             let r = try await ParcelAPI.get(id)
+            guard my == gen else { return }   // за время запроса сработало действие — свежее состояние не затираем
             p = r; loadError = nil
         } catch is CancellationError {
         } catch {
@@ -563,6 +571,7 @@ struct ParcelDetailView: View {
             defer { busy = false }
             do {
                 let r = try await ParcelAPI.action(id, name, b)
+                gen &+= 1
                 p = r
                 Haptics.success()
                 message = "Готово"

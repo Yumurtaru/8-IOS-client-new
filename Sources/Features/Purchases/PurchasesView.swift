@@ -40,6 +40,10 @@ struct PurchasesView: View {
     @State private var claimBusy = false
     @State private var notice: PurchaseNotice?
     @State private var scannerMissing = false
+    /// Сегмент, для которого сейчас показан список: возврат на экран с тем же сегментом обновляет тихо.
+    @State private var loadedChannel: PurchaseChannel? = nil
+    /// Экран на виду: после «Проверяем чек…» карточку не открываем, если пользователь ушёл.
+    @State private var isVisible = false
 
     var body: some View {
         ScrollView {
@@ -61,7 +65,9 @@ struct PurchasesView: View {
                 }
             }
         }
-        .task(id: channel) { await load() }
+        .task(id: channel) { await load(full: !(rows != nil && loadedChannel == channel)) }
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
         // Другой сегмент — прежний список не показываем (поздний ответ отбросит счётчик поколения).
         .onChange(of: channel) { _ in
             gen += 1   // ответы «Показать ещё» прежнего сегмента отбрасываются сразу, до старта новой загрузки
@@ -70,7 +76,7 @@ struct PurchasesView: View {
         .onChange(of: session.isLoggedIn) { logged in
             if logged { Task { await load() } } else { rows = nil; notice = nil }
         }
-        .refreshable { await load() }
+        .refreshable { await load(full: true) }
         .sheet(item: $sheet) { _ in
             BarcodeScannerScreen(onCode: { code in handleScanned(code) },
                                  symbologies: [.qr],
@@ -178,7 +184,9 @@ struct PurchasesView: View {
 
     // MARK: Загрузка
 
-    private func load() async {
+    /// full: первый показ / «потяни-обнови» / смена сегмента — всё заново; иначе тихо: первая страница
+    /// сливается сверху уже показанного списка, страница догрузки и «Показать ещё» не сбрасываются.
+    private func load(full: Bool = true) async {
         guard session.isLoggedIn else { return }
         gen += 1
         let my = gen
@@ -189,9 +197,14 @@ struct PurchasesView: View {
             let p: Page<Purchase> = try await API.shared.page(
                 "api/v1/profile/purchases", query: ["channel": ch.rawValue, "page": "1", "per_page": "20"])
             if my != gen || Task.isCancelled { return }
-            rows = PurchasesLogic.merge([], p.items)
-            hasMore = p.hasMore
-            nextPage = 2
+            if !full, let old = rows, loadedChannel == ch {
+                rows = PurchasesLogic.merge(p.items, old)
+            } else {
+                rows = PurchasesLogic.merge([], p.items)
+                hasMore = p.hasMore
+                nextPage = 2
+            }
+            loadedChannel = ch
             error = nil
         } catch {
             if my != gen || Task.isCancelled { return }
@@ -258,7 +271,7 @@ struct PurchasesView: View {
             await reloadAfterClaim()
             if id > 0 {
                 PurchaseFlash.text = text   // подсказка «Чек добавлен» — на карточке (как на Android)
-                onOpen(id)
+                if isVisible { onOpen(id) }
             }
         } catch {
             Haptics.warning()

@@ -187,6 +187,8 @@ private struct ApplyOrgFormView: View {
     @State private var orgName = ""
     @State private var fullName = ""
     @State private var phone = ""
+    @State private var orgTooLong = false
+    @State private var nameTooLong = false
     // store | restaurant | service | lodging
     // «Жильё» (lodging) — четвёртый формат площадки: отели, гостевые дома,
     // квартиры посуточно. На сайте он в заявке был с самого начала, сервер его
@@ -240,6 +242,13 @@ private struct ApplyOrgFormView: View {
                 Section("Организация") {
                     TextField("Название организации", text: $orgName)
                         .textInputAutocapitalization(.words)
+                        .ymMaxLength($orgName, 190, onOverflow: { orgTooLong = true })
+                        .onChange(of: orgName) { v in
+                            if v.unicodeScalars.count < 190 { orgTooLong = false }
+                        }
+                    if orgTooLong {
+                        Text("Не длиннее 190 символов").font(.footnote).foregroundColor(.red)
+                    }
                     Picker("Тип", selection: $type) {
                         Text("Магазин").tag("store")
                         Text("Ресторан").tag("restaurant")
@@ -254,6 +263,13 @@ private struct ApplyOrgFormView: View {
                 Section("Контакты") {
                     TextField("Ваше ФИО", text: $fullName)
                         .textContentType(.name)
+                        .ymMaxLength($fullName, 120, onOverflow: { nameTooLong = true })
+                        .onChange(of: fullName) { v in
+                            if v.unicodeScalars.count < 120 { nameTooLong = false }
+                        }
+                    if nameTooLong {
+                        Text("Не длиннее 120 символов").font(.footnote).foregroundColor(.red)
+                    }
                     TextField("Телефон", text: $phone)
                         .textContentType(.telephoneNumber)
                         .keyboardType(.phonePad)

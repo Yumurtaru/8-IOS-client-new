@@ -860,7 +860,7 @@ struct LodgingGuestSheet: View {
                     // Без телефона кнопка вверху серая, и было непонятно почему
                     // (в профиле телефона нет — поле пустое).
                     if phoneTooShort {
-                        Text("Укажите телефон — без него «\(confirmTitle)» недоступно")
+                        Text("Введите телефон полностью — без него «\(confirmTitle)» недоступно")
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                     }
                     field("Пожелания", text: $comment, keyboard: .default, caps: false)
@@ -882,7 +882,7 @@ struct LodgingGuestSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(confirmTitle) {
                         onConfirm(name.trimmingCharacters(in: .whitespaces),
-                                  phone.trimmingCharacters(in: .whitespaces),
+                                  ReservePhone.wire(phone) ?? phone.trimmingCharacters(in: .whitespaces),
                                   comment.trimmingCharacters(in: .whitespaces))
                         dismiss()
                     }
@@ -892,7 +892,8 @@ struct LodgingGuestSheet: View {
         }
     }
 
-    private var phoneTooShort: Bool { phone.trimmingCharacters(in: .whitespaces).count < 5 }
+    /// Телефон обязателен и проверяется как на оформлении заказа (10 цифр или 11 с 7/8).
+    private var phoneTooShort: Bool { ReservePhone.wire(phone) == nil }
 
     private func field(_ label: String, text: Binding<String>,
                        keyboard: UIKeyboardType, caps: Bool) -> some View {
