@@ -103,6 +103,9 @@ enum YMUi {
     static var badgeNewText: Color    { Color(hex: "#FFFFFF") }
     static var badgePropBg: Color     { .init(light: Color(hex: "#E3F1FD"), dark: Color(hex: "#1B2A3A")) }
     static var badgePropText: Color   { .init(light: Color(hex: "#1F6FD1"), dark: Color(hex: "#7DB5F5")) }
+    /// «Скидка от N шт» (опт от количества): тёмно-оранжевый, белый текст — контраст 5,2:1 (WCAG AA). Паритет с Android.
+    static var badgeDealBg: Color     { Color(hex: "#C2410C") }
+    static var badgeDealText: Color   { Color(hex: "#FFFFFF") }
 }
 
 // MARK: - Формы и отступы

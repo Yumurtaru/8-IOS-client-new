@@ -210,6 +210,17 @@ enum Wholesale {
         return "от \(qtyWithUnit(s.minQty, unit)) — \(Money.format(s.price))"
     }
 
+    /// Наклейка на плитке товара: «Скидка от 3 шт» — от какого количества действует оптовая цена (первая
+    /// ступень). Единица — как у товара («кг», «л»); не указана — «шт» у штучного, без единицы у дробного
+    /// («Скидка от 2,5»). Нет ступени дешевле розницы — nil (наклейки нет). Паритет с Android Wholesale.dealSticker.
+    static func dealSticker(_ tiers: [PriceTier]?, retail: Decimal, unit: String?, fractional: Bool) -> String? {
+        guard let s = steps(tiers, retail: retail).first else { return nil }
+        let u: String? = unitName(unit) ?? (fractional ? nil : "шт")
+        let q = fmtQty(s.minQty)
+        guard let u = u else { return "Скидка от \(q)" }
+        return "Скидка от \(q) \(u)"
+    }
+
     static func savingText(_ saving: Decimal) -> String { "Экономия \(Money.format(saving))" }
 
     /// «Ещё 3 кг до оптовой цены» (без единицы — «Ещё 3 до оптовой цены»).

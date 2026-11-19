@@ -45,7 +45,7 @@ struct QtyStepper: View {
 }
 
 /// Вид метки-наклейки на фото товара.
-enum StickerKind { case hit, new, property }
+enum StickerKind { case hit, new, deal, property }
 
 /// Метка-наклейка («Хит», «Новинка», «Без сахара»): маленькая плашка, слегка повёрнута (3°), как наклейка.
 /// Цвета по ТЗ: «Хит» — красный, «Новинка» — зелёный, свойство — светло-голубой с синим текстом.
@@ -59,6 +59,7 @@ struct StickerBadge: View {
             switch kind {
             case .hit: return (YMUi.badgeHitBg, YMUi.badgeHitText)
             case .new: return (YMUi.badgeNewBg, YMUi.badgeNewText)
+            case .deal: return (YMUi.badgeDealBg, YMUi.badgeDealText)
             case .property: return (YMUi.badgePropBg, YMUi.badgePropText)
             }
         }()

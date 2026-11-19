@@ -1388,10 +1388,15 @@ struct ProductTile: View {
         var parts: [String] = [product.name ?? "Товар"]
         if unavailable { parts.append("нет в наличии") }
         else { parts.append(Money.format(Money.dec(product.price))) }
+        // VoiceOver: наклейку «Скидка от N» видно на фото — читаем её тоже.
+        if let d = Wholesale.dealSticker(product.priceTiers, retail: Money.dec(product.price), unit: product.unit,
+                                         fractional: (product.qtyFractional ?? 0) == 1) {
+            parts.append(d.lowercased())
+        }
         return parts.joined(separator: ", ")
     }
 
-    /// Метки: теги продавца («хит» — красная, «новинка» — зелёная, остальное — свойство) + «Халяль».
+    /// Метки: теги продавца («хит» — красная, «новинка» — зелёная, остальное — свойство), «Скидка от N» (опт) + «Халяль».
     /// Цветные первыми; StickerStack показывает не больше трёх.
     static func stickers(_ p: Product) -> [(String, StickerKind)] {
         var out: [(String, StickerKind)] = []
@@ -1406,8 +1411,13 @@ struct ProductTile: View {
             out.append((s.prefix(1).uppercased() + s.dropFirst(), kind))
         }
         if p.isHalal == true { out.append(("Халяль", .property)) }
+        // Опт от количества: «Скидка от 3 шт» — после «Хит»/«Новинка», раньше свойств.
+        if let d = Wholesale.dealSticker(p.priceTiers, retail: Money.dec(p.price), unit: p.unit,
+                                         fractional: (p.qtyFractional ?? 0) == 1) {
+            out.append((d, .deal))
+        }
         func rank(_ k: StickerKind) -> Int {
-            switch k { case .hit: return 0; case .new: return 1; case .property: return 2 }
+            switch k { case .hit: return 0; case .new: return 1; case .deal: return 2; case .property: return 3 }
         }
         return out.enumerated()
             .sorted { a, b in
