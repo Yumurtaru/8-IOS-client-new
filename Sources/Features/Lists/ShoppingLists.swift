@@ -722,8 +722,8 @@ struct ShoppingListView: View {
                         Text("В списке нет позиций").font(YMFont.body).foregroundStyle(YMColor.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    ForEach(vm.items, id: \.self) { it in
-                        row(it)
+                    ForEach(Array(vm.items.enumerated()).map { (id: "\($0.offset)-\(ListsLogic.lineKey($0.element))", item: $0.element) }, id: \.id) { line in
+                        row(line.item)
                     }
                 }
                 .padding(.horizontal, YMSpace.xl)

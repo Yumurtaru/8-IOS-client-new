@@ -70,7 +70,7 @@ struct OrgReviewsSection: View {
                         .foregroundStyle(YMColor.text)
                         .fixedSize(horizontal: false, vertical: true)
                     if let n = s.basedOn, n > 0 {
-                        Text("Сводка составлена ИИ по \(n) отзывам")
+                        Text("Сводка составлена ИИ по \(n) \(Money.ruPlural(n, "отзыву", "отзывам", "отзывам"))")
                             .font(YMFont.caption)
                             .foregroundStyle(YMColor.muted)
                     }

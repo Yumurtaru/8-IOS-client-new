@@ -1147,7 +1147,7 @@ private struct FavoritesSection: View {
                 } else if tab == .orgs {
                     if shops.isEmpty { empty("Нет избранных организаций") }
                     else {
-                        VStack(spacing: YMSpace.lg) {
+                        LazyVStack(spacing: YMSpace.lg) {
                             ForEach(Array(shops.enumerated()), id: \.element.id) { idx, s in
                                 FavOrgCard(shop: s, tone: idx, isFav: favShop(s.id)) { go(.shop(s)) }
                             }
@@ -1157,7 +1157,7 @@ private struct FavoritesSection: View {
                 } else {
                     if products.isEmpty { empty("Нет избранных товаров") }
                     else {
-                        VStack(spacing: YMSpace.lg) {
+                        LazyVStack(spacing: YMSpace.lg) {
                             ForEach(Array(products.enumerated()), id: \.element.id) { idx, p in
                                 FavProductCard(product: p, tone: idx, isFav: favProduct(p.id)) { go(.product(p.id)) }
                             }
@@ -1331,7 +1331,7 @@ private struct FavOrgCard: View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
                 PhotoPlaceholder(url: API.imageURL(shop.cover ?? shop.banner ?? shop.logo),
-                                 label: "ОБЛОЖКА", radius: 0, tone: tone, maxPixel: 1600)
+                                 label: "ОБЛОЖКА", radius: 0, tone: tone, maxPixel: 1000)
                     .frame(height: 120).frame(maxWidth: .infinity).clipped()
                     .opacity(isOpen ? 1 : 0.55)   // закрытую приглушаем
                     .overlay(alignment: .topLeading) {

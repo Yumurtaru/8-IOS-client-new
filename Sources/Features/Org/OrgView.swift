@@ -473,9 +473,9 @@ struct OrgView: View {
         let zoneCalc = (vm.detail?.deliveryZones ?? []).compactMap { $0.deliveryTimeMin }.filter { $0 > 0 }.min()
         let srvMin = (vm.detail?.deliveryTimeMin).flatMap { $0 > 0 ? $0 : nil }
         let zoneMin = srvMin ?? zoneCalc
-        if methods.contains("delivery"), let m = zoneMin { return "Доставка от \(m) минут" }
+        if methods.contains("delivery"), let m = zoneMin { return "Доставка от \(m) \(Money.ruPlural(m, "минуты", "минут", "минут"))" }
         let cook = vm.detail?.avgCookTime ?? vm.seed?.avgCookTime
-        if methods.contains("pickup"), let m = cook, m > 0 { return "Самовывоз от \(m) минут" }
+        if methods.contains("pickup"), let m = cook, m > 0 { return "Самовывоз от \(m) \(Money.ruPlural(m, "минуты", "минут", "минут"))" }
         return nil
     }
 

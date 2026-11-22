@@ -425,6 +425,7 @@ private struct ChatThreadScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Переписка на экране (для паузы опроса в фоне).
     @State private var visible = false
+    @State private var nearBottom = true   // последние 2 строки на экране (по умолчанию да - первая загрузка)
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -565,6 +566,8 @@ private struct ChatThreadScreen: View {
                         ForEach(Array(vm.messages.enumerated()), id: \.element.stableId) { idx, m in
                             if let sep = daySeparator(before: idx) { dateChip(sep) }
                             ChatBubble(message: m).id(m.stableId)
+                                .onAppear { if idx >= vm.messages.count - 2 { nearBottom = true } }
+                                .onDisappear { if idx >= vm.messages.count - 2 { nearBottom = false } }
                         }
                     }
                 }
@@ -576,6 +579,8 @@ private struct ChatThreadScreen: View {
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: vm.messages.count) { _ in
                 guard let last = vm.messages.last else { return }
+                // Только если человек и так внизу или пишет сам; чтение истории не сдёргиваем (паритет с Android).
+                guard nearBottom || last.mine == true else { return }
                 withAnimation(YMMotion.adaptive(YMMotion.spring, reduceMotion: reduceMotion)) {
                     proxy.scrollTo(last.stableId, anchor: .bottom)
                 }
@@ -826,7 +831,7 @@ private struct ChatBubble: View {
             if let data = message.localImage, let ui = UIImage(data: data) {
                 Image(uiImage: ui).resizable().scaledToFill()
             } else if let url = API.imageURL(message.attachment) {
-                CachedAsyncImage(url: url) { phase in
+                CachedAsyncImage(url: url, maxPixel: 700) { phase in
                     switch phase {
                     case .success(let img): img.resizable().scaledToFill()
                     case .failure:          ZStack { Color(.secondarySystemBackground); Image(systemName: "photo").foregroundStyle(YMColor.muted) }

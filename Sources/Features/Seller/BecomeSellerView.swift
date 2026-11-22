@@ -145,7 +145,7 @@ struct BecomeSellerView: View {
                 // Волна А75: организация активирована сразу — «на рассмотрении»
                 // было бы неправдой; ведём в приложение продавца.
                 Text("Организация создана").font(YMFont.title2).foregroundStyle(YMColor.text)
-                Text("Войдите в приложение продавца (Yumurta Бизнес) — заполните товары и отправьте на публикацию.")
+                Text("Войдите в приложение продавца (Yumurta Seller) — заполните товары и отправьте на публикацию.")
                     .font(YMFont.body).foregroundStyle(YMColor.muted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)

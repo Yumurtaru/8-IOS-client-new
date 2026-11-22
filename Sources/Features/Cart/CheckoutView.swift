@@ -1223,7 +1223,10 @@ struct CheckoutView: View {
     private func promoBadge(_ a: AppliedPromo) -> String {
         if let d = a.discount, d > 0 { return "−" + Money.format(Money.parse(d)) }
         if a.freeDelivery == true { return "доставка бесплатно" }
-        if let p = a.points, p > 0 { return "+" + Money.format(Money.parse(p)) + " баллов" }
+        if let p = a.points, p > 0 {
+            let v = Money.parse(p)
+            return "+\(Money.formatPlain(v)) \(Money.pointsWord(v))"
+        }
         return ""
     }
 
@@ -1875,8 +1878,8 @@ struct CheckoutView: View {
         let t = tableNumber.trimmingCharacters(in: .whitespaces)
         if fulfillment == .dineIn && !t.isEmpty { summary.append("Стол: " + String(t.prefix(20))) }
         if needTime, let p = preorderAt { summary.append("Ко времени: " + SuccessView.preorderText(p)) } else { summary.append("Как можно скорее") }
-        summary.append("Оплата: " + payment.title
-            + (payment == .cash && !changeDigits.isEmpty ? ", сдача с \(changeDigits) ₽" : ""))
+        let changeText = (payment == .cash && !changeDigits.isEmpty) ? ", сдача с \(Money.format(Money.parse(changeDigits)))" : ""
+        summary.append("Оплата: " + payment.title + changeText)
         if let c = appliedCode { summary.append("Промокод: " + c) }
         if spendPoints { summary.append("Часть оплатить баллами") }
         if tipShown, tipAmount > 0 { summary.append("Чаевые курьеру: " + Money.format(tipAmount)) }

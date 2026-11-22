@@ -112,7 +112,7 @@ struct QuickPicksRow<Tile: View>: View {
         let items = products.filter { pick.matches($0) }
         let rows: [[Product]] = stride(from: 0, to: items.count, by: 2).map { Array(items[$0..<min($0 + 2, items.count)]) }
         return ScrollView {
-            VStack(spacing: YMForm.cardGap) {
+            LazyVStack(spacing: YMForm.cardGap) {
                 Text(pick.emoji).font(.system(size: 56)).padding(.top, 36)
                 Text(pick.title)
                     .ymText(YMText.screenTitle)

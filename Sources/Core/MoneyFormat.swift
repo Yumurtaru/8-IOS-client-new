@@ -59,6 +59,30 @@ enum Money {
         return "\(n)\u{00A0}₽"
     }
 
+    /// Как `format`, но без « ₽»: 1250 → «1 250» (для баллов/бонусов).
+    static func formatPlain(_ value: Decimal) -> String {
+        let s = format(value)
+        return s.hasSuffix("\u{00A0}₽") ? String(s.dropLast(2)) : s
+    }
+
+    /// Русские числительные: 1 балл / 2 балла / 5 баллов.
+    static func ruPlural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let m100 = n % 100
+        let m10 = n % 10
+        if m100 >= 11 && m100 <= 14 { return many }
+        if m10 == 1 { return one }
+        if m10 >= 2 && m10 <= 4 { return few }
+        return many
+    }
+
+    /// Слово «балл» к числу; дробное → «балла».
+    static func pointsWord(_ value: Decimal) -> String {
+        var v = value < 0 ? -value : value
+        v = v.rounded(2)
+        if v != v.rounded(0) { return "балла" }
+        return ruPlural((v as NSDecimalNumber).intValue, "балл", "балла", "баллов")
+    }
+
     // Форматтеры создаются один раз: format вызывается в каждой строке списков
     // при каждой перерисовке, а NumberFormatter создавать дорого.
     private static func rub(fraction: Int) -> NumberFormatter {

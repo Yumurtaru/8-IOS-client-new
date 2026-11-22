@@ -373,7 +373,7 @@ struct ProfileView: View {
                 if let b = profile?.bonusBalance {
                     HStack(spacing: 4) {
                         Image(systemName: "star.circle.fill").ymIcon(12, weight: .semibold)
-                        Text("\(Int(truncating: b as NSDecimalNumber)) бонусов").ymText(YMText.badge)
+                        Text("Бонусов: \(Money.formatPlain(b))").ymText(YMText.badge)
                     }
                     .foregroundStyle(YMPalette.goldInk)
                     .padding(.horizontal, 9).padding(.vertical, 4)

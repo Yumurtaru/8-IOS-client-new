@@ -99,7 +99,7 @@ struct BonusCodeSheet: View {
         if let b = balance {
             HStack(spacing: 6) {
                 Image(systemName: "star.circle.fill").ymIcon(16, weight: .semibold)
-                Text("\(Int(truncating: b as NSDecimalNumber)) бонусов")
+                Text("Бонусов: \(Money.formatPlain(b))")
                     .ymText(YMText.button)
             }
             .foregroundStyle(YMPalette.goldInk)

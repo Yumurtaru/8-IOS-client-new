@@ -534,7 +534,7 @@ private struct ReserveTableView: View {
 
     private func tableTitle(_ t: TablePlace, id: Int, free: Bool) -> String {
         var s = t.name ?? "№\(id)"
-        if let n = t.seats { s += " · \(n) мест" }
+        if let n = t.seats { s += " · \(n) \(Money.ruPlural(n, "место", "места", "мест"))" }
         if !free { s += " · занят" }
         return s
     }
