@@ -86,8 +86,15 @@ final class GroupCartViewModel: ObservableObject {
             var g = try await GroupCartAPI.get(code)
             // Открыли по ссылке и ещё не участник — присоединяемся (идемпотентно).
             if !g.joined, g.isOpen, !triedJoin {
-                triedJoin = true
-                try await GroupCartAPI.join(code)
+                // Помечаем «пробовали» только после успеха или окончательного отказа:
+                // сбой сети/5xx/отмена — следующее обновление присоединится снова.
+                do {
+                    try await GroupCartAPI.join(code)
+                    triedJoin = true
+                } catch {
+                    if Self.isFinalRefusal(error) { triedJoin = true }
+                    throw error
+                }
                 g = try await GroupCartAPI.get(code)
             }
             group = g
@@ -98,6 +105,18 @@ final class GroupCartViewModel: ObservableObject {
             let notFound = (error as? APIError)?.errorCode == "not_found"
             if group == nil || !silent || notFound { loadError = GroupCartText.message(error) }
             if notFound { group = nil }
+        }
+    }
+
+    /// Окончательный отказ сервера (4xx и ошибка уровня приложения): повторять вход бессмысленно.
+    /// Сеть, таймаут, 5xx и отмена — не отказ, повторим при следующем обновлении.
+    private static func isFinalRefusal(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        guard let e = error as? APIError else { return false }
+        switch e {
+        case .network, .notConnected, .timeout, .decoding: return false
+        case .http(let c): return c < 500
+        default: return true
         }
     }
 

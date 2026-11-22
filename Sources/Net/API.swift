@@ -267,6 +267,8 @@ final class API {
             data = hit.data; fromCache = true
             OfflineCache.shared.markStale(hit.at)
         }
+        // Нет сети и кэша нет: не ждём связь до 40 с (waitsForConnectivity) — сразу «не отправлено».
+        if !fromCache, await API.offlineNow() { throw APIError.notConnected }
         if !fromCache {
             do {
                 // Служебная пометка «без кэша» (X-YM-Fresh) на сервер не уходит.

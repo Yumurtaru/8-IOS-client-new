@@ -873,7 +873,7 @@ struct ProfileView: View {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
             switch screen {
-            case .ticket, .parcel, .purchase: pendingPush = screen
+            case .ticket, .parcel, .purchase, .myReservations: pendingPush = screen
             // А104: лента после push о выигрыше в розыгрыше (гостем .notifications приходит только от него).
             case .notifications: pendingPush = screen
             default: break
@@ -890,6 +890,7 @@ struct ProfileView: View {
         case .support:       path.append(ProfileRoute.support)
         case .bonuses:       path.append(ProfileRoute.bonuses)
         case .notifications: path.append(ProfileRoute.notifications)
+        case .myReservations: path.append(ProfileRoute.myReservations)
         // Push pool_parcel: карточка посылки. Она уже открыта — только перечитываем.
         case .parcel(let id):
             if ParcelLive.cardId == id {
@@ -932,7 +933,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int) }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 

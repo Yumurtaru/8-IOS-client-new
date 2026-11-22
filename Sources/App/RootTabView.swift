@@ -136,7 +136,10 @@ struct RootTabView: View {
         }
         .onChange(of: router.referralCode) { _ in presentReferralIfPossible() }
         // Гость перешёл по ссылке — код ждёт входа.
-        .onChange(of: session.isLoggedIn) { _ in presentReferralIfPossible() }
+        .onChange(of: session.isLoggedIn) { _ in
+            presentReferralIfPossible()
+            PendingOrderPush.consumeIfLoggedIn()
+        }
         .onChange(of: coord.showCart) { _ in presentReferralIfPossible() }
         .onChange(of: coord.showLodging) { _ in presentReferralIfPossible() }
         .onChange(of: orgShown) { _ in presentReferralIfPossible() }

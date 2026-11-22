@@ -410,6 +410,8 @@ private struct ReserveTableView: View {
     @State private var phone = ""
     @State private var comment = ""
     @State private var avail: TableAvailability?
+    /// «дата|гости», к которым относится avail: при смене старые слоты не должны оставаться кликабельными.
+    @State private var availFor = ""
     @State private var availLoading = false
     @State private var availError: String?
     @State private var submitting = false
@@ -632,6 +634,8 @@ private struct ReserveTableView: View {
     /// .task(id:) отменяет прежнюю загрузку при смене ключа — поздний ответ не перетрёт свежий.
     private func loadAvailability() async {
         guard !date.isEmpty else { return }
+        let dateKey = "\(date)|\(guests)"
+        if availFor != dateKey { avail = nil }   // другая дата/гости: слоты прежней даты не показываем
         availLoading = true; availError = nil
         var q: [String: String] = ["date": date, "guests": String(guests)]
         if let t = time { q["time"] = t }
@@ -639,6 +643,7 @@ private struct ReserveTableView: View {
             let a: TableAvailability = try await API.shared.get("api/v1/shops/\(slug)/tables/availability", query: q, fresh: true)
             if Task.isCancelled { return }
             avail = a
+            availFor = dateKey
             // Выбранное время стало недоступным — сбрасываем.
             if let t = time, let slots = a.slots, !slots.isEmpty,
                !slots.contains(where: { $0.time == t && $0.available != false }) {

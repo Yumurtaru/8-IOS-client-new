@@ -230,7 +230,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     private static let sellerTypes: Set<String> = [
         "new_order", "order_cancelled", "new_return", "order_returned",
         "pos_failed", "pos_rejected", "pos_dropped",
-        "audit", "org_document", "product_hidden", "shop_published", "shop_publish_returned"
+        "audit", "org_document", "product_hidden", "shop_published", "shop_publish_returned",
+        // Остальные типы продавца (core/Push.php SELLER_TYPES и Notify::sellerEvent): тот же
+        // сценарий — владелец без токена приложения продавца получает их здесь.
+        "pos_cancel", "pool_call", "subscription_failed", "approval_offline_override",
+        "support_message", "new_review", "table_review", "lodging_booking_new",
+        "lodging_booking_cancelled", "lodging_long_request", "crpt", "edo", "vetis",
+        "webhook_disabled", "purchase_autoorder", "handover_rejected"
     ]
     private static func isSellerSide(_ type: String, _ userInfo: [AnyHashable: Any]) -> Bool {
         if sellerTypes.contains(type) { return true }
@@ -318,6 +324,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // Открытые корзина/«Жильё» не дали бы показать чат — сначала закрываем.
             return { nav.revealForPush(closeAll: false) { nav.openChat(orderId: id) } }
         }
+        // Бронь стола у покупателя (без shop_id; продавцу с shop_id — выше) — «Мои брони».
+        if type == "reservation" {
+            return {
+                nav.revealForPush(closeAll: true) {
+                    DeepLinkRouter.shared.requestedTab = 0
+                    nav.profileOpen = true
+                    ProfilePushIntent.open(.myReservations)
+                }
+            }
+        }
         if let id = orderId, id > 0 {
             return {
                 // Вышли из аккаунта, а push о заказе пришёл: раньше открывалась
@@ -327,7 +343,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 // окна поверх вкладок закрываем, чтобы вкладка не сменилась под ними.
                 let logged = Session.shared.isLoggedIn
                 nav.revealForPush(closeAll: true) {
-                    if logged { nav.pendingOrderDetail = id } else { DeepLinkRouter.shared.requestedTab = 3 }
+                    if logged {
+                        nav.pendingOrderDetail = id
+                    } else {
+                        DeepLinkRouter.shared.requestedTab = 3
+                        // Номер не теряем: откроем после входа, если войдёт тот же человек.
+                        let uid = intValue(userInfo["user_id"]) ?? UserDefaults.standard.integer(forKey: AuthLastUser.key)
+                        PendingOrderPush.remember(id, userId: uid)
+                    }
                 }
             }
         }
@@ -372,7 +395,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // А516: «Мы скучали» / «Вас давно не было» (type=retention, и для шаблона
         // retention_30; в data только type) — главная. review_request несёт order_id —
         // его выше уже ведёт карточка заказа (форма отзыва).
-        if type == "retention" || type == "retention_30" {
+        // Рассылка (type=campaign) в ленте не хранится — тоже главная.
+        if type == "retention" || type == "retention_30" || type == "campaign" {
             return { nav.revealForPush(closeAll: true) { DeepLinkRouter.shared.requestedTab = 0 } }
         }
         // Волна 4313: «вы кое-что забыли в корзине» (abandoned_cart, только type) —
@@ -419,5 +443,32 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if let i = v as? Int { return i }
         if let s = v as? String { return Int(s) }
         return nil
+    }
+}
+
+/// Заказ из push, тапнутого без сессии: открываем после входа, но только тому, кому
+/// push адресован (user_id из payload или последний вошедший). Другому — забываем.
+/// Сбрасывается при использовании, явном выходе и через 24 часа.
+enum PendingOrderPush {
+    private static var pending: (id: Int, uid: Int, at: Date)?
+
+    static func remember(_ id: Int, userId: Int) { pending = (id, userId, Date()) }
+    static func clear() { pending = nil }
+
+    /// Вызывать на главном потоке при смене статуса входа.
+    static func consumeIfLoggedIn() {
+        guard let p = pending else { return }
+        if Date().timeIntervalSince(p.at) > 24 * 3600 { pending = nil; return }
+        guard Session.shared.isLoggedIn else { return }
+        pending = nil
+        let me = UserDefaults.standard.integer(forKey: AuthLastUser.key)
+        if p.uid > 0 && me != p.uid { return }
+        let id = p.id
+        // Дадим экрану входа закрыться.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard Session.shared.isLoggedIn else { return }
+            let nav = NavCoordinator.shared
+            nav.revealForPush(closeAll: true) { nav.pendingOrderDetail = id }
+        }
     }
 }

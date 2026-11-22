@@ -92,6 +92,7 @@ final class Session: ObservableObject {
     func signOut(clearLocalData: Bool = false) {
         signedOutExplicitly = true
         let wasLoggedIn = token != nil
+        if clearLocalData { PendingOrderPush.clear() }
         OfflineCache.shared.clearAll()   // списки и профиль прежнего аккаунта не должны пережить выход
         token = nil
         TokenStore.clear()

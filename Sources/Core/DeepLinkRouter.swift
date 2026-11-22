@@ -1,5 +1,7 @@
 import Combine
 import Foundation
+import SafariServices
+import UIKit
 
 /// Связывает Siri/Shortcuts и внешние ссылки (Universal Links / custom scheme) с навигацией.
 final class DeepLinkRouter: ObservableObject {
@@ -52,6 +54,20 @@ final class DeepLinkRouter: ObservableObject {
         } else if let idx = parts.firstIndex(of: "shop"), idx + 1 < parts.count { // https://.../shop/СЛАГ
             shopSlug = parts[idx + 1]
         }
+        // Ссылка на товар .../shop/{slug}/product/{pslug}: в модели Product слага нет, открыть
+        // карточку по нему нельзя — показываем страницу во встроенном Safari (универсальные
+        // ссылки внутри SFSafariViewController не срабатывают, цикла нет).
+        if let slug = shopSlug, let idx = parts.firstIndex(of: "product"), idx >= 1, idx + 1 < parts.count,
+           parts[idx - 1] == slug {
+            let ps = parts[idx + 1]
+            let okRe = "^[A-Za-z0-9_-]{1,120}$"
+            if slug.range(of: okRe, options: .regularExpression) != nil,
+               ps.range(of: okRe, options: .regularExpression) != nil,
+               let web = URL(string: "\(API.base)/shop/\(slug)/product/\(ps)") {
+                DispatchQueue.main.async { Self.presentSafari(web) }
+                return true
+            }
+        }
         // Слаг идёт прямо в путь запроса к API — пускаем только «правильные»
         // (латиница, цифры, дефис). Ссылка из письма или QR с %3F, %2F или
         // пробелом раньше меняла адрес запроса или роняла приложение.
@@ -72,6 +88,21 @@ final class DeepLinkRouter: ObservableObject {
             return true
         }
         return false
+    }
+
+    /// Встроенный Safari поверх самого верхнего экрана.
+    private static func presentSafari(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "https" || scheme == "http" else { return }
+        let vc = SFSafariViewController(url: url)
+        vc.preferredControlTintColor = UIColor(YMColor.accent)
+        var top = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }?
+            .rootViewController
+        while let p = top?.presentedViewController { top = p }
+        top?.present(vc, animated: true)
     }
 
     /// Ссылки виджетов: заказ (с повтором или без), список заказов, бонусы.
