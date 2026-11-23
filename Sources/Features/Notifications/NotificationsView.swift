@@ -170,7 +170,7 @@ private struct NotifEntry: Decodable, Identifiable {
 private struct NotifTarget {
     enum Kind {
         case org(String), chat(Int), order(Int), product(Int), ad(Int)
-        case wallet, support, bonuses, cart, trips, nothing
+        case wallet, support, bonuses, cart, trips, home, nothing
         /// А79: посылка (pool_parcel, call_id) — карточка тут же, в профиле.
         case parcel(Int)
         /// А102: ответ поддержки (type=support, ticket_id) — переписка обращения, в профиле.
@@ -232,6 +232,8 @@ private struct NotifTarget {
         if type == "support", let id = positiveInt(d["ticket_id"]) { return .ticket(id) }
         if type == "support" { return .support }
         if type == "bonus_expiring" { return .bonuses }
+        // Рассылка площадки (type=campaign, kind promos|news) — главная, как push.
+        if type == "campaign" || feedType == "campaign" { return .home }
         if type == "abandoned_cart" { return .cart }
         if screen == "trips" { return .trips }
         if let a = positiveInt(d["ad_id"]) { return .ad(a) }
@@ -277,6 +279,8 @@ private struct NotifTarget {
                 LodgingPushIntent.openTrips()
                 coord.openLodging()
             }
+        case .home:
+            coord.revealForPush(closeAll: true) { DeepLinkRouter.shared.requestedTab = 0 }
         case .nothing:
             break
         }

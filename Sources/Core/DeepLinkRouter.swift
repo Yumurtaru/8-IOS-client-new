@@ -54,17 +54,16 @@ final class DeepLinkRouter: ObservableObject {
         } else if let idx = parts.firstIndex(of: "shop"), idx + 1 < parts.count { // https://.../shop/СЛАГ
             shopSlug = parts[idx + 1]
         }
-        // Ссылка на товар .../shop/{slug}/product/{pslug}: в модели Product слага нет, открыть
-        // карточку по нему нельзя — показываем страницу во встроенном Safari (универсальные
-        // ссылки внутри SFSafariViewController не срабатывают, цикла нет).
+        // Ссылка на товар .../shop/{slug}/product/{pslug} (П-87): id по слагам даёт
+        // GET api/v1/products/by-slug — карточка открывается в приложении. Нет id (404, 429,
+        // сеть, таймаут 5 с) — страница во встроенном Safari (универсальные ссылки внутри
+        // SFSafariViewController не срабатывают, цикла нет). Query и fragment отброшены,
+        // pathComponents уже percent-decoded.
         if let slug = shopSlug, let idx = parts.firstIndex(of: "product"), idx >= 1, idx + 1 < parts.count,
            parts[idx - 1] == slug {
             let ps = parts[idx + 1]
-            let okRe = "^[A-Za-z0-9_-]{1,120}$"
-            if slug.range(of: okRe, options: .regularExpression) != nil,
-               ps.range(of: okRe, options: .regularExpression) != nil,
-               let web = URL(string: "\(API.base)/shop/\(slug)/product/\(ps)") {
-                DispatchQueue.main.async { Self.presentSafari(web) }
+            if Self.validSlug(slug), Self.validSlug(ps) {
+                Self.openProductLink(shop: slug, product: ps)
                 return true
             }
         }
@@ -88,6 +87,68 @@ final class DeepLinkRouter: ObservableObject {
             return true
         }
         return false
+    }
+
+    /// Слаг из ссылки (уже decoded): не пустой, без «/», не «.» и «..», разумной длины.
+    private static func validSlug(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 200 && !s.contains("/") && s != "." && s != ".."
+    }
+
+    /// Слаги ссылок товара, которые сейчас резолвятся (только главный поток): повторный тап
+    /// или повторная доставка той же ссылки не открывает карточку/браузер дважды.
+    private static var productLinkBusy = Set<String>()
+
+    private static func openProductLink(shop: String, product: String) {
+        DispatchQueue.main.async {
+            let key = "\(shop)/\(product)"
+            if productLinkBusy.contains(key) { return }
+            productLinkBusy.insert(key)
+            Task {
+                let id = await fetchProductId(shop: shop, product: product)
+                DispatchQueue.main.async {
+                    productLinkBusy.remove(key)
+                    finishProductLink(id: id, shop: shop, product: product)
+                }
+            }
+        }
+    }
+
+    /// id товара по слагам; nil — не найден / ошибка / дольше 5 с.
+    private static func fetchProductId(shop: String, product: String) async -> Int? {
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        guard let s = shop.addingPercentEncoding(withAllowedCharacters: allowed),
+              let p = product.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        let path = "api/v1/products/by-slug/\(s)/\(p)"
+        return await withTaskGroup(of: Int?.self) { group in
+            group.addTask {
+                let ref: ProductSlugRef? = try? await API.shared.get(path)
+                return ref?.id
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                return nil
+            }
+            let first = await group.next()
+            group.cancelAll()
+            return first ?? nil
+        }
+    }
+
+    private static func finishProductLink(id: Int?, shop: String, product: String) {
+        if let pid = id, pid > 0 {
+            let nav = NavCoordinator.shared
+            nav.revealForPush(closeAll: true) {
+                DeepLinkRouter.shared.requestedTab = 0
+                nav.pendingProductId = pid
+            }
+            return
+        }
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        if let s = shop.addingPercentEncoding(withAllowedCharacters: allowed),
+           let p = product.addingPercentEncoding(withAllowedCharacters: allowed),
+           let web = URL(string: "\(API.base)/shop/\(s)/product/\(p)") {
+            presentSafari(web)
+        }
     }
 
     /// Встроенный Safari поверх самого верхнего экрана.
@@ -128,4 +189,11 @@ final class DeepLinkRouter: ObservableObject {
         DispatchQueue.main.async { OrderRepeatIntent.open(id, repeatOrder: again) }
         return true
     }
+}
+
+/// П-87: ответ GET api/v1/products/by-slug/{shop}/{product} (конверт v1, data).
+struct ProductSlugRef: Decodable {
+    @LenientInt var id: Int?
+    @LenientInt var shopId: Int?
+    // Клиент декодирует через convertFromSnakeCase: shop_id -> shopId (CodingKeys с «shop_id» дали бы nil).
 }
