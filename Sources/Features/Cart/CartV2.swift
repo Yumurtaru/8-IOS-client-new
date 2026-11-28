@@ -57,6 +57,7 @@ struct CartV2Header: View {
                         .foregroundStyle(YMUi.text)
                         .frame(width: YMForm.closeButton, height: YMForm.closeButton)
                         .background(YMUi.card, in: Circle())
+                        .contentShape(Circle().inset(by: -4))   // зона нажатия 44 pt
                 }
                 .buttonStyle(.plain)
                 Spacer()
@@ -152,6 +153,7 @@ struct CartV2Line: View {
             }
             Spacer(minLength: 6)
             QtyStepper(qtyText: line.isFractional ? fmtQty(line.qty) : "\(Int(line.qty.rounded()))",
+                       itemName: line.name, isLast: line.qty - line.step <= 0,
                        onMinus: onDec, onPlus: onInc)
                 .fixedSize()
                 .disabled(locked)
@@ -203,7 +205,7 @@ struct CartV2Suggestions: View {
                 .ymText(YMText.sectionTitle).foregroundStyle(YMUi.text)
                 .padding(.horizontal, YMForm.screenPadding)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: YMForm.cardGap) {
+                HStack(alignment: .top, spacing: YMForm.cardGap) {
                     ForEach(items) { p in
                         CartV2SuggestTile(product: p, busy: busyId == p.id,
                                           onOpen: { onOpen(p) }, onPlus: { onPlus(p) })
@@ -264,7 +266,7 @@ private struct CartV2SuggestTile: View {
             .padding(.horizontal, 4).padding(.top, 4)
         }
         .padding(8)
-        .frame(width: 140, height: 220, alignment: .topLeading)
+        .frame(width: 140, minHeight: 220, alignment: .topLeading)
         .background(YMUi.card, in: RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
     }
 }

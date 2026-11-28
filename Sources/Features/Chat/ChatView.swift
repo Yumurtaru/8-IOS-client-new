@@ -232,7 +232,7 @@ private struct ChatListRow: View {
                 }
                 HStack(spacing: YMSpace.sm) {
                     Text(preview)
-                        .font(.custom(YMFont.golosName(unread > 0 ? .semibold : .regular), fixedSize: 13))
+                        .ymFont(13, weight: unread > 0 ? .semibold : .regular)
                         .foregroundStyle(unread > 0 ? YMColor.text : YMColor.muted)
                         .lineLimit(1)
                     Spacer(minLength: 6)
@@ -241,6 +241,7 @@ private struct ChatListRow: View {
                             .ymFont(11, weight: .heavy).foregroundStyle(YMColor.onAccent)
                             .frame(minWidth: 20, minHeight: 20).padding(.horizontal, 5)
                             .background(YMColor.accent, in: Capsule())
+                            .accessibilityLabel("\(unread) непрочитанных")
                     }
                 }
             }
@@ -784,13 +785,18 @@ private struct ChatBubble: View {
             if mine { Spacer(minLength: 40) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if hasImage { bubbleImage }
+                    if hasImage {
+                        bubbleImage
+                            .accessibilityLabel("Фото")
+                            .accessibilityAddTraits(.isImage)
+                    }
                     if hasText {
                         // Ссылки в тексте нажимаются (подчёркнуты, цвет — tint).
                         Text(ChatLinks.linked(message.message ?? ""))
                             .font(YMFont.body)
                             .foregroundStyle(mine ? YMColor.onAccent : YMColor.text)
                             .tint(mine ? YMColor.onAccent : YMColor.accent)
+                            .accessibilityHint(mine ? "Ваше сообщение" : "Сообщение заведения")
                     }
                 }
                 .padding(hasImage ? 4 : 9)
@@ -803,15 +809,18 @@ private struct ChatBubble: View {
                     if mine, message.localState == "failed" {
                         Image(systemName: "exclamationmark.circle.fill")
                             .ymIcon(10).foregroundStyle(YMColor.statusCancel)
+                            .accessibilityLabel("не отправлено")
                     }
                     Text(DateFmt.time(message.createdAt))
                         .ymFont(10.5).foregroundStyle(YMColor.muted)
                     if mine, message.localState == "sending" {
                         Image(systemName: "clock").font(.system(size: 9)).foregroundStyle(YMColor.muted)
+                            .accessibilityLabel("отправляется")
                     } else if mine, message.localState == nil {
                         Text(message.read == true ? "✓✓" : "✓")
                             .ymFont(10.5, weight: .bold)
                             .foregroundStyle(message.read == true ? YMColor.accent : YMColor.muted)
+                            .accessibilityLabel(message.read == true ? "прочитано" : "доставлено")
                     }
                 }
             }

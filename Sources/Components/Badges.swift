@@ -48,6 +48,7 @@ struct HeartButton: View {
                 .frame(width: size, height: size)
                 .background(Color.black.opacity(0.42), in: Circle())
                 .background(.ultraThinMaterial, in: Circle())
+                .contentShape(Circle().inset(by: -max(0, (44 - size) / 2)))   // зона нажатия 44 pt
                 .scaleEffect(bump ? 1.35 : 1)
                 .overlay(
                     Group {

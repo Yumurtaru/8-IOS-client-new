@@ -83,6 +83,22 @@ enum DateFmt {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm"
         f.timeZone = .autoupdatingCurrent; return f
     }()
+    private static let orderWhenOut: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "dd.MM, HH:mm"
+        f.timeZone = .autoupdatingCurrent; return f
+    }()
+    private static let orderWhenYearOut: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "dd.MM.yyyy, HH:mm"
+        f.timeZone = .autoupdatingCurrent; return f
+    }()
+
+    /// Дата заказа в списке: строка сервера (МСК) → пояс телефона, «03.07, 16:00»; другой год —
+    /// «03.07.2025, 16:00». Не разобралось — nil (вызывающий покажет как раньше).
+    static func orderWhen(_ s: String?) -> String? {
+        guard let raw = s?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+              let date = iso.date(from: raw.replacingOccurrences(of: "T", with: " ")) else { return nil }
+        return isThisYear(date) ? orderWhenOut.string(from: date) : orderWhenYearOut.string(from: date)
+    }
 
     /// Предзаказ: «2026-10-15 19:30:00» (время Москвы) → «15 окт, 19:30».
     /// Время заведения, без пересчёта в пояс телефона — как его выбирали при

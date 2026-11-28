@@ -13,18 +13,32 @@ struct QtyStepper: View {
     let qtyText: String
     var height: CGFloat = 34
     var plusEnabled: Bool = true
+    /// Название позиции и признак «последняя штука» — только для VoiceOver (вид не меняют).
+    var itemName: String? = nil
+    var isLast: Bool = false
     let onMinus: () -> Void
     let onPlus: () -> Void
 
+    private var minusLabel: String {
+        let base = isLast ? "Удалить из корзины" : "Убрать одну штуку"
+        return nameSuffix(base)
+    }
+
+    private func nameSuffix(_ base: String) -> String {
+        if let n = itemName, !n.isEmpty { return "\(base), \(n)" }
+        return base
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            key("minus", label: "Убрать одну штуку", enabled: true) { Haptics.selection(); onMinus() }
+            key("minus", label: minusLabel, enabled: true) { Haptics.selection(); onMinus() }
             Text(qtyText)
                 .ymText(YMText.cardPrice)
                 .foregroundStyle(YMUi.text)
                 .lineLimit(1)
                 .frame(minWidth: 18)
-            key("plus", label: "Добавить ещё одну", enabled: plusEnabled) { Haptics.selection(); onPlus() }
+                .accessibilityLabel("Количество \(qtyText)")
+            key("plus", label: nameSuffix("Добавить ещё одну"), enabled: plusEnabled) { Haptics.selection(); onPlus() }
         }
         .frame(height: height)
         .background(YMUi.stepperBg, in: Capsule())
@@ -36,7 +50,8 @@ struct QtyStepper: View {
                 .ymIcon(14, weight: .semibold)
                 .foregroundStyle(enabled ? YMUi.text : YMUi.disabledText)
                 .frame(width: height, height: height)
-                .contentShape(Capsule())
+                // Зона нажатия не меньше 44 pt (вид не меняется; соседние кнопки разделяет число).
+                .contentShape(Rectangle().inset(by: -max(0, (44 - height) / 2)))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)

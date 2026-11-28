@@ -25,6 +25,7 @@ struct PhotoPlaceholder: View {
                 .foregroundStyle(.white.opacity(0.45))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .padding(10)
+                .accessibilityHidden(true)
         }
         .overlay {
             if let url {

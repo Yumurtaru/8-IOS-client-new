@@ -360,7 +360,7 @@ struct CartView: View {
             Text(label).ymFont(13.5).foregroundStyle(YMColor.muted)
             Spacer()
             Text(value)
-                .font(.custom(YMFont.golosName(bold ? .heavy : .semibold), fixedSize: 13.5))
+                .ymFont(13.5, weight: bold ? .heavy : .semibold)
                 .foregroundStyle(bold ? YMColor.text : YMColor.muted)
                 .ymNumeric(value)
         }

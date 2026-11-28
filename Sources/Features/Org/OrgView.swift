@@ -943,7 +943,7 @@ struct OrgView: View {
             action()
         } label: {
             Text(title)
-                .font(.custom(YMFont.golosName(active ? .heavy : .semibold), fixedSize: 13.5))
+                .ymFont(13.5, weight: active ? .heavy : .semibold)
                 .foregroundStyle(active ? YMUi.text : YMUi.textSecondary)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(active ? YMUi.segmentSelected : YMUi.segmentBg, in: Capsule())
@@ -951,6 +951,7 @@ struct OrgView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .id("chip-\(id)")
     }
 
@@ -969,7 +970,7 @@ struct OrgView: View {
             withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) { activeCat = id }
         } label: {
             Text(title)
-                .font(.custom(YMFont.golosName(active ? .heavy : .semibold), fixedSize: 14.5))
+                .ymFont(14.5, weight: active ? .heavy : .semibold)
                 .foregroundStyle(active ? YMUi.text : YMUi.textSecondary)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background {
@@ -982,6 +983,7 @@ struct OrgView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .id(id)
     }
 
@@ -1350,6 +1352,7 @@ struct ProductTile: View {
                     ZStack {
                         if let l = line {
                             QtyStepper(qtyText: fmtQty(l.qty, l.isFractional ? l.unit : nil),
+                                       itemName: product.name, isLast: l.qty - l.step <= 0,
                                        onMinus: onMinus, onPlus: onInc)
                                 .transition(.opacity)
                         } else {
@@ -1365,6 +1368,7 @@ struct ProductTile: View {
                                 }
                                 .frame(width: 34, height: 34)
                                 .background(YMUi.stepperBg, in: Circle())
+                                .contentShape(Circle().inset(by: -5))   // зона нажатия 44 pt
                             }
                             .buttonStyle(.plain)
                             .disabled(busy)

@@ -353,6 +353,8 @@ struct ProductView: View {
                          label: "ФОТО", radius: 0, tone: i, fit: false, maxPixel: 2000)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .accessibilityLabel("Фото \(i + 1) из \(galleryPhotos.count)")
+            .accessibilityAddTraits(.isImage)
     }
 
     private var gallery: some View {
@@ -794,7 +796,7 @@ struct ProductView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
             }
-            .frame(width: 150, height: 242, alignment: .topLeading)
+            .frame(width: 150, minHeight: 242, alignment: .topLeading)
             .background(YMUi.card)
             .clipShape(RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
         }
@@ -992,9 +994,10 @@ struct ProductView: View {
             Button { Haptics.light(); dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .ymIcon(15, weight: .semibold)
-                    .foregroundStyle(YMUi.text)
+                    .foregroundStyle(Color(hex: "#111111"))
                     .frame(width: YMForm.closeButton, height: YMForm.closeButton)
                     .background(Color.white, in: Circle())
+                    .contentShape(Circle().inset(by: -4))   // зона нажатия 44 pt
                     .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
                     .accessibilityLabel("Назад")
             }
@@ -1024,6 +1027,7 @@ struct ProductView: View {
                         .foregroundStyle(isFav ? YMColor.statusCancel : Color(hex: "#111111"))
                         .frame(width: YMForm.closeButton, height: YMForm.closeButton)
                         .background(Color.white, in: Circle())
+                        .contentShape(Circle().inset(by: -4))   // зона нажатия 44 pt
                         .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
                         .scaleEffect(heartBump ? 1.35 : 1)
                         .overlay(

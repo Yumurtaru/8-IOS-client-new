@@ -932,6 +932,7 @@ struct CheckoutView: View {
                         addressRow(a)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selectedAddress?.id == a.id ? .isSelected : [])
                 }
             }
 
@@ -1414,6 +1415,7 @@ struct CheckoutView: View {
                     .foregroundStyle(YMUi.text)
                     .frame(width: YMForm.closeButton, height: YMForm.closeButton)
                     .background(YMUi.card, in: Circle())
+                    .contentShape(Circle().inset(by: -4))   // зона нажатия 44 pt
             }
             .buttonStyle(.plain)
             // Пока заказ создаётся, назад нельзя (как в прежнем виде).

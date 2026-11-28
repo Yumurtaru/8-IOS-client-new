@@ -573,6 +573,8 @@ private struct OrderCard: View {
     /// «2026-07-03 16:00:00» / ISO → «03.07, 16:00». Разбор текстом (без зависимости от локали
     /// парсера) — как в Android: если не удалось — показываем строку как есть.
     static func formatOrderWhen(_ createdAt: String?) -> String {
+        // Разобралось как серверное время (МСК) — показываем в поясе телефона, как карточка заказа.
+        if let local = DateFmt.orderWhen(createdAt) { return local }
         guard let s = createdAt, !s.trimmingCharacters(in: .whitespaces).isEmpty else { return "" }
         let time = s.range(of: #"\d{2}:\d{2}"#, options: .regularExpression).map { String(s[$0]) }
         var day: String?
@@ -611,7 +613,7 @@ private struct OrderCard: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    Text(money).font(.custom(YMFont.golosName(.heavy), fixedSize: 16)).foregroundStyle(YMColor.text)
+                    Text(money).ymFont(16, weight: .heavy).foregroundStyle(YMColor.text)
                 }
 
                 // ── Строка статуса: точка (пульс у «В пути») + текст + ETA ──

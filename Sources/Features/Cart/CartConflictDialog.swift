@@ -71,6 +71,7 @@ struct CartConflictDialog: View {
                         .foregroundStyle(YMUi.text)
                         .frame(width: YMForm.closeButton, height: YMForm.closeButton)
                         .background(YMUi.screenBg, in: Circle())
+                        .contentShape(Circle().inset(by: -4))   // зона нажатия 44 pt
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Закрыть")

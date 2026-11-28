@@ -53,6 +53,7 @@ enum YMText {
 /// YMScaledFont: кнопки, цены и плашки не ломаются, крупный текст читаем.
 struct YMTextModifier: ViewModifier {
     @ScaledMetric private var scaled: CGFloat
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let style: YMTextStyle
 
     init(_ style: YMTextStyle) {
@@ -61,7 +62,7 @@ struct YMTextModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let font = Font.custom(style.fontName, fixedSize: min(scaled, style.size * 1.35))
+        let font = Font.custom(style.fontName, fixedSize: min(scaled, style.size * (dynamicTypeSize.isAccessibilitySize ? 2.0 : 1.35)))
         return content.font(style.monospacedDigits ? font.monospacedDigit() : font)
     }
 }

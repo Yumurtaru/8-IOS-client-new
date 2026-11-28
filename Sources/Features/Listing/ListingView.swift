@@ -721,6 +721,7 @@ struct ProductGridCard: View {
                             .frame(width: 30, height: 30)
                             .background(YMColor.accent, in: Circle())
                             .shadow(color: YMPalette.gold.opacity(0.5), radius: 8, y: 2)
+                            .contentShape(Circle().inset(by: -7))   // зона нажатия 44 pt
                     }
                     .buttonStyle(.plain)
                 }

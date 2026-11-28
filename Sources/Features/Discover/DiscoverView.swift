@@ -380,6 +380,8 @@ private struct SearchSection: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 16))
                             .foregroundStyle(YMColor.muted)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle().inset(by: -4))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Очистить")
@@ -391,6 +393,8 @@ private struct SearchSection: View {
                     Image(systemName: voice.listening ? "mic.fill" : "mic")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(voice.listening ? YMColor.statusCancel : YMColor.muted)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle().inset(by: -4))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(voice.listening ? "Остановить голосовой поиск" : "Голосовой поиск")
@@ -403,13 +407,15 @@ private struct SearchSection: View {
                         Image(systemName: "barcode.viewfinder")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(YMColor.muted)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle().inset(by: -4))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Сканировать штрихкод")
                 }
             }
             .padding(.horizontal, 15)
-            .frame(height: 46)
+            .frame(minHeight: 46)
             .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous)
@@ -419,7 +425,7 @@ private struct SearchSection: View {
                 Button("Отмена") {
                     q = ""; clearResults(); focused = false
                 }
-                .font(.custom(YMFont.golosName(.bold), fixedSize: 15))
+                .ymFont(15, weight: .bold)
                 .foregroundStyle(YMColor.accent)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -461,7 +467,7 @@ private struct SearchSection: View {
                             .foregroundStyle(YMColor.muted)
                             .accessibilityHidden(true)
                         highlighted(s)
-                            .font(.custom(YMFont.golosName(.regular), fixedSize: 14.5))
+                            .ymFont(14.5, weight: .regular)
                             .foregroundStyle(YMColor.text)
                         Spacer(minLength: 0)
                         Image(systemName: "arrow.up.left")
@@ -569,9 +575,6 @@ private struct SearchSection: View {
             VStack(alignment: .leading, spacing: 7) {
                 PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true)
                     .frame(width: 150, height: 96)
-                    .overlay(alignment: .topTrailing) {
-                        HeartButton(isFav: favProduct(p.id), size: 26, favColor: YMColor.statusCancel).padding(6)
-                    }
                     .overlay(alignment: .bottomLeading) {
                         if (p.isPromoted ?? 0) == 1 {
                             Text("Реклама")
@@ -583,24 +586,28 @@ private struct SearchSection: View {
                         }
                     }
                 Text(p.name ?? "—")
-                    .font(.custom(YMFont.golosName(.bold), fixedSize: 13.5))
+                    .ymFont(13.5, weight: .bold)
                     .foregroundStyle(YMColor.text).lineLimit(1)
                 // П-22.3: из какого заведения товар (поле необязательное).
                 if let sn = p.shopName?.trimmingCharacters(in: .whitespaces), !sn.isEmpty {
                     Text(sn)
-                        .font(.custom(YMFont.golosName(.regular), fixedSize: 11.5))
+                        .ymFont(11.5, weight: .regular)
                         .foregroundStyle(YMColor.muted).lineLimit(1)
                 }
                 Text(Money.format(Money.parse(p.price)))
-                    .font(.custom(YMFont.golosName(.regular), fixedSize: 12))
+                    .ymFont(12, weight: .regular)
                     .foregroundStyle(YMColor.muted)
                 if let w = p.wholesaleLabel {
-                    Text(w).font(.custom(YMFont.golosName(.regular), fixedSize: 11)).foregroundStyle(YMColor.muted).lineLimit(1)
+                    Text(w).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                 }
             }
             .frame(width: 150, alignment: .leading)
         }
         .buttonStyle(CardPressStyle())
+        // ♥ — СНАРУЖИ кнопки карточки (как в FavProductCard): не кнопка в кнопке. Вид тот же.
+        .overlay(alignment: .topTrailing) {
+            HeartButton(isFav: favProduct(p.id), size: 26, favColor: YMColor.statusCancel).padding(6)
+        }
     }
 
     private func orgResultRow(_ s: Shop, tone: Int) -> some View {
@@ -609,9 +616,9 @@ private struct SearchSection: View {
                 PhotoPlaceholder(url: API.imageURL(s.logo ?? s.cover), label: "ЛОГО", radius: 12, tone: tone)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.name ?? "—").font(.custom(YMFont.golosName(.bold), fixedSize: 14)).foregroundStyle(YMColor.text).lineLimit(1)
+                    Text(s.name ?? "—").ymFont(14, weight: .bold).foregroundStyle(YMColor.text).lineLimit(1)
                     if let cat = s.category, !cat.isEmpty {
-                        Text(cat).font(.custom(YMFont.golosName(.regular), fixedSize: 12)).foregroundStyle(YMColor.muted).lineLimit(1)
+                        Text(cat).ymFont(12, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
@@ -1341,7 +1348,7 @@ private struct FavOrgCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(shop.name ?? "—")
-                            .font(.custom(YMFont.golosName(.heavy), fixedSize: 16))
+                            .ymFont(16, weight: .heavy)
                             .foregroundStyle(YMColor.text).lineLimit(1)
                         Spacer(minLength: 8)
                         if let r = shop.rating, r > 0 {
@@ -1356,18 +1363,18 @@ private struct FavOrgCard: View {
                     // строка была пустой. Берём адрес и avg_cook_time «25–35 мин».
                     HStack(spacing: 6) {
                         if let cat = favSubtitle {
-                            Text(cat).font(.custom(YMFont.golosName(.regular), fixedSize: 13)).foregroundStyle(YMColor.muted).lineLimit(1)
+                            Text(cat).ymFont(13, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                         }
                         if let t = favTime {
                             Circle().fill(YMColor.muted).frame(width: 3, height: 3)
-                            Text(t).font(.custom(YMFont.golosName(.regular), fixedSize: 13)).foregroundStyle(YMColor.muted)
+                            Text(t).ymFont(13, weight: .regular).foregroundStyle(YMColor.muted)
                         }
                     }
                     if isPaused {
                         Text(ShopPause.title(statusText: nil, until: shop.pauseUntil, untilTs: shop.pauseUntilTs))
-                            .font(.custom(YMFont.golosName(.regular), fixedSize: 12.5)).foregroundStyle(YMColor.statusCancel).lineLimit(2)
+                            .ymFont(12.5, weight: .regular).foregroundStyle(YMColor.statusCancel).lineLimit(2)
                         if let r = ShopPause.reason(shop.pauseReason) {
-                            Text(r).font(.custom(YMFont.golosName(.regular), fixedSize: 12.5)).foregroundStyle(YMColor.muted).lineLimit(2)
+                            Text(r).ymFont(12.5, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(2)
                         }
                     }
                 }
@@ -1403,27 +1410,27 @@ private struct FavProductCard: View {
                     .frame(height: 120).frame(maxWidth: .infinity).clipped()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(product.name ?? "—")
-                        .font(.custom(YMFont.golosName(.heavy), fixedSize: 16))
+                        .ymFont(16, weight: .heavy)
                         .foregroundStyle(YMColor.text).lineLimit(1)
                     // П-22.3: заведение товара (поле необязательное).
                     if let sn = product.shopName?.trimmingCharacters(in: .whitespaces), !sn.isEmpty {
                         Text(sn)
-                            .font(.custom(YMFont.golosName(.regular), fixedSize: 12.5))
+                            .ymFont(12.5, weight: .regular)
                             .foregroundStyle(YMColor.muted).lineLimit(1)
                     }
                     HStack(spacing: 8) {
                         Text(Money.format(Money.parse(product.price)))
-                            .font(.custom(YMFont.golosName(.heavy), fixedSize: 14))
+                            .ymFont(14, weight: .heavy)
                             .foregroundStyle(YMColor.accent)
                         if let old = product.oldPriceAny, old > (product.price ?? 0) {
                             Text(Money.format(Money.parse(old)))
-                                .font(.custom(YMFont.golosName(.regular), fixedSize: 12))
+                                .ymFont(12, weight: .regular)
                                 .strikethrough()
                                 .foregroundStyle(YMColor.muted)
                         }
                     }
                     if let w = product.wholesaleLabel {
-                        Text(w).font(.custom(YMFont.golosName(.regular), fixedSize: 11)).foregroundStyle(YMColor.muted).lineLimit(1)
+                        Text(w).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                     }
                 }
                 .padding(.horizontal, 15).padding(.top, 12).padding(.bottom, 14)
@@ -1433,11 +1440,19 @@ private struct FavProductCard: View {
         }
         .buttonStyle(CardPressStyle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(product.name ?? "Товар")
+        .accessibilityLabel(a11yLabel)
         .ymCard(radius: 20)
         // ♥ — СНАРУЖИ кнопки карточки (см. FavOrgCard).
         .overlay(alignment: .topTrailing) {
             HeartButton(isFav: $isFav, size: 34, favColor: YMColor.statusCancel).padding(11)
         }
+    }
+
+    /// VoiceOver: название, заведение и цена (как у плитки товара в заведении).
+    private var a11yLabel: String {
+        var parts: [String] = [product.name ?? "Товар"]
+        if let sn = product.shopName?.trimmingCharacters(in: .whitespaces), !sn.isEmpty { parts.append(sn) }
+        parts.append(Money.format(Money.parse(product.price)))
+        return parts.joined(separator: ", ")
     }
 }

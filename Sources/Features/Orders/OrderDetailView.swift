@@ -955,7 +955,7 @@ struct OrderDetailView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: YMSpace.sm) {
                         Text(qtyLabel(it))
-                            .font(.custom(YMFont.golosName(.heavy), fixedSize: 14)).foregroundStyle(YMColor.accent)
+                            .ymFont(14, weight: .heavy).foregroundStyle(YMColor.accent)
                         Text(it.name ?? "—").font(YMFont.body).foregroundStyle(YMColor.text)
                         Spacer(minLength: 8)
                         Text(Money.format(Money.parse(it.price)))
@@ -981,7 +981,7 @@ struct OrderDetailView: View {
                 Text("Итого").font(YMFont.headline).foregroundStyle(YMColor.text)
                 Spacer()
                 Text(Money.format(Money.parse(o.total)))
-                    .font(.custom(YMFont.golosName(.heavy), fixedSize: 17)).foregroundStyle(YMColor.text)
+                    .ymFont(17, weight: .heavy).foregroundStyle(YMColor.text)
             }
             .padding(.top, YMSpace.xs)
             // «Сдача с …», указанная при оплате наличными (payment_note): раньше
@@ -1127,6 +1127,7 @@ struct OrderDetailView: View {
                             .onTapGesture { Haptics.light(); reviewRating = i }
                             .accessibilityLabel("Общая оценка: \(i) из 5")
                             .accessibilityAddTraits(.isButton)
+                            .accessibilityAddTraits(i == reviewRating ? .isSelected : [])
                     }
                 }
                 // Раздельные оценки — необязательные, повторное нажатие снимает.
@@ -1208,15 +1209,19 @@ struct OrderDetailView: View {
                 HStack(spacing: 6) {
                     ForEach(0...10, id: \.self) { i in
                         let on = npsScore == i
-                        Text("\(i)")
-                            .font(.custom(YMFont.golosName(.bold), fixedSize: 13))
-                            .foregroundStyle(on ? YMColor.onAccent : YMColor.text)
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(on ? YMColor.accent : YMColor.surface2,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(on ? YMColor.accent : YMColor.hairline, lineWidth: 1))
-                            .onTapGesture { Haptics.light(); npsScore = i }
+                        Button { Haptics.light(); npsScore = i } label: {
+                            Text("\(i)")
+                                .font(.custom(YMFont.golosName(.bold), fixedSize: 13))
+                                .foregroundStyle(on ? YMColor.onAccent : YMColor.text)
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .background(on ? YMColor.accent : YMColor.surface2,
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(on ? YMColor.accent : YMColor.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Оценка \(i) из 10")
+                        .accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
                 .padding(.top, YMSpace.xs)

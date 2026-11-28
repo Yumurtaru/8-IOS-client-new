@@ -397,6 +397,7 @@ struct ProfileView: View {
                     .foregroundStyle(YMUi.onHeader)
                     .frame(width: YMForm.closeButton, height: YMForm.closeButton)
                     .background(YMUi.onHeader.opacity(0.14), in: Circle())
+                    .contentShape(Circle().inset(by: -4))   // зона нажатия 44 pt
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Редактировать профиль")

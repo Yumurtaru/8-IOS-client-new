@@ -183,6 +183,7 @@ enum YMFont {
 /// текст при этом читаем. Для цен и кнопок дополнительно ставят lineLimit/minimumScaleFactor.
 struct YMScaledSymbolFont: ViewModifier {
     @ScaledMetric private var scaled: CGFloat
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let base: CGFloat
     private let weight: Font.Weight
 
@@ -193,12 +194,13 @@ struct YMScaledSymbolFont: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.font(.system(size: min(scaled, base * 1.35), weight: weight, design: .default))
+        content.font(.system(size: min(scaled, base * (dynamicTypeSize.isAccessibilitySize ? 2.0 : 1.35)), weight: weight, design: .default))
     }
 }
 
 struct YMScaledFont: ViewModifier {
     @ScaledMetric private var scaled: CGFloat
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let base: CGFloat
     private let weight: Font.Weight
     private let design: Font.Design
@@ -211,7 +213,7 @@ struct YMScaledFont: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let size = min(scaled, base * 1.35)
+        let size = min(scaled, base * (dynamicTypeSize.isAccessibilitySize ? 2.0 : 1.35))
         // Редизайн, этап 2: обычный дизайн — Golos Text нужным начертанием; .rounded/.monospaced/.serif
         // оставлены системными (осознанные исключения: коды, цифры таймеров и т. п.).
         if design == .default {

@@ -24,7 +24,7 @@ struct SearchField: View {
             }
         }
         .padding(.horizontal, 15)
-        .frame(height: 46)
+        .frame(minHeight: 46)
         .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous)
@@ -32,5 +32,17 @@ struct SearchField: View {
         )
         .contentShape(Rectangle())
         .onTapGesture { onTap?() }
+        .ymStubButton(text == nil)
+    }
+}
+
+private extension View {
+    /// Плашка-витрина (без поля ввода) для VoiceOver — одна кнопка с подписью «Рестораны, товары…».
+    @ViewBuilder func ymStubButton(_ isStub: Bool) -> some View {
+        if isStub {
+            self.accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        } else {
+            self
+        }
     }
 }
