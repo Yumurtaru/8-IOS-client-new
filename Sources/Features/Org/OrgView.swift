@@ -562,7 +562,7 @@ struct OrgView: View {
                 if let r = rating, r > 0 {
                     HStack(spacing: 5) {
                         Text("★").foregroundStyle(YMColor.accent)
-                        Text(String(format: "%.1f", r)).foregroundStyle(YMColor.text)
+                        Text(RatingFmt.one(r)).foregroundStyle(YMColor.text)
                         // Счёт из карточки (у входа по ссылке/push seed нет) и со
                         // склонением: было «1 оценок», «3 оценок».
                         if let rc = vm.detail?.reviewsCount ?? vm.seed?.reviewsCount, rc > 0 {

@@ -107,7 +107,7 @@ struct OrgCard: View {
                         if let r = shop.rating, r > 0 {
                             HStack(spacing: 4) {
                                 Text("★").foregroundStyle(YMColor.accent)
-                                Text(String(format: "%.1f", r)).foregroundStyle(YMColor.text)
+                                Text(RatingFmt.one(r)).foregroundStyle(YMColor.text)
                             }
                             .ymText(YMText.cardTitle)
                         }
@@ -152,7 +152,7 @@ struct OrgCard: View {
     /// Голосовая подпись карточки: название, статус, рейтинг, время, способ получения.
     private var a11yLabel: String {
         var parts: [String] = [shop.name ?? "Организация", isOpen ? "открыто" : "закрыто"]
-        if let r = shop.rating, r > 0 { parts.append("рейтинг " + String(format: "%.1f", r)) }
+        if let r = shop.rating, r > 0 { parts.append("рейтинг " + RatingFmt.one(r)) }
         if let t = timeText { parts.append(t) }
         if let f = fulfillmentText { parts.append(f) }
         if isFav { parts.append("в избранном") }
@@ -233,7 +233,7 @@ struct PopularCard: View {
         if let tag, !tag.isEmpty { parts.append(tag) }
         if let priceText, !priceText.isEmpty { parts.append("цена " + priceText) }
         if let wholesaleLabel, !wholesaleLabel.isEmpty { parts.append("оптовая цена " + wholesaleLabel) }
-        if let r = rating, r > 0 { parts.append("рейтинг " + String(format: "%.1f", r)) }
+        if let r = rating, r > 0 { parts.append("рейтинг " + RatingFmt.one(r)) }
         if isFav { parts.append("в избранном") }
         return parts.joined(separator: ", ")
     }

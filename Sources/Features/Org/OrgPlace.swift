@@ -466,7 +466,7 @@ private struct ReserveTableView: View {
         Group {
         TextField("Имя", text: $name).textFieldStyle(.roundedBorder).disabled(submitting)
             .ymMaxLength($name, 120)
-        TextField("Телефон", text: $phone).textFieldStyle(.roundedBorder).keyboardType(.phonePad).disabled(submitting)
+        TextField("Телефон", text: $phone.phoneInput).textFieldStyle(.roundedBorder).keyboardType(.phonePad).disabled(submitting)
             .ymMaxLength($phone, 20)
         if !phone.trimmingCharacters(in: .whitespaces).isEmpty && ReservePhone.wire(phone) == nil {
             Text("Введите телефон полностью")
@@ -718,6 +718,8 @@ enum ReservePhone {
         let allowed = Set("+0123456789 -()")
         let d = s.filter { ("0"..."9").contains($0) }
         guard s.hasPrefix("+"), (11...15).contains(d.count), s.allSatisfy({ allowed.contains($0) }) else { return nil }
+        // «+7» + 12 цифр — не иностранный номер, а лишняя 8/7 («+7 8928…»).
+        if d.hasPrefix("7") && d.count != 11 { return nil }
         return "+" + d
     }
 }

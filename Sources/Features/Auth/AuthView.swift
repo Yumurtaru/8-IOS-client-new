@@ -443,7 +443,7 @@ struct AuthView: View {
         switch step {
         case .password:
             VStack(alignment: .leading, spacing: YMSpace.md) {
-                AuthField(placeholder: "Телефон или email", text: $loginField)
+                AuthField(placeholder: "Телефон или email", text: $loginField.phoneInput)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -462,7 +462,7 @@ struct AuthView: View {
                     .textInputAutocapitalization(.words)
                     .focused($focused, equals: .name)
                     .onAppear { focused = .name }
-                AuthField(placeholder: "+7 900 000-00-00", text: $phone)
+                AuthField(placeholder: "+7 900 000-00-00", text: $phone.phoneInput)
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                 AuthField(placeholder: "Email", text: $regEmail)

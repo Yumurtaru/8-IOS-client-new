@@ -1191,7 +1191,7 @@ struct CheckoutView: View {
                     Text("Подарки").font(YMFont.headline).foregroundStyle(YMColor.text)
                     ForEach(gifts) { g in
                         HStack {
-                            Text((g.name ?? "Подарок") + ((g.qty ?? 1) > 1 ? " ×\(Int(g.qty ?? 1))" : ""))
+                            Text((g.name ?? "Подарок") + ((g.qty ?? 1) > 1 ? " ×\(fmtQty(g.qty ?? 1))" : ""))
                                 .ymFont(13.5).foregroundStyle(YMColor.text)
                             Spacer()
                             Text("бесплатно").ymFont(13.5, weight: .semibold).foregroundStyle(YMColor.accent)

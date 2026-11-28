@@ -6,14 +6,14 @@ struct RatingBadge: View {
     var body: some View {
         HStack(spacing: 3) {
             Text("★").ymFont(11)
-            Text(String(format: "%.1f", rating)).ymFont(11, weight: .bold)
+            Text(RatingFmt.one(rating)).ymFont(11, weight: .bold)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(.ultraThinMaterial.opacity(0.9), in: Capsule())
         .background(Color.black.opacity(0.35), in: Capsule())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Рейтинг " + String(format: "%.1f", rating))
+        .accessibilityLabel("Рейтинг " + RatingFmt.one(rating))
     }
 }
 
@@ -120,7 +120,7 @@ struct RatingStars: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Рейтинг " + String(format: "%.1f", rating) + " из 5")
+        .accessibilityLabel("Рейтинг " + RatingFmt.one(rating) + " из 5")
     }
     private func starName(_ i: Int) -> String {
         let v = rating - Double(i)

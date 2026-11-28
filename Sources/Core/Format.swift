@@ -230,3 +230,10 @@ func ruItemsWord(_ count: Int) -> String {
     if n1 == 1 { return "товар" }
     return "товаров"
 }
+
+/// Рейтинг для показа: одна цифра после запятой («4,8»), как принято в русской раскладке.
+enum RatingFmt {
+    static func one(_ v: Double) -> String {
+        String(format: "%.1f", v).replacingOccurrences(of: ".", with: ",")
+    }
+}

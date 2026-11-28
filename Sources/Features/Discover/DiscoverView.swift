@@ -629,7 +629,7 @@ private struct SearchSection: View {
                 if let r = s.rating, r > 0 {
                     HStack(spacing: 4) {
                         Text("★").foregroundStyle(YMColor.accent)
-                        Text(String(format: "%.1f", r)).foregroundStyle(YMColor.text)
+                        Text(RatingFmt.one(r)).foregroundStyle(YMColor.text)
                     }
                     .font(.system(size: 13, weight: .bold))
                 }
@@ -1359,7 +1359,7 @@ private struct FavOrgCard: View {
                         if let r = shop.rating, r > 0 {
                             HStack(spacing: 4) {
                                 Text("★").foregroundStyle(YMColor.accent)
-                                Text(String(format: "%.1f", r)).foregroundStyle(YMColor.text)
+                                Text(RatingFmt.one(r)).foregroundStyle(YMColor.text)
                             }
                             .font(.system(size: 13.5, weight: .bold))
                         }

@@ -448,7 +448,7 @@ struct ProductView: View {
                 if let r = ratingValue, r > 0 {
                     HStack(spacing: 5) {
                         Text("★").foregroundStyle(YMColor.accent)
-                        Text(String(format: "%.1f", r)).foregroundStyle(YMUi.text)
+                        Text(RatingFmt.one(r)).foregroundStyle(YMUi.text)
                     }
                     .ymText(YMText.caption)
                 }
@@ -734,7 +734,7 @@ struct ProductView: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(presets, id: \.self) { v in
+                    ForEach(Array(presets.enumerated()), id: \.offset) { _, v in
                         weightChip(v, unit: d.unit)
                     }
                 }

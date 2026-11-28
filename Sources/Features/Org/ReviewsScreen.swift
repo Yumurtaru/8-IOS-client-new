@@ -196,8 +196,8 @@ struct ReviewsScreen: View {
 // MARK: - Хелперы шапки (локальные, чтобы не тянуть private из OrgReviews.swift)
 
 private func fmtRatingHeader(_ r: Double) -> String {
-    if r.isFinite, abs(r) < 1e15, r == r.rounded(.towardZero) { return "\(Int(r)).0" }
-    return String(format: "%.1f", r)
+    if r.isFinite, abs(r) < 1e15, r == r.rounded(.towardZero) { return "\(Int(r)),0" }
+    return RatingFmt.one(r)
 }
 
 private func pluralReviewsHeader(_ n: Int) -> String {

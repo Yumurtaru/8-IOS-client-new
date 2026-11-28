@@ -162,7 +162,7 @@ final class Cart: ObservableObject {
     @Published private(set) var shopName: String?
     @Published private(set) var shopSlug: String?
 
-    var count: Int { lines.reduce(0) { $0 + Cart.badgeUnits($1.qty) } }
+    var count: Int { lines.reduce(0) { $0 + ($1.isFractional ? 1 : Cart.badgeUnits($1.qty)) } }
     /// Сколько единиц строка даёт в значке корзины. Не число / бесконечность — 1 (раньше Int(inf) ронял приложение).
     private static func badgeUnits(_ q: Double) -> Int {
         guard q.isFinite, q >= 1 else { return 1 }

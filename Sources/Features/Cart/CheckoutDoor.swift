@@ -10,9 +10,11 @@ enum DoorLogic {
     static let nameMax = 100
     static let hint = "Курьер оставит заказ у двери и пришлёт фото"
 
-    /// Ввод телефона: цифры и «+», как на экране входа; не длиннее 12 знаков.
+    /// Ввод телефона: цифры и «+», как на экране входа. Лишняя 8/7 после «+7» убирается
+    /// (PhoneInput.fix); раньше обрезка до 12 знаков делала из «+789280000000» другой,
+    /// «правильный» номер «+78928000000». Длину проверяет phoneValid.
     static func filterPhone(_ raw: String) -> String {
-        String(raw.filter { ($0.isASCII && $0.isNumber) || $0 == "+" }.prefix(12))
+        String(PhoneInput.fix(raw).filter { ($0.isASCII && $0.isNumber) || $0 == "+" }.prefix(16))
     }
 
     private static func digits(_ s: String) -> String { s.filter { $0.isASCII && $0.isNumber } }
@@ -107,5 +109,35 @@ struct DoorRecipientBlock: View {
             Text("Введите телефон получателя полностью")
                 .font(YMFont.caption).foregroundStyle(Color.red)
         }
+    }
+}
+
+// ── Телефон в поле ввода (как у продавца, Core/Format.swift PhoneInput, и Android fixPhoneInput) ──
+/// Человек начинает номер с «+7», а дальше по привычке набирает 8 или 7: «+7 8928 000-00-00».
+/// Выходит 12 цифр — сервер такой номер не понимает. У мобильного номера (дальше 9) лишнюю цифру
+/// убираем прямо в поле. Всё прочее не трогаем: почту (есть буква или @), «8928…», «+7928…» и т. п.
+enum PhoneInput {
+    static func fix(_ s: String) -> String {
+        if s.contains(where: { $0.isLetter || $0 == "@" }) { return s }
+        let d = Array(s.filter { $0.isASCII && $0.isNumber })
+        guard d.count == 12, d[0] == "7", d[1] == "7" || d[1] == "8", d[2] == "9" else { return s }
+        var chars = Array(s)
+        var seen = 0
+        var idx = -1
+        for (i, c) in chars.enumerated() where c.isASCII && c.isNumber {
+            seen += 1
+            if seen == 2 { idx = i; break }
+        }
+        guard idx >= 0 else { return s }
+        chars.remove(at: idx)
+        if idx > 0, idx < chars.count, chars[idx - 1] == " ", chars[idx] == " " { chars.remove(at: idx) }
+        return String(chars)
+    }
+}
+
+extension Binding where Value == String {
+    /// Поле телефона: лишняя 8/7 после «+7» убирается при вводе и вставке (PhoneInput.fix).
+    var phoneInput: Binding<String> {
+        Binding(get: { wrappedValue }, set: { wrappedValue = PhoneInput.fix($0) })
     }
 }

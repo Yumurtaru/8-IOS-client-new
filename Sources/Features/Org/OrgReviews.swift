@@ -335,8 +335,8 @@ private struct ReviewsNotice: View {
 /// Средний рейтинг с одним знаком: 4 -> "4.0", 4.5 -> "4.5".
 private func fmtRating1(_ r: Double?) -> String {
     let v = r ?? 0
-    if v == v.rounded(.towardZero) { return "\(Int(v)).0" }
-    return String(format: "%.1f", v)
+    if v == v.rounded(.towardZero) { return "\(Int(v)),0" }
+    return RatingFmt.one(v)
 }
 
 /// Склонение «отзыв / отзыва / отзывов».

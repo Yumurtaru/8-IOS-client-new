@@ -616,7 +616,7 @@ struct OrgListRow: View {
                         if let r = shop.rating, r > 0 {
                             HStack(spacing: 4) {
                                 Text("★").foregroundStyle(YMColor.accent)
-                                Text(String(format: "%.1f", r)).foregroundStyle(YMColor.text)
+                                Text(RatingFmt.one(r)).foregroundStyle(YMColor.text)
                             }
                             .ymFont(13, weight: .bold)
                         }
