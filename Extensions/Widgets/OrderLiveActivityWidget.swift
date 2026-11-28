@@ -9,7 +9,7 @@ import WidgetKit
 struct OrderLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: OrderActivityAttributes.self) { context in
-            OrderLockScreenView(attributes: context.attributes, state: context.state)
+            OrderLockScreenView(attributes: context.attributes, state: context.state, isStale: ymIsStale(context))
                 .activityBackgroundTint(WidgetTheme.graphite)
                 .activitySystemActionForegroundColor(WidgetTheme.gold)
                 .widgetURL(YumurtaLinks.order(context.attributes.orderId))
@@ -21,14 +21,16 @@ struct OrderLiveActivityWidget: Widget {
                         .foregroundColor(WidgetTheme.gold)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    OrderEtaView(state: context.state)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(WidgetTheme.gold)
+                    if !ymIsStale(context) {
+                        OrderEtaView(state: context.state)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(WidgetTheme.gold)
+                    }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.statusText)
+                    Text(ymIsStale(context) ? ymStaleText : context.state.statusText)
                         .font(.headline)
-                        .lineLimit(1)
+                        .lineLimit(ymIsStale(context) ? 2 : 1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -54,11 +56,21 @@ struct OrderLiveActivityWidget: Widget {
     }
 }
 
+/// Данные устарели (staleDate прошла): isStale — iOS 16.2+.
+private let ymStaleText = "Статус мог измениться — откройте приложение"
+
+@available(iOS 16.1, *)
+private func ymIsStale(_ context: ActivityViewContext<OrderActivityAttributes>) -> Bool {
+    if #available(iOS 16.2, *) { return context.isStale }
+    return false
+}
+
 /// Экран блокировки.
 @available(iOS 16.1, *)
 struct OrderLockScreenView: View {
     let attributes: OrderActivityAttributes
     let state: OrderActivityAttributes.ContentState
+    var isStale: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -75,14 +87,16 @@ struct OrderLockScreenView: View {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: ymStepIcon(state.step))
                     .foregroundColor(WidgetTheme.gold)
-                Text(state.statusText)
+                Text(isStale ? ymStaleText : state.statusText)
                     .font(.title3.weight(.bold))
                     .foregroundColor(WidgetTheme.cream)
-                    .lineLimit(1)
+                    .lineLimit(isStale ? 2 : 1)
                 Spacer()
-                OrderEtaView(state: state)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(WidgetTheme.gold)
+                if !isStale {
+                    OrderEtaView(state: state)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(WidgetTheme.gold)
+                }
             }
             OrderStepBar(step: state.step)
             if let name = state.courierName, state.step == .onWay {

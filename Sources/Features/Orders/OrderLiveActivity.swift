@@ -124,7 +124,7 @@ enum OrderActivityController {
             let activity: Activity<OrderActivityAttributes>
             if #available(iOS 16.2, *) {
                 activity = try Activity<OrderActivityAttributes>.request(
-                    attributes: attrs, content: ActivityContent(state: state, staleDate: nil), pushType: pushType)
+                    attributes: attrs, content: ActivityContent(state: state, staleDate: staleDate(eta: eta)), pushType: pushType)
             } else {
                 activity = try Activity<OrderActivityAttributes>.request(
                     attributes: attrs, contentState: state, pushType: pushType)
@@ -183,6 +183,12 @@ enum OrderActivityController {
         Activity<OrderActivityAttributes>.activities.first { $0.attributes.orderId == orderId }
     }
 
+    /// Когда данные считать устаревшими: ETA + 30 мин, не позже чем через 2 часа.
+    private static func staleDate(eta: Int?) -> Date {
+        let minutes = min(120, max(eta ?? 60, 0) + 30)
+        return Date().addingTimeInterval(TimeInterval(minutes * 60))
+    }
+
     private static func etaAt(_ minutes: Int?) -> Int? {
         guard let m = minutes, m > 0 else { return nil }
         return Int(Date().timeIntervalSince1970) + m * 60
@@ -190,7 +196,7 @@ enum OrderActivityController {
 
     private static func apply(_ a: Activity<OrderActivityAttributes>, _ state: OrderActivityAttributes.ContentState) async {
         if #available(iOS 16.2, *) {
-            await a.update(ActivityContent(state: state, staleDate: nil))
+            await a.update(ActivityContent(state: state, staleDate: staleDate(eta: state.etaMinutes)))
         } else {
             await a.update(using: state)
         }

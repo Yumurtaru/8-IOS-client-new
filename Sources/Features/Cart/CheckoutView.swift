@@ -1926,6 +1926,8 @@ struct CheckoutView: View {
                     GroupCheckoutMemo.clear(key)
                     Haptics.success()
                     Track.orderCreated(id: r.resolvedId ?? 0)
+                    // Первый оформленный заказ: самое понятное место спросить про уведомления (.denied не переспрашиваем).
+                    Push.shared.requestAuthorization()
                     // Статус заказа на экране блокировки (Live Activity); без расширения — пустой ход.
                     OrderLiveActivity.startAfterCheckout(result: r, shopName: cart.shopName,
                                                          deliveryType: body.deliveryType, isService: shop?.mode == "service")

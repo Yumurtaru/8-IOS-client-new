@@ -15,7 +15,7 @@ final class Push {
 
     /// Запросить разрешение на уведомления (вызывать после входа / в настройках).
     func requestAuthorization() {
-        (UIApplication.shared.delegate as? AppDelegate)?.requestPushAuth()
+        AppDelegate.askPushAuth()
     }
 
     /// Отправить токен на бэкенд (если вошли и токен получен).

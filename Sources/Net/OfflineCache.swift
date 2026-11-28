@@ -28,7 +28,39 @@ final class OfflineCache: ObservableObject {
         return d
     }()
 
-    private init() {}
+    private init() {
+        // При запуске: выбрасываем просроченное и держим не больше 300 файлов / 50 МБ.
+        let d = dir
+        let age = maxAge
+        queue.async { Self.trim(dir: d, maxAge: age) }
+    }
+
+    private static func trim(dir: URL?, maxAge: TimeInterval) {
+        guard let dir = dir else { return }
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+        var items: [(url: URL, at: Date, size: Int)] = []
+        let now = Date()
+        for f in files {
+            let v = try? f.resourceValues(forKeys: Set(keys))
+            let at = v?.contentModificationDate ?? .distantPast
+            if now.timeIntervalSince(at) >= maxAge { try? fm.removeItem(at: f); continue }
+            items.append((f, at, v?.fileSize ?? 0))
+        }
+        items.sort { $0.at < $1.at }   // старые первыми
+        var count = items.count
+        var total = items.reduce(0) { $0 + $1.size }
+        let maxCount = 300
+        let maxBytes = 50 * 1024 * 1024
+        var i = 0
+        while (count > maxCount || total > maxBytes) && i < items.count {
+            try? fm.removeItem(at: items[i].url)
+            count -= 1
+            total -= items[i].size
+            i += 1
+        }
+    }
 
     // MARK: - Что можно кэшировать
 

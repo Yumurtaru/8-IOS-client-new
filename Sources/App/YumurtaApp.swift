@@ -88,6 +88,7 @@ struct YumurtaApp: App {
                 }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
+                        AppDelegate.clearBadge()
                         AppUpdateStore.shared.onForeground()
                         // Виджеты и Live Activity заказа берут свежие данные при возврате в приложение
                         // (applicationDidBecomeActive в приложении со сценами не вызывается).

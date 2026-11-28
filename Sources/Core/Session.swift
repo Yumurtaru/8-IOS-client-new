@@ -132,7 +132,7 @@ final class Session: ObservableObject {
                 // аккаунта («заказ готов», текст переписки) оставались на экране
                 // блокировки и в центре уведомлений — их читал следующий человек.
                 UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-                UIApplication.shared.applicationIconBadgeNumber = 0
+                AppDelegate.clearBadge()
             }
         }
     }

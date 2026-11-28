@@ -449,8 +449,11 @@ private struct ChatThreadScreen: View {
                     inputBar
                 }
                 .task { await vm.initialLoad(); if !Task.isCancelled { vm.startPolling() } }   // экран успели закрыть — опрос не запускаем
-                .onAppear { visible = true }
-                .onDisappear { visible = false; vm.stopPolling() }
+                .onAppear { visible = true; VisibleChat.orderId = orderId }
+                .onDisappear {
+                    visible = false; vm.stopPolling()
+                    if VisibleChat.orderId == orderId { VisibleChat.orderId = nil }
+                }
             } else {
                 VStack(spacing: YMSpace.lg) {
                     Text("Войдите, чтобы переписываться с заведением по заказу.")
@@ -474,6 +477,12 @@ private struct ChatThreadScreen: View {
         // Свернули приложение — опрос не нужен; вернулись — сразу дозапрашиваем
         // новые сообщения, а не ждём до 6 с следующего тика.
         .onChange(of: scenePhase) { phase in
+            // Номер видимого чата нужен баннерам push: неактивное приложение — чата «на экране» нет.
+            if phase != .active {
+                if VisibleChat.orderId == orderId { VisibleChat.orderId = nil }
+            } else if visible {
+                VisibleChat.orderId = orderId
+            }
             guard visible, session.isLoggedIn else { return }
             if phase == .active {
                 vm.startPolling()

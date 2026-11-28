@@ -97,7 +97,10 @@ enum ImagePipeline {
     private static let memory: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 400
-        c.totalCostLimit = 96 * 1024 * 1024   // байты раскодированных картинок
+        c.totalCostLimit = 64 * 1024 * 1024   // байты раскодированных картинок
+        // Нехватка памяти — сбрасываем кэш картинок (загрузятся заново из дискового кэша).
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: nil) { [weak c] _ in c?.removeAllObjects() }
         return c
     }()
 

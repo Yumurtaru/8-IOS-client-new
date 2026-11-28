@@ -26,10 +26,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // этот кэш не используют (.reloadIgnoringLocalCacheData).
         URLCache.shared = URLCache(memoryCapacity: 50 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024)
         // Сбрасываем бейдж на иконке при запуске.
-        application.applicationIconBadgeNumber = 0
-        // Запрос разрешения на пуш — ГАРАНТИРОВАННО при старте (не зависит от .task/онбординга,
-        // которые могут не сработать под fullScreenCover). iOS покажет окно один раз.
-        requestPushAuth()
+        Self.clearBadge()
+        // При запуске окно разрешения не показываем: только обновляем токен, если право уже есть.
+        // Сам запрос — после входа (Session.signIn) и после первого оформленного заказа.
+        registerIfAuthorized()
         // Холодный старт по тапу на уведомление: разбираем payload и маршрутизируем.
         // Запуск в фоне фоновым push (content-available) — тапа не было: экран не открываем
         // (иначе человек, открыв приложение с иконки, попадал не туда).
@@ -52,10 +52,44 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return config
     }
 
-    func requestPushAuth() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            guard granted else { return }
-            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+    /// Бейдж иконки в ноль. setBadgeCount — под проверкой версии (как у продавца, сборка проходила).
+    static func clearBadge() {
+        if #available(iOS 17.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(0) { _ in }
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = 0
+        }
+    }
+
+    /// Разрешение уже есть — только регистрируемся в APNs (токен обновляется), окно не показываем.
+    func registerIfAuthorized() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            default:
+                break
+            }
+        }
+    }
+
+    /// Запрос разрешения: окно только при .notDetermined; при .denied не спрашиваем повторно.
+    func requestPushAuth() { Self.askPushAuth() }
+
+    /// Без экземпляра: при @UIApplicationDelegateAdaptor `UIApplication.shared.delegate as? AppDelegate` — nil.
+    static func askPushAuth() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            case .notDetermined:
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                    guard granted else { return }
+                    DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+                }
+            default:
+                break
+            }
         }
     }
 
@@ -87,7 +121,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (info["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(info)) }
         // П-72 п.3: открытый экран общего заказа перечитывается сразу.
         Self.postGroupCart(info)
-        completionHandler([.banner, .sound, .badge])
+        // Сообщение чата по заказу, который открыт на экране: баннер не нужен, чат уже перечитан выше.
+        if (info["type"] as? String) == "order_chat", let id = Self.buyerOrderId(info),
+           id == VisibleChat.orderId {
+            completionHandler([])
+            return
+        }
+        completionHandler([.banner, .sound])
     }
 
     /// П-24 №6 (А62): у всех push сервера в data есть user_id получателя. Есть и
@@ -121,9 +161,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         // order_status / order_changed с content-available: обновляем Live Activity заказа.
         if let id = OrderLiveActivity.orderId(fromPush: userInfo), !Self.isForeign(userInfo) {
+            // Система даёт ~30 с: refresh (2 GET с повторами) может не уложиться — гонка с таймером 25 с.
+            let once = FetchCompletionOnce(completionHandler)
             Task {
-                await OrderLiveActivity.refresh(orderId: id)
-                completionHandler(.newData)
+                await withTaskGroup(of: UIBackgroundFetchResult.self) { group in
+                    group.addTask {
+                        await OrderLiveActivity.refresh(orderId: id)
+                        return .newData
+                    }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 25_000_000_000)
+                        return .failed
+                    }
+                    if let first = await group.next() { once.call(first) }
+                    group.cancelAll()
+                }
+                once.call(.failed)
             }
             return
         }
@@ -175,7 +228,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if let id = Self.parcelId(userInfo) { NotificationCenter.default.post(name: .ymParcelPushed, object: id) }
             if (userInfo["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(userInfo)) }
             Self.postGroupCart(userInfo)
-            UIApplication.shared.applicationIconBadgeNumber = 0
+            Self.clearBadge()
         }
     }
 
@@ -443,6 +496,31 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if let i = v as? Int { return i }
         if let s = v as? String { return Int(s) }
         return nil
+    }
+}
+
+/// Номер заказа, чей чат открыт на экране сейчас (nil — никакой / приложение не активно).
+/// Читается из willPresent, поэтому под замком, а не @MainActor.
+enum VisibleChat {
+    private static let lock = NSLock()
+    private static var current: Int?
+    static var orderId: Int? {
+        get { lock.lock(); defer { lock.unlock() }; return current }
+        set { lock.lock(); current = newValue; lock.unlock() }
+    }
+}
+
+/// completionHandler фонового push вызывается ровно один раз, из любого потока.
+final class FetchCompletionOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((UIBackgroundFetchResult) -> Void)?
+    init(_ handler: @escaping (UIBackgroundFetchResult) -> Void) { self.handler = handler }
+    func call(_ result: UIBackgroundFetchResult) {
+        lock.lock()
+        let h = handler
+        handler = nil
+        lock.unlock()
+        h?(result)
     }
 }
 
