@@ -72,8 +72,6 @@ final class GroupCartViewModel: ObservableObject {
     @Published var busy = false
     @Published var actionError: String?
     @Published var toast: String?
-    private var triedJoin = false
-
     init(code: String) { self.code = code; self.actionError = GroupCartMemory.takePendingError(for: code) }
 
     /// Гость: грузить нечего, показываем «Войти».
@@ -83,20 +81,9 @@ final class GroupCartViewModel: ObservableObject {
         if !silent { loading = true }
         defer { loading = false }
         do {
-            var g = try await GroupCartAPI.get(code)
-            // Открыли по ссылке и ещё не участник — присоединяемся (идемпотентно).
-            if !g.joined, g.isOpen, !triedJoin {
-                // Помечаем «пробовали» только после успеха или окончательного отказа:
-                // сбой сети/5xx/отмена — следующее обновление присоединится снова.
-                do {
-                    try await GroupCartAPI.join(code)
-                    triedJoin = true
-                } catch {
-                    if Self.isFinalRefusal(error) { triedJoin = true }
-                    throw error
-                }
-                g = try await GroupCartAPI.get(code)
-            }
+            // Ещё не участник открытого заказа: сами НЕ присоединяемся — экран приглашения
+            // с кнопкой «Присоединиться» (accept()). Уже участник — как раньше.
+            let g = try await GroupCartAPI.get(code)
             group = g
             loadError = nil
             GroupCartMemory.lastCode = code
@@ -106,6 +93,11 @@ final class GroupCartViewModel: ObservableObject {
             if group == nil || !silent || notFound { loadError = GroupCartText.message(error) }
             if notFound { group = nil }
         }
+    }
+
+    /// Нажали «Присоединиться» на экране приглашения (идемпотентно); ошибка — текстом, экран остаётся.
+    func accept() async {
+        await run { try await GroupCartAPI.join(code) }
     }
 
     /// Окончательный отказ сервера (4xx и ошибка уровня приложения): повторять вход бессмысленно.
@@ -238,6 +230,8 @@ struct GroupCartView: View {
         } else if vm.loading && vm.group == nil {
             VStack(spacing: YMSpace.md) { SkeletonBox().frame(height: 120); SkeletonBox().frame(height: 200) }
                 .padding(YMSpace.xl)
+        } else if let g = vm.group, !g.joined, g.isOpen {
+            inviteBox(g)
         } else if let g = vm.group {
             ScrollView {
                 VStack(spacing: YMSpace.lg) {
@@ -268,6 +262,29 @@ struct GroupCartView: View {
             }
             .padding(.top, 60)
         }
+    }
+
+    /// Приглашение по ссылке: участником становятся только по нажатию.
+    private func inviteBox(_ g: GroupCart) -> some View {
+        VStack(spacing: YMSpace.lg) {
+            Text("Вас приглашают в общий заказ")
+                .font(YMFont.headline).foregroundStyle(YMColor.text).multilineTextAlignment(.center)
+            headerCard(g)
+            if let e = vm.actionError {
+                Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button("Присоединиться", action: acceptInvite)
+                .buttonStyle(YMPrimaryButtonStyle())
+                .disabled(vm.busy)
+            Button("Отмена", action: onClose)
+                .foregroundStyle(YMColor.muted)
+        }
+        .padding(YMSpace.xl)
+    }
+
+    private func acceptInvite() {
+        Task { await vm.accept() }
     }
 
     private var guestBox: some View {

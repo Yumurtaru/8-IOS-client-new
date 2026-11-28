@@ -246,6 +246,18 @@ struct AssistantView: View {
     @State private var link: PayLink?
 
     private var maxLen: Int { (vm.status?.maxLength ?? 0) > 0 ? (vm.status?.maxLength ?? 2000) : 2000 }
+    /// Только https-страницы yumurta.ru — во встроенном Safari; всё остальное (чужие сайты, http) — в системном.
+    private func openLink(_ url: URL) {
+        let s = (url.scheme ?? "").lowercased()
+        guard s == "https" || s == "http" else { return }
+        let host = (url.host ?? "").lowercased()
+        if s == "https" && (host == "yumurta.ru" || host == "www.yumurta.ru") {
+            link = PayLink(url: url)
+        } else {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+    }
+
     private var ready: Bool { vm.status?.enabled == true && session.isLoggedIn && !vm.loading }
 
     var body: some View {
@@ -275,7 +287,7 @@ struct AssistantView: View {
         .environment(\.openURL, OpenURLAction { url in
             let s = (url.scheme ?? "").lowercased()
             guard s == "https" || s == "http" else { return .discarded }
-            link = PayLink(url: url)
+            openLink(url)
             return .handled
         })
         .sheet(item: $link) { l in SafariSheet(url: l.url).ignoresSafeArea() }
@@ -491,7 +503,7 @@ struct AssistantView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken)
-            .modifier(AssistantLinkActions(links: links, open: { link = PayLink(url: $0) }))
+            .modifier(AssistantLinkActions(links: links, open: { openLink($0) }))
             if item.msgId != nil {
                 HStack(spacing: YMSpace.xs) {
                     rateButton(item, up: true)

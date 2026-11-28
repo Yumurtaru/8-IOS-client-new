@@ -112,7 +112,7 @@ extension CartLine {
 /// Количество с запятой и единицей: 0.3 → "0,3 кг".
 func fmtQty(_ q: Double, _ unit: String? = nil) -> String {
     let n = (q * 1000).rounded() / 1000
-    let s = (n == n.rounded() ? String(Int(n)) : String(n)).replacingOccurrences(of: ".", with: ",")
+    let s = ((n.isFinite && abs(n) < 1e15 && n == n.rounded()) ? String(Int(n)) : String(n)).replacingOccurrences(of: ".", with: ",")
     if let u = unit, !u.isEmpty { return "\(s) \(u)" }
     return s
 }

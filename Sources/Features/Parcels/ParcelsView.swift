@@ -590,8 +590,10 @@ struct ParcelDetailView: View {
 
     private func recenter() {
         guard let lat = p?.courier?.lat, let lng = p?.courier?.lng else { return }
+        let c = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        guard CLLocationCoordinate2DIsValid(c) else { return }   // невалидная точка — карту не двигаем
         withAnimation(.easeInOut(duration: 0.8)) {
-            region.center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+            region.center = c
         }
     }
 

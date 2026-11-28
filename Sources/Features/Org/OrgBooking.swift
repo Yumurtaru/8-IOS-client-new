@@ -1100,7 +1100,7 @@ struct OrgBookingSection: View {
     /// «2 ч» / «1,5 ч» — часы по длине окон, запятая как в остальном интерфейсе.
     fileprivate static func hoursLabel(_ minutes: Int) -> String {
         let h = Double(max(0, minutes)) / 60
-        if h == h.rounded() { return "\(Int(h)) ч" }
+        if h.isFinite, abs(h) < 1e15, h == h.rounded() { return "\(Int(h)) ч" }
         // %.2f всегда пишет точку независимо от языка устройства: «1.50».
         var s = String(format: "%.2f", h)
         while s.hasSuffix("0") { s.removeLast() }

@@ -686,7 +686,7 @@ struct ProductView: View {
 
     /// Точный Decimal для веса из Double (через строку — без Double-погрешности).
     private func decWeight(_ w: Double) -> Decimal {
-        let s = (w == w.rounded() ? String(Int(w)) : String(w))
+        let s = ((w.isFinite && abs(w) < 1e15 && w == w.rounded()) ? String(Int(w)) : String(w))
         return Decimal(string: s) ?? Decimal(w)
     }
 

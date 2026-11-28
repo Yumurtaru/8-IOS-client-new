@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import UIKit
 
 /// Токены входа (access + refresh) — в Keychain, а не в UserDefaults.
 ///
@@ -16,6 +17,28 @@ enum TokenStore {
     private static let legacyAccess = "token"
     private static let legacyRefresh = "refresh_token"
 
+    /// Запасное хранилище в памяти: Keychain не принял запись (редко) — вход живёт до конца запуска,
+    /// в UserDefaults (резервные копии) токен НЕ кладём. Следующая удачная запись его убирает.
+    private static let memLock = NSLock()
+    private static var memory: [String: String] = [:]
+    private static func memGet(_ k: String) -> String? { memLock.lock(); defer { memLock.unlock() }; return memory[k] }
+    private static func memSet(_ k: String, _ v: String?) { memLock.lock(); defer { memLock.unlock() }; memory[k] = v }
+
+    private static var installChecked = false
+
+    /// Первый запуск после установки: Keychain переживает удаление приложения — после переустановки
+    /// вошёл бы прежний человек. Вызывать ДО первого чтения токенов (Session.init), на главном потоке.
+    /// Пока данные закрыты (запуск в фоне до первой разблокировки) — не проверяем и метку не ставим.
+    static func prepareInstall() {
+        if installChecked { return }
+        guard Thread.isMainThread, UIApplication.shared.isProtectedDataAvailable else { return }
+        installChecked = true
+        InstallMark.run(wipe: {
+            clear()
+            CardSecretStore.clear()
+        })
+    }
+
     /// Access-токен (JWT) или nil.
     static var access: String? {
         get { value(accessKey, legacy: legacyAccess) }
@@ -29,6 +52,7 @@ enum TokenStore {
     }
 
     static func clear() {
+        memSet(accessKey, nil); memSet(refreshKey, nil)
         store(nil, key: accessKey, legacy: legacyAccess)
         store(nil, key: refreshKey, legacy: legacyRefresh)
     }
@@ -36,6 +60,8 @@ enum TokenStore {
     // MARK: - Keychain
 
     private static func value(_ key: String, legacy: String) -> String? {
+        prepareInstall()
+        if let m = memGet(key), !m.isEmpty { return m }
         if let v = read(key) { return v }
         // Перенос из старой версии: был в UserDefaults — кладём в Keychain.
         if let old = UserDefaults.standard.string(forKey: legacy), !old.isEmpty {
@@ -48,11 +74,14 @@ enum TokenStore {
     private static func store(_ value: String?, key: String, legacy: String) {
         UserDefaults.standard.removeObject(forKey: legacy)
         if let v = value, !v.isEmpty {
-            if !write(v, key: key) {
-                // Keychain недоступен (крайне редко) — не теряем вход в этой сессии.
-                UserDefaults.standard.set(v, forKey: legacy)
+            if write(v, key: key) {
+                memSet(key, nil)
+            } else {
+                // Keychain недоступен (крайне редко) — не теряем вход в этой сессии: держим в памяти.
+                memSet(key, v)
             }
         } else {
+            memSet(key, nil)
             delete(key)
         }
     }
@@ -87,5 +116,30 @@ enum TokenStore {
 
     private static func delete(_ key: String) {
         SecItemDelete(baseQuery(key) as CFDictionary)
+    }
+}
+
+/// Метка «приложение уже запускали» (как InstallMark у курьера). Есть признаки прежней версии
+/// (ключи UserDefaults, файл номера установки, старые токены в UserDefaults) — это обновление: вход
+/// сохраняется, метка ставится. Нет признаков — новая установка: wipe() стирает токены и секрет карты.
+enum InstallMark {
+    static let key = "client.installed"
+    /// Ключи UserDefaults прежних версий (cityId пишется при выборе города, auth_last_user_id — при входе).
+    static let priorKeys: Set<String> = ["auth_last_user_id", "cityId", "cityName", "onboarded", "token", "refresh_token"]
+
+    /// true — новая установка: стереть Keychain.
+    static func isFreshInstall(marked: Bool, defaultsKeys: [String], deviceFileExists: Bool) -> Bool {
+        if marked || deviceFileExists { return false }
+        return !defaultsKeys.contains { priorKeys.contains($0) }
+    }
+
+    /// Один раз (до первого чтения токенов): новая установка — wipe(), затем метка.
+    static func run(defaults: UserDefaults = .standard, deviceFile: URL? = InstallInfo.fileURL, wipe: () -> Void) {
+        if defaults.bool(forKey: key) { return }
+        let fileExists = deviceFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        if isFreshInstall(marked: false, defaultsKeys: Array(defaults.dictionaryRepresentation().keys), deviceFileExists: fileExists) {
+            wipe()
+        }
+        defaults.set(true, forKey: key)
     }
 }

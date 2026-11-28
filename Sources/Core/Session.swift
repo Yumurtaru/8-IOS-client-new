@@ -27,6 +27,7 @@ final class Session: ObservableObject {
     var isLoggedIn: Bool { token != nil }
 
     private init() {
+        TokenStore.prepareInstall()   // новая установка — стереть вход прежней (Keychain переживает удаление)
         token = TokenStore.access
         let c = UserDefaults.standard.integer(forKey: "cityId"); cityId = c == 0 ? nil : c
         cityName = UserDefaults.standard.string(forKey: "cityName")
@@ -65,6 +66,7 @@ final class Session: ObservableObject {
     private var signedOutExplicitly = false
     private func restoreIfLocked() {
         guard !signedOutExplicitly else { return }
+        TokenStore.prepareInstall()
         if token == nil, let t = TokenStore.access, !t.isEmpty { token = t }
         if cityId == nil {
             let c = UserDefaults.standard.integer(forKey: "cityId")

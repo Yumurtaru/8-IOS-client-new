@@ -144,8 +144,11 @@ final class OrderDetailViewModel: ObservableObject {
         actionBusy = true; defer { actionBusy = false }
         do {
             let resp: PayOnlineResp = try await API.shared.post("api/v1/orders/\(id)/pay-online")
-            if let link = resp.confirmationUrl, let url = URL(string: link) {
+            if let link = resp.confirmationUrl, let url = URL(string: link), (url.scheme ?? "").lowercased() == "https" {
                 Haptics.light(); payLink = PayLink(url: url)
+            } else if let link = resp.confirmationUrl, let url = URL(string: link), (url.scheme ?? "").lowercased() == "http" {
+                // http — не встроенно: открываем в системном Safari.
+                Haptics.light(); UIApplication.shared.open(url, options: [:], completionHandler: nil)
             } else {
                 Haptics.warning(); toast = "Не удалось открыть оплату"
             }
@@ -470,7 +473,10 @@ struct OrderDetailView: View {
         // 0,0 — «точки ещё нет» (курьер назначен, геопозиция не пришла): раньше
         // карта показывала пин в океане у Африки.
         guard lat != 0 || lng != 0 else { return nil }
-        return CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        let c = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        // NaN / за пределами ±90, ±180 — как «нет координат» (иначе карта падает).
+        guard CLLocationCoordinate2DIsValid(c) else { return nil }
+        return c
     }
 
     var body: some View { AnyView(rootScreenBody) }
@@ -758,7 +764,7 @@ struct OrderDetailView: View {
     }
 
     private func recenter() {
-        guard let c = courierCoord else { return }
+        guard let c = courierCoord, CLLocationCoordinate2DIsValid(c) else { return }
         // Сглаживание маркера (как в старом TrackView): плавно двигаем центр между опросами.
         withAnimation(.easeInOut(duration: 1.0)) { region.center = c }
     }
@@ -1051,7 +1057,7 @@ struct OrderDetailView: View {
 
     private func numText(_ v: Double?) -> String {
         let q = v ?? 0
-        if q == q.rounded() { return String(Int(q)) }
+        if q.isFinite, abs(q) < 1e15, q == q.rounded() { return String(Int(q)) }
         // Дробное — с запятой, как в русском тексте: «1,5 кг», а не «1.5 кг».
         return String(format: "%g", q).replacingOccurrences(of: ".", with: ",")
     }
@@ -1436,9 +1442,9 @@ struct CourierPin: View {
 struct SafariSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> SFSafariViewController {
-        // SFSafariViewController падает на ссылке не http(s) — такую не открываем.
+        // SFSafariViewController падает на ссылке не http(s); оплата — только https (http по открытой сети не открываем встроенно).
         let scheme = url.scheme?.lowercased() ?? ""
-        let safe = (scheme == "https" || scheme == "http") ? url : (URL(string: API.base) ?? url)
+        let safe = scheme == "https" ? url : (URL(string: API.base) ?? url)
         let c = SFSafariViewController(url: safe)
         c.preferredControlTintColor = UIColor(YMColor.accent)
         return c

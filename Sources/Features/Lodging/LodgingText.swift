@@ -191,7 +191,7 @@ enum LodgingText {
     /// платёжную страницу, которой не будет.
     static func bookingNote(_ unit: LodgingUnitFull) -> String {
         (unit.instant ? "Подтверждение сразу. " : "Бронь подтверждает хозяин. ")
-            + (unit.prepayPctValue > 0
+            + (unit.prepayPctValue > 0 && unit.prepayPctValue < 1e15
                ? "Предоплата \(Int(unit.prepayPctValue))% — объект запросит её сам."
                : "Оплата на месте, при заселении.")
     }
@@ -305,7 +305,7 @@ enum LodgingText {
     /// Цена в ячейке календаря — коротко: 4200 → «4,2т», 850 → «850».
     static func shortPrice(_ v: Decimal) -> String? {
         let d = NSDecimalNumber(decimal: v).doubleValue
-        if d <= 0 { return nil }
+        if !d.isFinite || d <= 0 || d >= 1e15 { return nil }
         if d >= 1000 {
             let t = ((d / 1000) * 10).rounded() / 10     // один знак после запятой
             if t == t.rounded() { return "\(Int(t))т" }

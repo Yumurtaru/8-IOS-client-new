@@ -658,7 +658,13 @@ struct OrderItem: Codable, Identifiable {
         case comment, substitution, substitute, qtyStep
     }
 
-    var id: Int { lineId ?? ((productId ?? 0) &* 100000 &+ Int((qty ?? 0).rounded())) }
+    var id: Int { lineId ?? ((productId ?? 0) &* 100000 &+ qtyRoundedSafe) }
+
+    /// Int(Double) падает на nan/inf/огромных: берём только разумное, иначе 0.
+    private var qtyRoundedSafe: Int {
+        let r = (qty ?? 0).rounded()
+        return (r.isFinite && abs(r) < 1e15) ? Int(r) : 0
+    }
 
     /// Количество отличается от заказанного — позицию правил продавец.
     var quantityChanged: Bool {

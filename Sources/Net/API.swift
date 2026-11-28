@@ -138,6 +138,7 @@ final class API {
         cfg.timeoutIntervalForResource = 40      // суммарный лимит на ресурс
         cfg.waitsForConnectivity = true          // подождать сеть вместо мгновенной ошибки
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil   // ответы API (профиль, заказы, адреса) не пишем на диск; кэш картинок — отдельный
         // Без cookie — как Android-клиент (у его OkHttp нет CookieJar). Вход
         // держится только на Bearer. Сервер может ставить cookie с токенами
         // (у продавца так делает ответ продления), а общее хранилище отправляло
@@ -157,6 +158,7 @@ final class API {
         cfg.timeoutIntervalForResource = 70
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil   // ответы API (профиль, заказы, адреса) не пишем на диск; кэш картинок — отдельный
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never
@@ -171,6 +173,7 @@ final class API {
         cfg.timeoutIntervalForResource = 120
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil   // ответы API (профиль, заказы, адреса) не пишем на диск; кэш картинок — отдельный
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never

@@ -20,8 +20,8 @@ enum RealtimeLogic {
     /// Число из JSON толерантно: 5, "5", 5.0.
     private static func num(_ v: Any?) -> Int {
         if let n = v as? Int { return n }
-        if let d = v as? Double { return Int(d) }
-        if let s = v as? String, let d = Double(s) { return Int(d) }
+        if let d = v as? Double { return d.isFinite ? (Int(exactly: d.rounded(.towardZero)) ?? 0) : 0 }
+        if let s = v as? String, let d = Double(s) { return d.isFinite ? (Int(exactly: d.rounded(.towardZero)) ?? 0) : 0 }
         return 0
     }
 
