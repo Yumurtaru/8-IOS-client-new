@@ -473,7 +473,9 @@ private struct ChatThreadScreen: View {
         // Чат открыт шторкой: долистал историю до верха, потянул ещё — шторка
         // закрывалась вместе с набранным сообщением. Пока в поле есть текст,
         // закрываем только кнопкой «Закрыть».
-        .interactiveDismissDisabled(!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        // Пока сообщение в пути, поле уже пустое — без `vm.sending` шторку можно
+        // было смахнуть, и при ошибке текст возвращался в закрытый экран.
+        .interactiveDismissDisabled(!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.sending)
         // Свернули приложение — опрос не нужен; вернулись — сразу дозапрашиваем
         // новые сообщения, а не ждём до 6 с следующего тика.
         .onChange(of: scenePhase) { phase in

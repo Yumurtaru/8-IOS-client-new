@@ -30,6 +30,9 @@ final class ProductViewModel: ObservableObject {
     @Published var loading = true
     @Published var error: String?
     @Published var booked = false
+    /// Запрос записи в пути — кнопка «Записаться» неактивна.
+    @Published var booking = false
+    private var bookKey: (slotId: Int, key: String)?
     /// Похожие товары: GET api/v1/products/{id}/recommended -> [Product].
     /// Пусто/ошибка — секция просто не рисуется, карточку не ломает.
     @Published var recommended: [Product] = []
@@ -131,12 +134,24 @@ final class ProductViewModel: ObservableObject {
     }
 
     /// Запись на выбранный слот.
-    func book(slot: Slot) async -> Bool {
+    /// nil — запрос уже в пути, этот тап проигнорирован (без вибрации ошибки).
+    func book(slot: Slot) async -> Bool? {
+        // Двойной тап / повторный тап на медленной сети не шлёт вторую запись.
+        guard !booking else { return nil }
+        booking = true
+        defer { booking = false }
+        // Ключ повтора, как в OrgBooking: повтор после обрыва на тот же слот —
+        // та же запись, а не вторая (у групповых слотов мест больше одного).
+        if bookKey?.slotId != slot.id {
+            bookKey = (slot.id, UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+        }
         do {
             let atClient = service?.isAtClient ?? false
             try await API.shared.postVoid("api/v1/appointments",
                                           body: AppointmentBody(slotId: slot.id,
-                                                                address: atClient ? visitAddress : nil))
+                                                                address: atClient ? visitAddress : nil,
+                                                                idempotencyKey: bookKey?.key))
+            bookKey = nil
             booked = true
             return true
         } catch {
@@ -1170,7 +1185,7 @@ struct ProductView: View {
             }
         }
         .buttonStyle(YMPrimaryButtonStyle())
-        .disabled(selectedSlot == nil || vm.booked)
+        .disabled(selectedSlot == nil || vm.booked || vm.booking)
         .padding(.horizontal, YMSpace.xl)
         .padding(.top, 12)
         .padding(.bottom, 10)
@@ -1510,8 +1525,9 @@ struct ProductView: View {
         // Гость: раньше запрос уходил без токена и человек видел «Сессия
         // истекла, войдите снова» без кнопки входа. Сначала — вход.
         guard Session.shared.isLoggedIn else { showAuth = true; return }
-        Task {
-            let ok = await vm.book(slot: slot)
+        guard !vm.booking else { return }
+        Task { @MainActor in
+            guard let ok = await vm.book(slot: slot) else { return }
             if ok {
                 Haptics.success()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { dismiss() }

@@ -193,6 +193,10 @@ private enum DiscoverRoute: Hashable {
 private struct SearchSection: View {
     @EnvironmentObject private var session: Session
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Жирное вхождение в подсказках растёт с крупным шрифтом так же, как
+    // остальная строка (.ymFont, YMScaledFont): при обычном размере — 14.5.
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var hlScaled: CGFloat = 14.5
     @FocusState private var focused: Bool
 
     @State private var q = ""
@@ -741,7 +745,8 @@ private struct SearchSection: View {
         let pre = String(s[s.startIndex..<r.lowerBound])
         let mid = String(s[r])
         let post = String(s[r.upperBound..<s.endIndex])
-        return Text(pre) + Text(mid).font(.custom(YMFont.golosName(.bold), fixedSize: 14.5)) + Text(post)
+        let hl = min(hlScaled, 14.5 * (dynamicTypeSize.isAccessibilitySize ? 2.0 : 1.35))
+        return Text(pre) + Text(mid).font(.custom(YMFont.golosName(.bold), fixedSize: hl)) + Text(post)
     }
 
     private func favProduct(_ id: Int) -> Binding<Bool> {
