@@ -565,10 +565,24 @@ struct ListingView: View {
                 .font(YMFont.callout)
                 .foregroundStyle(YMColor.muted)
                 .multilineTextAlignment(.center)
+            if filtered {
+                Button("Сбросить фильтры") { resetFilters() }
+                    .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                    .padding(.top, YMSpace.xs)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, YMSpace.lg)
         .padding(.top, 60)
+    }
+
+    /// «Ничего не найдено» после фильтра: сразу вернуть полный список.
+    private func resetFilters() {
+        Haptics.selection()
+        let catChanged = vm.pickedCategoryId != vm.fixedCategory
+        // Смена чипов сама перезагружает список (onChange); категория — отдельным вызовом.
+        if !vm.activeFilters.isEmpty { vm.activeFilters = [] }
+        if catChanged { Task { await vm.pickCategory(vm.fixedCategory) } }
     }
 }
 

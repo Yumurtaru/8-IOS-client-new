@@ -267,6 +267,8 @@ private final class ChatThreadViewModel: ObservableObject {
     /// История не загрузилась. Раньше сбой сети выглядел как пустой чат
     /// («Напишите первое сообщение»), хотя переписка была.
     @Published var historyFailed = false
+    /// 403/404 на истории: чужой заказ или переписка закрыта. Не «проверьте связь» и не опрос каждые 6 с.
+    @Published var historyDenied: String?
 
     private var lastChatId = 0
     private var pollTimer: Timer?
@@ -301,9 +303,14 @@ private final class ChatThreadViewModel: ObservableObject {
         catch is CancellationError { return false }
         catch {
             if lastChatId == 0 { historyFailed = true }
+            if let st = (error as? APIError)?.rejectStatus, st == 403 || st == 404 {
+                historyDenied = (error as? LocalizedError)?.errorDescription ?? "Нет доступа к этой переписке"
+                stopPolling()
+            }
             return false
         }
         historyFailed = false
+        historyDenied = nil
         guard !batch.isEmpty else { return true }
         if lastChatId == 0 {
             // Локальные фото «отправляется/ошибка» не стираем первой порцией
@@ -323,13 +330,16 @@ private final class ChatThreadViewModel: ObservableObject {
     private var pollTick = 0
 
     func startPolling() {
+        // Отказ 403/404 (чужой заказ): опрос и realtime не включаем — иначе .task / возврат
+        // из фона снова запускали запрос каждые 6 с. «Повторить» снимает отказ и включает опрос.
+        if historyDenied != nil { return }
         pollTimer?.invalidate()
         startRealtime()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 // На медленной сети запрос (с повторами) длится дольше 6 с: раньше
                 // каждый тик ставил ещё один, и они копились десятками.
-                guard let self, !self.fetching else { return }
+                guard let self, !self.fetching, self.historyDenied == nil else { return }
                 // Живое соединение: новые сообщения приходят событием, опрос — запасной, раз в 30 с.
                 self.pollTick += 1
                 if self.rtLive && self.pollTick % 5 != 0 { return }
@@ -564,10 +574,10 @@ private struct ChatThreadScreen: View {
                             .padding(.horizontal, YMSpace.lg)
                     } else if vm.messages.isEmpty && vm.historyFailed {
                         VStack(spacing: YMSpace.sm) {
-                            Text("Не удалось загрузить переписку. Проверьте связь.")
+                            Text(vm.historyDenied ?? "Не удалось загрузить переписку. Проверьте связь.")
                                 .font(YMFont.callout).foregroundStyle(YMColor.muted)
                                 .multilineTextAlignment(.center)
-                            Button("Повторить") { Task { await vm.fetchNew() } }
+                            Button("Повторить") { Task { let wasDenied = vm.historyDenied != nil; if await vm.fetchNew(), wasDenied { vm.startPolling() } } }
                                 .font(YMFont.subhead).foregroundStyle(YMColor.accent)
                         }
                         .padding(.top, 48)

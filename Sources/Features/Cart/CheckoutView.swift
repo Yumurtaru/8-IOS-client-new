@@ -234,6 +234,9 @@ struct CheckoutView: View {
     /// Выбранное время: "YYYY-MM-DD HH:MM" по Москве или nil.
     @State private var preorderAt: String?
     @State private var placing = false
+    @Environment(\.scenePhase) private var scenePhase
+    /// Когда приложение ушло в фон (для перепроверки условий после долгого перерыва).
+    @State private var backgroundedAt: Date?
     @State private var errorText: String?
     /// AT-3: «Изменить заказ» при неизвестном исходе — только после предупреждения.
     @State private var askAbandon = false
@@ -730,6 +733,28 @@ struct CheckoutView: View {
         .padding(.horizontal, YMSpace.xl)
         .padding(.top, YMSpace.xs)
         .padding(.bottom, YMSpace.md)
+        // Долгий фон (часы): условия заведения, цена доставки, скидка кода и цены строк могли
+        // устареть, а экран показывал их как текущие. Перепроверяем при возврате.
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { backgroundedAt = Date() }
+            else if phase == .active { refreshAfterLongBackground() }
+        }
+    }
+
+    /// Возврат после фона дольше 10 минут: заново условия заведения, доставка, код и сверка цен.
+    private func refreshAfterLongBackground() {
+        guard let since = backgroundedAt else { return }
+        backgroundedAt = nil
+        guard Date().timeIntervalSince(since) > 600, !placing, !cart.isEmpty else { return }
+        pricesCheckedFor = nil
+        Task { await reloadAfterLongBackground() }
+        refreshPromo()
+    }
+
+    private func reloadAfterLongBackground() async {
+        if let slug = cart.shopSlug { await loadShop(slug) }
+        await quoteDelivery()
+        if let c = appliedCode { await applyCode(c, silent: true) }
     }
 
     // MARK: - Scroll content
