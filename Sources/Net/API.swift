@@ -214,7 +214,12 @@ final class API {
         func url(_ s: String) -> URL? {
             URL(string: s) ?? s.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
         }
-        if p.hasPrefix("http") { return url(p) }
+        // Б17-2: «http://» поднимаем до https (ATS режет cleartext — картинка молча не грузилась),
+        // «//host/…» без схемы — тоже https; иначе уходило в base + "//host" и давало 404.
+        let lower = p.lowercased()
+        if lower.hasPrefix("https://") { return url(p) }
+        if lower.hasPrefix("http://") { return url("https://" + String(p.dropFirst(7))) }
+        if p.hasPrefix("//") { return url("https:" + p) }
         if p.hasPrefix("/") { return url(base + p) }
         return url(base + "/assets/uploads/" + p)
     }
