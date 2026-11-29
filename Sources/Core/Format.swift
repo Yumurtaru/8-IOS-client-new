@@ -171,7 +171,7 @@ enum OrderStatus {
         case "in_delivery", "delivering": return "В пути"
         case "done", "delivered", "completed":
             return shopType == "service" ? "Завершена" : "Выполнен"
-        case "cancelled", "canceled": return shopType == "service" ? "Отменена" : "Отменён"
+        case "cancelled", "canceled", "rejected": return shopType == "service" ? "Отменена" : "Отменён"
         default:
             if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
             return s ?? "—"

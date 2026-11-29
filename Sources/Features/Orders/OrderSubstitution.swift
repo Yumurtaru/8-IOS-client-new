@@ -117,19 +117,27 @@ struct OrderSubstitute: Codable, Identifiable {
 
     static func parseDate(_ s: String?) -> Date? {
         guard let s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        if let d = iso.date(from: s) { return d }
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: s) { return d }
+        if let d = isoPlain.date(from: s) { return d }
+        if let d = isoFrac.date(from: s) { return d }
+        if let d = moscowSec.date(from: s) { return d }
+        return moscowMin.date(from: s)
+    }
+
+    // Дедлайн читается каждую секунду таймера у каждой карточки замены:
+    // форматтеры создаём один раз, а не на каждый вызов.
+    private static let isoPlain = ISO8601DateFormatter()
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+    }()
+    private static func moscow(_ fmt: String) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "Europe/Moscow") ?? .current
-        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
-            f.dateFormat = fmt
-            if let d = f.date(from: s) { return d }
-        }
-        return nil
+        f.dateFormat = fmt
+        return f
     }
+    private static let moscowSec = moscow("yyyy-MM-dd HH:mm:ss")
+    private static let moscowMin = moscow("yyyy-MM-dd HH:mm")
 }
 
 /// Ответ POST …/items/{item_id}/substitute.
