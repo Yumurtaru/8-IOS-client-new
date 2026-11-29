@@ -104,9 +104,22 @@ final class OfflineCache: ObservableObject {
         return String(h, radix: 16)
     }
 
-    func store(_ data: Data, for req: URLRequest) {
+    /// Поколение кэша: растёт при clearAll(). Запрос, начатый до выхода из аккаунта / смены города,
+    /// не должен записать свой ответ уже ПОСЛЕ очистки (иначе чужие данные пережили бы выход).
+    private let genLock = NSLock()
+    private var gen = 0
+    var generation: Int { genLock.lock(); defer { genLock.unlock() }; return gen }
+
+    func store(_ data: Data, for req: URLRequest, generation startedAt: Int? = nil) {
         guard let f = fileURL(req) else { return }
+        if let g = startedAt, g != generation { return }
         queue.async { try? data.write(to: f, options: .atomic) }
+    }
+
+    /// Битый сохранённый ответ (не разобрался) — удаляем, чтобы не падать на нём каждый раз.
+    func remove(for req: URLRequest) {
+        guard let f = fileURL(req) else { return }
+        queue.async { try? FileManager.default.removeItem(at: f) }
     }
 
     /// Сохранённый ответ и время сохранения; старше двух недель не отдаём.
@@ -122,6 +135,7 @@ final class OfflineCache: ObservableObject {
     }
 
     func clearAll() {
+        genLock.lock(); gen += 1; genLock.unlock()
         let d = dir
         queue.async {
             guard let dir = d,

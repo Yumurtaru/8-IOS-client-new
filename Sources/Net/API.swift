@@ -270,6 +270,7 @@ final class API {
         // Офлайн-кэш (только чтение витрины, см. OfflineCache): нет сети или связь
         // оборвалась — отдаём последний сохранённый ответ вместо ошибки.
         let cacheable = !upload && OfflineCache.isCacheable(req)
+        let cacheGen = OfflineCache.shared.generation   // до очистки кэша (выход/смена города) — ответ не записываем
         var fromCache = false
         if cacheable, await API.offlineNow(), let hit = OfflineCache.shared.read(for: req) {
             data = hit.data; fromCache = true
@@ -437,13 +438,15 @@ final class API {
             guard let payload = env.data else { throw APIError.decoding }
             (payload as? PageMetaReceiving)?.receive(meta: env.meta)   // Page<T>: has_more из meta
             if cacheable, !fromCache, (200..<300).contains(status) {
-                OfflineCache.shared.store(data, for: req)
+                OfflineCache.shared.store(data, for: req, generation: cacheGen)
                 OfflineCache.shared.markFresh()
             }
             return payload
         } catch let e as APIError {
             throw e
         } catch {
+            // Сохранённый ответ не разобрался — удаляем, чтобы офлайн не падать на нём снова.
+            if fromCache { OfflineCache.shared.remove(for: req); OfflineCache.shared.markFresh() }
             if status >= 500 { throw APIError.http(status) }
             if status >= 400 { throw APIError.rejected(status: status, message: APIError.httpText(status), details: nil) }
             throw APIError.decoding
