@@ -413,7 +413,9 @@ struct AdsBoardView: View {
                             subtitle: vm.favOnly
                                 ? "Нажмите сердечко на карточке объявления — оно появится здесь."
                                 : (vm.hasFilter ? "Измените запрос или подайте своё объявление."
-                                   : "Станьте первым — кнопка «Подать объявление» внизу.")
+                                   : "Станьте первым — кнопка «Подать объявление» внизу."),
+                            actionTitle: (!vm.favOnly && vm.hasFilter) ? "Сбросить фильтры" : nil,
+                            action: { vm.query = ""; vm.pick(0) }
                         )
                             .frame(height: 260)
                     } else {

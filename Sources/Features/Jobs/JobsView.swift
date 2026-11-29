@@ -133,10 +133,15 @@ struct JobsView: View {
             }
         } catch {
             // На ошибке города пробуем без фильтра, прежде чем показывать ошибку.
-            let all: [Job] = (try? await API.shared.allPages("api/v1/jobs") { (j: Job) in j.id }) ?? []
-            await MainActor.run {
-                jobs = all
-                phase = all.isEmpty ? .error : .content
+            // Успешный пустой ответ без фильтра — «вакансий нет», а не ошибка.
+            do {
+                let all: [Job] = try await API.shared.allPages("api/v1/jobs") { (j: Job) in j.id }
+                await MainActor.run {
+                    jobs = all
+                    phase = all.isEmpty ? .empty : .content
+                }
+            } catch {
+                await MainActor.run { phase = .error }
             }
         }
     }
