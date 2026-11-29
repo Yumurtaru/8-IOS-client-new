@@ -721,6 +721,14 @@ def apply_version_only(asc, cfg):
         guarded("«Что нового»", fill_whats_new, asc, ver, first)
     else:
         say("Карточки версии нет: %s." % why)
+    # 30.11.2026: ответы анкеты возраста — и в режиме version. В процессе выпуска покупателя
+    # и продавца шага apply нет, а новые вопросы Apple (datingAndRelationships, sharedLocation)
+    # без этого так и оставались пустыми, и шлагбаум check останавливал сборку. Пишутся только
+    # ПУСТЫЕ вопросы из store/app.json → age_rating; сбой не роняет сборку (guarded).
+    if cfg.get("age_rating"):
+        info = guarded("Информация о приложении", editable_appinfo, asc, app_id)
+        if info:
+            guarded("Возрастной рейтинг", do_age, asc, info, cfg)
     return app_id, ver
 
 
