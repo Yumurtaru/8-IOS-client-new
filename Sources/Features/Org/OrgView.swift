@@ -1269,7 +1269,9 @@ struct OrgView: View {
     private func share() {
         Haptics.light()
         guard let slug = vm.detail?.slug ?? vm.seed?.slug,
-              let url = URL(string: "\(API.base)/shop/\(slug)") else { return }
+              let enc = (slug.removingPercentEncoding ?? slug).addingPercentEncoding(withAllowedCharacters: CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))),
+              !enc.isEmpty,
+              let url = URL(string: "\(API.base)/shop/\(enc)") else { return }
         let av = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         // Presenter — самый верхний экран: карточка бывает в шторке или
         // обложке (из push, «Избранного», «Жилья»), и корневой контроллер,

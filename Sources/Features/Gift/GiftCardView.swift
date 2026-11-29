@@ -92,6 +92,10 @@ struct GiftCardView: View {
                             in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
                 .onChange(of: code) { _ in error = nil; card = nil; activateResult = nil }
 
+            if !loading, !code.trimmingCharacters(in: .whitespaces).isEmpty, !canCheck {
+                Text("Код карты — не короче 4 символов")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
             Button { Haptics.light(); check() } label: {
                 Group {
                     if loading {

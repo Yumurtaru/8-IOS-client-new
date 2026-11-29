@@ -30,6 +30,7 @@ struct ReferralView: View {
     @State private var applying = false
     @State private var applyMsg: String?
     @State private var applyOk = false
+    @State private var codeCopied = false
 
     private var reward: Int { info?.reward ?? 200 }
     private var code: String { info?.code?.trimmingCharacters(in: .whitespaces) ?? "" }
@@ -166,8 +167,8 @@ struct ReferralView: View {
                         .strokeBorder(YMColor.accent.opacity(0.4), lineWidth: 1)
                 )
             HStack(spacing: YMSpace.sm) {
-                Button { Haptics.light(); UIPasteboard.general.string = code } label: {
-                    actionLabel("Копировать", "doc.on.doc", gold: false)
+                Button { copyCode() } label: {
+                    actionLabel(codeCopied ? "Скопировано" : "Копировать", codeCopied ? "checkmark" : "doc.on.doc", gold: false)
                 }
                 .buttonStyle(.plain)
                 .disabled(code.isEmpty)
@@ -182,6 +183,15 @@ struct ReferralView: View {
         }
         .padding(YMSpace.xl)
         .ymCard()
+    }
+
+    /// Копирование с видимым подтверждением «Скопировано» на 2 секунды.
+    private func copyCode() {
+        guard !code.isEmpty else { return }
+        Haptics.light()
+        UIPasteboard.general.string = code
+        codeCopied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { codeCopied = false }
     }
 
     private func actionLabel(_ title: String, _ icon: String, gold: Bool) -> some View {
