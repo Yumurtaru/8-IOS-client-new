@@ -649,6 +649,12 @@ struct ShoppingListView: View {
         _vm = StateObject(wrappedValue: ShoppingListViewModel(id: id))
     }
 
+    /// Строки списка с устойчивым id (позиция + ключ товара). Вынесено из ForEach в body:
+    /// вложенный map с кортежем внутри большого body — риск таймаута проверки типов Xcode 26.
+    private var rowLines: [(id: String, item: ShoppingListItem)] {
+        Array(vm.items.enumerated()).map { (id: "\($0.offset)-\(ListsLogic.lineKey($0.element))", item: $0.element) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             content
@@ -726,7 +732,7 @@ struct ShoppingListView: View {
                         Text("В списке нет позиций").font(YMFont.body).foregroundStyle(YMColor.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    ForEach(Array(vm.items.enumerated()).map { (id: "\($0.offset)-\(ListsLogic.lineKey($0.element))", item: $0.element) }, id: \.id) { line in
+                    ForEach(rowLines, id: \.id) { line in
                         row(line.item)
                     }
                 }
