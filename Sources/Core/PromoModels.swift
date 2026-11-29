@@ -139,6 +139,8 @@ struct CartValidateLine: Decodable {
     @LenientDecimal var retailLinePrice: Decimal?
     /// К-56: сколько порций осталось (nil — не ограничено / старый сервер).
     @LenientInt var portionsLeft: Int?
+    /// Название обязательной группы добавок, где выбор не сделан (сервер: mods_missing). Нет — nil.
+    @LenientText var modsMissing: String?
 }
 struct CartValidateResult: Decodable {
     let items: [CartValidateLine]?

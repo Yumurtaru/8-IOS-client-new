@@ -2037,7 +2037,9 @@ struct CheckoutView: View {
               let sid = cart.shopId else { return }
         let local = cart.total
         let server = srv
-        guard local != server else { return }
+        // Суммы равны, но сервер видит проблему в составе (не выбрана обязательная добавка,
+        // добавки сняты) - сверку всё равно делаем, чтобы назвать причину до оформления.
+        guard local != server || p?.cartHasIssues == true else { return }
         let sent = cart.lines
         let sig = sent.map { "\($0.key)x\($0.qty)" }.joined(separator: ";")
         guard pricesCheckedFor != sig else { return }
@@ -2062,9 +2064,12 @@ struct CheckoutView: View {
                 var prices: [String: ServerLinePrice] = [:]
                 var gone: [String] = []
                 var cut: [String] = []
+                var need: [String] = []
                 for (i, line) in sent.enumerated() {
                     guard let row = v?.items?.first(where: { $0.row == i && $0.productId == line.productId }) else { continue }
                     if row.available != true { gone.append(line.name); continue }
+                    // Группа добавок стала обязательной: сервер такой заказ не примет.
+                    if let mm = row.modsMissing, !mm.isEmpty { need.append("«\(mm)» для «\(line.name)»") }
                     // Набор добавок сервер урезал — цену такой строки не подменяем.
                     let mods = Set((row.modifiers ?? []).compactMap { $0.id })
                     guard mods == Set(line.modifierIds) else { cut.append(line.name); continue }
@@ -2081,6 +2086,8 @@ struct CheckoutView: View {
                 }
                 if !gone.isEmpty { parts.append("Часть товаров недоступна: " + gone.joined(separator: ", ")) }
                 if !cut.isEmpty { parts.append("Часть добавок недоступна: " + cut.joined(separator: ", ")) }
+                if !need.isEmpty { parts.append("Выберите добавку: " + need.joined(separator: ", ") + ". Откройте товар и добавьте его заново.") }
+                if parts.isEmpty && local == server { return }
                 if parts.isEmpty {
                     parts.append("Сумма товаров по данным магазина — \(Money.format(server)) (в корзине \(Money.format(local))). Итог посчитан по данным магазина.")
                 }

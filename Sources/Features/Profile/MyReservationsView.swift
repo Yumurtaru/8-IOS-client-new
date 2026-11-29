@@ -286,7 +286,9 @@ struct MyReservationsView: View {
             rows = rows?.map { x in
                 guard x.rowId == r.rowId else { return x }
                 var y = x
-                y.status = "cancelled"
+                // Статус после отмены — серверный (rejected/no_show и т.п.); нет в ответе — cancelled.
+                let st = (resp.status ?? "").trimmingCharacters(in: .whitespaces)
+                y.status = st.isEmpty ? "cancelled" : st
                 y.statusTitle = title.isEmpty ? "Отменена" : title
                 y.canCancel = false
                 return y
