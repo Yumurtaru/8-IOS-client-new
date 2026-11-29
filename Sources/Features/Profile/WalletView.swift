@@ -67,7 +67,9 @@ final class WalletViewModel: ObservableObject {
             error = nil
         } catch is CancellationError {
         } catch {
-            if my == gen, info == nil {
+            // Сбой обновления поверх уже показанного баланса тоже сохраняем: экран
+            // показывает плашку «Не удалось обновить баланс» (раньше она не включалась).
+            if my == gen {
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить"
             }
         }
