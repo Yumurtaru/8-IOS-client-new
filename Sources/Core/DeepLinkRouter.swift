@@ -18,6 +18,13 @@ final class DeepLinkRouter: ObservableObject {
     @discardableResult
     func handle(url: URL) -> Bool {
         let parts = url.pathComponents.filter { $0 != "/" }
+        // Веб-ссылка чужого сайта (из сторис, чата, QR) с «/shop/…» или «/r/…» в пути не должна
+        // открывать наши экраны: только свой домен (универсальные ссылки приходят только с него).
+        let linkScheme = url.scheme?.lowercased() ?? ""
+        if linkScheme == "http" || linkScheme == "https" {
+            let linkHost = url.host?.lowercased() ?? ""
+            if linkHost != "yumurta.ru" && !linkHost.hasSuffix(".yumurta.ru") { return false }
+        }
         // Виджеты и Live Activity: yumurta://order/<id>[?repeat=1], yumurta://orders,
         // yumurta://bonuses. Отдельно, чтобы не мешать ссылкам на заведения и коды.
         if url.scheme == "yumurta", let host = url.host, ["order", "orders", "bonuses"].contains(host) {
@@ -81,7 +88,8 @@ final class DeepLinkRouter: ObservableObject {
         } else if let idx = parts.firstIndex(of: "r"), idx + 1 < parts.count { // https://.../r/КОД
             code = parts[idx + 1]
         }
-        if let code = code, !code.isEmpty {
+        // Код приглашения потом уходит на сервер — пускаем только буквы, цифры, «-» и «_».
+        if let code = code, code.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil {
             let value = code.uppercased()
             DispatchQueue.main.async { self.referralCode = value }
             return true

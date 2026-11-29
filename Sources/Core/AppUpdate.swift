@@ -110,7 +110,7 @@ final class AppUpdateStore: ObservableObject {
     static func openStore(_ url: String) {
         // Только http/https: ссылку отдаёт сервер, чужую схему не открываем.
         guard let u = URL(string: url), let sc = u.scheme?.lowercased(), sc == "https" || sc == "http" else { return }
-        UIApplication.shared.open(u)
+        UIApplication.shared.open(u, options: [:], completionHandler: nil)
     }
 }
 

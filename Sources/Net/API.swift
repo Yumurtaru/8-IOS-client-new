@@ -37,7 +37,9 @@ enum APIError: LocalizedError {
     }
     /// Текст для 4xx без сообщения сервера (страница nginx, пустое тело).
     /// Раньше человек видел «Ошибка 413» или «Ошибка 404».
-    static func httpText(_ code: Int) -> String {
+    static func httpText(_ code: Int, retryAfter: Int? = nil) -> String {
+        // 429 с заголовком Retry-After (секунды): называем срок, а не «минуту».
+        if code == 429, let n = retryAfter, n > 0, n <= 3600 { return "Слишком много попыток, подождите \(n) с" }
         switch code {
         // 403/409/422 без текста: «Нет доступа» и «код 422» не объясняли, что делать.
         case 403: return "Недостаточно прав для этого действия"
@@ -315,6 +317,10 @@ final class API {
         }
 
         let status = fromCache ? 200 : ((resp as? HTTPURLResponse)?.statusCode ?? 0)
+        // Retry-After в секундах (дата-формат не разбираем — останется общий текст).
+        let retryAfter: Int? = fromCache ? nil
+            : ((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+                .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) })
         // Ручки входа: 401 = «неверный логин/пароль/код», а не истёкшая сессия. Ни продления токена,
         // ни выхода, ни «Войдите, чтобы продолжить» - идём дальше и показываем текст сервера (как Android).
         let path401 = req.url?.path ?? ""
@@ -378,7 +384,7 @@ final class API {
                 // Отказ 4xx без текста — понятная фраза по коду, а не «Ошибка сервера».
                 let rawMsg = env.error?.message ?? ""
                 var msg = !rawMsg.isEmpty ? rawMsg
-                    : ((400..<500).contains(status) ? APIError.httpText(status) : "Ошибка сервера")
+                    : ((400..<500).contains(status) ? APIError.httpText(status, retryAfter: retryAfter) : "Ошибка сервера")
                 // П-23.5: details {need: "email_code"} — служебный ключ, а не ошибка
                 // поля: к тексту не приклеиваем (было «…: email_code»).
                 // Машинный код (no_rooms, min_nights…) — не текст для человека:
@@ -432,7 +438,7 @@ final class API {
             if !(200..<300).contains(status), env.data == nil {
                 if status >= 500 { throw APIError.http(status) }
                 // П-23: 4xx без текста — тоже с кодом (409 у отзыва на старом сервере).
-                if status >= 400 { throw APIError.rejected(status: status, message: APIError.httpText(status), details: nil) }
+                if status >= 400 { throw APIError.rejected(status: status, message: APIError.httpText(status, retryAfter: retryAfter), details: nil) }
                 throw APIError.server(APIError.httpText(status))
             }
             guard let payload = env.data else { throw APIError.decoding }
@@ -448,7 +454,7 @@ final class API {
             // Сохранённый ответ не разобрался — удаляем, чтобы офлайн не падать на нём снова.
             if fromCache { OfflineCache.shared.remove(for: req); OfflineCache.shared.markFresh() }
             if status >= 500 { throw APIError.http(status) }
-            if status >= 400 { throw APIError.rejected(status: status, message: APIError.httpText(status), details: nil) }
+            if status >= 400 { throw APIError.rejected(status: status, message: APIError.httpText(status, retryAfter: retryAfter), details: nil) }
             throw APIError.decoding
         }
     }
