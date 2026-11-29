@@ -135,7 +135,7 @@ struct AuthView: View {
     @State private var social = SocialLoginSession()
 
     @FocusState private var focused: Field?
-    private enum Field { case login, password, name, code }
+    private enum Field { case login, password, name, phone, email, newPassword, code }
 
     // MARK: Нормализация / валидация
 
@@ -449,10 +449,14 @@ struct AuthView: View {
                     .autocorrectionDisabled()
                     .textContentType(.username)
                     .focused($focused, equals: .login)
+                    .submitLabel(.next)
+                    .onSubmit { focused = .password }
                     .onAppear { focused = .login }
                 AuthField(placeholder: "Пароль", text: $password, secure: true)
                     .textContentType(.password)
                     .focused($focused, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit { if actionEnabled { act() } }
             }
 
         case .register:
@@ -461,15 +465,21 @@ struct AuthView: View {
                     .textContentType(.name)
                     .textInputAutocapitalization(.words)
                     .focused($focused, equals: .name)
+                    .submitLabel(.next)
+                    .onSubmit { focused = .phone }
                     .onAppear { focused = .name }
                 AuthField(placeholder: "+7 900 000-00-00", text: $phone.phoneInput)
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
+                    .focused($focused, equals: .phone)
                 AuthField(placeholder: "Email", text: $regEmail)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textContentType(.emailAddress)
+                    .focused($focused, equals: .email)
+                    .submitLabel(.next)
+                    .onSubmit { focused = .newPassword }
                     // Адрес поправили (сами или кнопкой) — прежний отказ к нему не относится.
                     .onChange(of: regEmail) { _ in emailError = nil; emailFix = nil }
                 if let m = emailError {
@@ -477,6 +487,9 @@ struct AuthView: View {
                 }
                 AuthField(placeholder: "Пароль (минимум 6 символов)", text: $password, secure: true)
                     .textContentType(.newPassword)
+                    .focused($focused, equals: .newPassword)
+                    .submitLabel(.go)
+                    .onSubmit { if actionEnabled { act() } }
             }
 
         case .registerCode:
@@ -487,6 +500,12 @@ struct AuthView: View {
                 .multilineTextAlignment(.center)
                 .focused($focused, equals: .code)
                 .onAppear { focused = .code }
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Готово") { focused = nil }
+                    }
+                }
                 .onChange(of: code) { new in
                     code = String(new.filter(\.isNumber).prefix(6))
                 }
@@ -524,11 +543,14 @@ struct AuthView: View {
     private func startResendCooldown() {
         resendTimer?.cancel()
         resendLeft = 60
+        // Считаем от момента-цели по монотонным часам, а не «−1 каждую секунду»:
+        // после сворачивания приложения и смены времени на телефоне остаток верный.
+        let deadline = (Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000) + 60
         resendTimer = Task { @MainActor in
             while resendLeft > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { return }
-                resendLeft -= 1
+                resendLeft = max(0, Int((deadline - (Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000)).rounded(.up)))
             }
         }
     }

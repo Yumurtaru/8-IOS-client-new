@@ -82,6 +82,8 @@ struct GiftCardView: View {
             TextField("Например, GIFT-XXXX-XXXX", text: $code)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { if canCheck { check() } }
                 .font(YMFont.body)
                 .foregroundStyle(YMColor.text)
                 .padding(.horizontal, YMSpace.md)

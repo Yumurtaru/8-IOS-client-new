@@ -615,6 +615,13 @@ private struct TopupSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) { Button("Отмена") { dismiss() } }
+                // У десятичной клавиатуры суммы нет «Готово» — иначе кнопка «Пополнить» под ней.
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Готово") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                }
             }
             .onAppear {
                 // Основная карта выбрана заранее; «Другой способ» - одним нажатием.

@@ -234,6 +234,8 @@ struct ReferralView: View {
                 TextField("Промокод друга", text: $friendCode)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { if canApply { Task { await apply() } } }
                     .font(YMFont.body)
                     .foregroundStyle(YMColor.text)
                     .padding(.horizontal, YMSpace.md)

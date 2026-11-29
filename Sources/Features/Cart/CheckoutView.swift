@@ -1118,6 +1118,12 @@ struct CheckoutView: View {
                     // Применённый код правился в поле, а в заказ уходил прежний:
                     // на экране один код, в заказе другой. Сменить — через «Убрать».
                     .disabled(appliedCode != nil)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        if appliedCode == nil, !checkingCode, !promoInput.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Task { await applyCode(promoInput) }
+                        }
+                    }
                 if appliedCode != nil {
                     Button("Убрать") {
                         appliedCode = nil; codeDiscount = 0; codeFree = false; codeMsg = nil; promoInput = ""

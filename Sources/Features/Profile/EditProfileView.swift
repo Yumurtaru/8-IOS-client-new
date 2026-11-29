@@ -421,6 +421,7 @@ struct EditProfileView: View {
                     .font(YMFont.callout).foregroundStyle(YMColor.muted)
                 TextField("Код", text: $code)
                     .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
                     .ymFont(22, weight: .bold)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 14).padding(.vertical, 14)
@@ -454,6 +455,13 @@ struct EditProfileView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { showCodeSheet = false; code = "" }
                         .disabled(saving)
+                }
+                // VStack без прокрутки: у цифровой клавиатуры иначе нет способа закрыться.
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Готово") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
                 }
             }
         }
