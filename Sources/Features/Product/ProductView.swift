@@ -811,7 +811,7 @@ struct ProductView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
             }
-            .frame(width: 150, minHeight: 242, alignment: .topLeading)
+            .frame(width: 150, alignment: .topLeading).frame(minHeight: 242, alignment: .topLeading)
             .background(YMUi.card)
             .clipShape(RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
         }

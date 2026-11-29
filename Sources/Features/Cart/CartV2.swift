@@ -266,7 +266,7 @@ private struct CartV2SuggestTile: View {
             .padding(.horizontal, 4).padding(.top, 4)
         }
         .padding(8)
-        .frame(width: 140, minHeight: 220, alignment: .topLeading)
+        .frame(width: 140, alignment: .topLeading).frame(minHeight: 220, alignment: .topLeading)
         .background(YMUi.card, in: RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
     }
 }
