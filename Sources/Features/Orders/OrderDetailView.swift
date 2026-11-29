@@ -813,7 +813,7 @@ struct OrderDetailView: View {
                 Button {
                     Haptics.light()
                     if let url = URL(string: "tel://\(phone.filter { $0.isNumber || $0 == "+" })") {
-                        UIApplication.shared.open(url)
+                        UIApplication.shared.open(url, options: [:], completionHandler: nil)
                     }
                 } label: {
                     Image(systemName: "phone.fill")

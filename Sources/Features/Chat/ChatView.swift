@@ -403,6 +403,16 @@ private final class ChatThreadViewModel: ObservableObject {
         return true
     }
 
+    /// Повтор неотправленного фото: старый пузырь «ошибка» заменяется новым «отправляется»
+    /// (без дубля: пузырь с ошибкой на сервере не существует).
+    func retryPhoto(_ stableId: String) async {
+        guard !sending,
+              let i = messages.firstIndex(where: { $0.stableId == stableId && $0.localState == "failed" }),
+              let data = messages[i].localImage else { return }
+        messages.remove(at: i)
+        await sendPhoto(data)
+    }
+
     /// Отправка фото с оптимистичным превью (localImage) + статусом «отправляется/ошибка».
     func sendPhoto(_ data: Data) async {
         let tempStamp = "local-\(UUID().uuidString)"
@@ -588,7 +598,8 @@ private struct ChatThreadScreen: View {
                     } else {
                         ForEach(Array(vm.messages.enumerated()), id: \.element.stableId) { idx, m in
                             if let sep = daySeparator(before: idx) { dateChip(sep) }
-                            ChatBubble(message: m).id(m.stableId)
+                            ChatBubble(message: m, onRetry: retryAction(for: m))
+                                .id(m.stableId)
                                 .onAppear { if idx >= vm.messages.count - 2 { nearBottom = true } }
                                 .onDisappear { if idx >= vm.messages.count - 2 { nearBottom = false } }
                         }
@@ -674,6 +685,13 @@ private struct ChatThreadScreen: View {
                 photoItems = []
             }
         }
+    }
+
+    /// Повтор для неотправленного фото; у остальных сообщений нажатия нет.
+    private func retryAction(for m: ChatMessage) -> (() -> Void)? {
+        guard m.localState == "failed", m.localImage != nil else { return nil }
+        let sid = m.stableId
+        return { Task { await vm.retryPhoto(sid) } }
     }
 
     // MARK: Разделители дат
@@ -783,6 +801,8 @@ private enum ChatLinks {
 /// Появление — ym-in (fade + slide), деградирует при Reduce Motion.
 private struct ChatBubble: View {
     let message: ChatMessage
+    /// Нажатие на неотправленное фото — повторная отправка.
+    var onRetry: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
@@ -809,6 +829,7 @@ private struct ChatBubble: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if hasImage {
                         bubbleImage
+                            .onTapGesture { onRetry?() }
                             .accessibilityLabel("Фото")
                             .accessibilityAddTraits(.isImage)
                     }
@@ -832,6 +853,10 @@ private struct ChatBubble: View {
                         Image(systemName: "exclamationmark.circle.fill")
                             .ymIcon(10).foregroundStyle(YMColor.statusCancel)
                             .accessibilityLabel("не отправлено")
+                        if onRetry != nil {
+                            Text("Не отправлено · нажмите, чтобы повторить")
+                                .ymFont(10.5).foregroundStyle(YMColor.statusCancel)
+                        }
                     }
                     Text(DateFmt.time(message.createdAt))
                         .ymFont(10.5).foregroundStyle(YMColor.muted)
