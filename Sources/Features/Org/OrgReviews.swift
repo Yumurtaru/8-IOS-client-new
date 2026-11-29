@@ -45,9 +45,11 @@ struct OrgReviewsSection: View {
                             Image(systemName: "star.fill")
                                 .ymIcon(14)
                                 .foregroundStyle(YMColor.accent)
-                            Text(fmtRating1(avgRating))
-                                .ymFont(16, weight: .heavy)
-                                .foregroundStyle(YMColor.text)
+                            if (avgRating ?? 0) > 0 {
+                                Text(fmtRating1(avgRating))
+                                    .ymFont(16, weight: .heavy)
+                                    .foregroundStyle(YMColor.text)
+                            }
                             if cnt > 0 {
                                 Text("· \(pluralReviews(cnt))")
                                     .ymFont(13)

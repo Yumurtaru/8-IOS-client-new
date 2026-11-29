@@ -1040,10 +1040,8 @@ private struct OrderedAgainCard: View {
     /// Рейтинг, округлённый до одного знака, "4.8"; nil — нет оценок.
     private var ratingText: String? {
         guard let r = shop.rating, r > 0 else { return nil }
-        var src = r
-        var out = Decimal()
-        NSDecimalRound(&out, &src, 1, .plain)
-        return "\(out)"
+        // Запятая, как везде в приложении («4,8», а не «4.8»).
+        return RatingFmt.one(r)
     }
 
     private var ordersText: String? {

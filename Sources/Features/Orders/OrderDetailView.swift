@@ -380,7 +380,8 @@ final class OrderDetailViewModel: ObservableObject {
             if let p = oi.productId, let st = oi.qtyStep, st > 0 { stepByProduct[p] = st }
         }
         let lines: [CartLine] = items.enumerated().compactMap { idx, it in
-            guard let pid = it.productId else { return nil }
+            // Позиция без товара или с нулевым/отрицательным количеством — невалидна, в корзину не кладём.
+            guard let pid = it.productId, (it.qty ?? 1) > 0 else { return nil }
             let mods = it.modifierIds ?? []
             var line = CartLine(key: "reorder-\(pid)-\(mods.map(String.init).joined(separator: "."))-\(idx)",
                                 productId: pid,

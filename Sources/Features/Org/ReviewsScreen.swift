@@ -145,9 +145,11 @@ struct ReviewsScreen: View {
                     Image(systemName: "star.fill")
                         .ymIcon(22)
                         .foregroundStyle(YMColor.accent)
-                    Text(fmtRatingHeader(avg))
-                        .ymFont(30, weight: .heavy)
-                        .foregroundStyle(YMColor.text)
+                    if avg > 0 {
+                        Text(fmtRatingHeader(avg))
+                            .ymFont(30, weight: .heavy)
+                            .foregroundStyle(YMColor.text)
+                    }
                     if cnt > 0 {
                         Text(pluralReviewsHeader(cnt))
                             .ymFont(14)
