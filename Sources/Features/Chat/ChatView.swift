@@ -830,8 +830,9 @@ private struct ChatBubble: View {
                     if hasImage {
                         bubbleImage
                             .onTapGesture { onRetry?() }
-                            .accessibilityLabel("Фото")
-                            .accessibilityAddTraits(.isImage)
+                            .accessibilityLabel(onRetry != nil ? "Фото не отправлено" : "Фото")
+                            .accessibilityHint(onRetry != nil ? "Дважды нажмите, чтобы отправить повторно" : "")
+                            .accessibilityAddTraits(onRetry != nil ? [.isImage, .isButton] : [.isImage])
                     }
                     if hasText {
                         // Ссылки в тексте нажимаются (подчёркнуты, цвет — tint).
