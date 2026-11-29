@@ -723,9 +723,8 @@ struct OrgView: View {
             // Мини-карта: золотой пин по lat/lng.
             // Координаты продавец вводит сам, сервер диапазон не проверяет: широта 555
             // давала MapKit «Invalid Region» и закрывала приложение. Неверные — без карты.
-            if let lat = vm.detail?.lat, let lng = vm.detail?.lng,
-               CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lng)) {
-                OrgMiniMap(lat: lat, lng: lng)
+            if let geo = shopGeo {
+                OrgMiniMap(lat: geo.lat, lng: geo.lng)
                     .frame(height: 120)
                     .clipShape(RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
             }
@@ -756,7 +755,7 @@ struct OrgView: View {
                         .background(YMColor.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(vm.detail?.lat == nil && (vm.detail?.address?.isEmpty ?? true))
+                .disabled(shopGeo == nil && (vm.detail?.address?.isEmpty ?? true))
             }
             .padding(14)
         }
@@ -1247,16 +1246,24 @@ struct OrgView: View {
     // MARK: Actions
 
     /// Deep-link в Яндекс.Карты с fallback на web.
+    /// Координаты заведения: 0,0 («не задано» в пустой колонке) и вне диапазона — не точка:
+    /// иначе метка и маршрут уходили в океан; тогда — адрес текстом.
+    private var shopGeo: (lat: Double, lng: Double)? {
+        guard let lat = vm.detail?.lat, let lng = vm.detail?.lng, !(lat == 0 && lng == 0),
+              CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lng)) else { return nil }
+        return (lat, lng)
+    }
+
     private func openRoute() {
-        guard let lat = vm.detail?.lat, let lng = vm.detail?.lng else {
+        guard let geo = shopGeo else {
             // Fallback по адресу-строке.
             let addr = vm.detail?.address ?? vm.detail?.name ?? ""
             let q = addr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             if let web = URL(string: "https://yandex.ru/maps/?text=\(q)") { openURL(web) }
             return
         }
-        let appURL = URL(string: "yandexmaps://build_route_on_map/?lat_to=\(lat)&lon_to=\(lng)")
-        let webURL = URL(string: "https://yandex.ru/maps/?rtext=~\(lat),\(lng)&rtt=auto")
+        let appURL = URL(string: "yandexmaps://build_route_on_map/?lat_to=\(geo.lat)&lon_to=\(geo.lng)")
+        let webURL = URL(string: "https://yandex.ru/maps/?rtext=~\(geo.lat),\(geo.lng)&rtt=auto")
         if let app = appURL {
             UIApplication.shared.open(app, options: [:]) { ok in
                 if !ok, let web = webURL { openURL(web) }
@@ -1543,14 +1550,25 @@ enum OrgHours {
         let cal = Self.cal(tz)
         let now = Date()
         let dow = weekdayToServer(cal.component(.weekday, from: now)) // 1=Пн..7=Вс
-        guard let today = hours.first(where: { norm($0.dayOfWeek) == dow }) else { return nil }
-        if today.isClosed == 1 { return false }
+        let cur = String(format: "%02d:%02d", cal.component(.hour, from: now), cal.component(.minute, from: now))
+        // Хвост вчерашней смены «через полночь» (вчера 10:00–02:00, сейчас 01:00 вторника): открыто,
+        // даже если у сегодняшнего дня другие часы или он выходной. Нет записи о вчера — как раньше,
+        // по сегодняшнему интервалу.
+        let yDow = dow == 1 ? 7 : dow - 1
+        let yest = hours.first(where: { norm($0.dayOfWeek) == yDow })
+        var spill = false
+        if let y = yest, y.isClosed != 1,
+           let yo = y.openTime?.prefix(5).description, let yc = y.closeTime?.prefix(5).description,
+           !yo.isEmpty, !yc.isEmpty, yc < yo, cur <= yc { spill = true }
+        guard let today = hours.first(where: { norm($0.dayOfWeek) == dow }) else { return spill ? true : nil }
+        if today.isClosed == 1 { return spill }
         guard let open = today.openTime?.prefix(5).description,
               let close = today.closeTime?.prefix(5).description,
-              !open.isEmpty, !close.isEmpty else { return nil }
-        let cur = String(format: "%02d:%02d", cal.component(.hour, from: now), cal.component(.minute, from: now))
+              !open.isEmpty, !close.isEmpty else { return spill ? true : nil }
         // Обычный интервал или «через полночь» (close <= open).
-        return close > open ? (cur >= open && cur <= close) : (cur >= open || cur <= close)
+        if close > open { return spill || (cur >= open && cur <= close) }
+        if cur >= open || spill { return true }
+        return yest == nil && cur <= close
     }
 
     /// «сегодня в HH:MM» / «завтра в HH:MM» / «в <день недели> в HH:MM». nil = нет данных.

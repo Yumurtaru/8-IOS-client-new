@@ -192,8 +192,8 @@ struct ParcelCargoPicker: View {
             }
             .buttonStyle(.plain)
             if m.destCityId > 0, let e = errs["dest_city_id"] { ParcelErrorLine(text: e) }
-            if m.destCityId > 0, let km = q.cargo?.distanceKm, km > 0 {
-                Text("≈ \(Int(min(km, 1_000_000).rounded())) км по дороге").font(YMFont.callout).foregroundStyle(YMColor.text)
+            if m.destCityId > 0, let dist = DistanceFmt.km(q.cargo?.distanceKm) {
+                Text("≈ \(dist) по дороге").font(YMFont.callout).foregroundStyle(YMColor.text)
             }
             if m.destCityId > 0, errs["dest_city_id"] == nil, errs["cargo_kg"] == nil {
                 Text("Водители — цена по их тарифу").font(YMFont.subhead).foregroundStyle(YMColor.text).padding(.top, 4)

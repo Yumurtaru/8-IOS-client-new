@@ -541,8 +541,13 @@ struct Address: Codable, Identifiable {
     let apartment: String?; let entrance: String?; let floor: String?; let intercom: String?
     @LenientDouble var lat: Double?; @LenientDouble var lng: Double?; @LenientInt var isDefault: Int?
     var display: String {
-        [city, street, house.map { "д. \($0)" }, apartment.map { "кв. \($0)" }]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        // Пустые "" (сервер отдаёт пустую колонку строкой) раньше давали «д. » и «кв. » в строке адреса.
+        func tr(_ v: String?) -> String? {
+            let t = (v ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        return [tr(city), tr(street), tr(house).map { "д. \($0)" }, tr(apartment).map { "кв. \($0)" }]
+            .compactMap { $0 }.joined(separator: ", ")
     }
     var isDefaultBool: Bool { (isDefault ?? 0) > 0 }
     /// Настоящие координаты: точка 0,0 (старый адрес с сайта или "0.000000" строкой,

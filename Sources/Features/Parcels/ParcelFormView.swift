@@ -242,7 +242,7 @@ final class ParcelFormModel: ObservableObject {
         }
         if q.cargo?.suggestedFee != nil {
             var t = "Подсказка для выбранной машины"
-            if let km = q.cargo?.distanceKm, km > 0 { t += " (≈ \(Int(min(km, 1_000_000).rounded())) км)" }
+            if let dist = DistanceFmt.km(q.cargo?.distanceKm) { t += " (≈ \(dist))" }
             return t + ". Можно предложить больше — быстрее возьмут."
         }
         var t = "Предлагаем \(ParcelFmt.rub(q.suggestedFee))"

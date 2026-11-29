@@ -450,7 +450,7 @@ struct ParcelDetailView: View {
 
     private func courierBlock(_ c: ParcelCourier, _ p: Parcel) -> some View {
         VStack(alignment: .leading, spacing: YMSpace.md) {
-            if let lat = c.lat, let lng = c.lng, p.isLive {
+            if let lat = c.lat, let lng = c.lng, !(lat == 0 && lng == 0), CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lng)), p.isLive {
                 Map(coordinateRegion: $region,
                     annotationItems: [ParcelPin(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng))]) { pin in
                     MapAnnotation(coordinate: pin.coordinate) { CourierPin() }
@@ -486,7 +486,7 @@ struct ParcelDetailView: View {
                     .accessibilityLabel("Позвонить курьеру")
                 }
             }
-            if let lat = c.lat, let lng = c.lng, p.isLive {
+            if let lat = c.lat, let lng = c.lng, !(lat == 0 && lng == 0), CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lng)), p.isLive {
                 Button { openMaps(lat, lng) } label: {
                     Label("Где курьер — открыть в Картах", systemImage: "map")
                         .font(YMFont.subhead).foregroundStyle(YMColor.accent)

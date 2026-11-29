@@ -237,3 +237,22 @@ enum RatingFmt {
         String(format: "%.1f", v).replacingOccurrences(of: ".", with: ",")
     }
 }
+
+/// Расстояние: «350 м», «1,2 км», «15 км». Нет значения, ноль, минус, NaN — nil (строку не рисуем:
+/// раньше `Int(0.4.rounded())` давал «≈ 0 км»).
+enum DistanceFmt {
+    static func km(_ v: Double?) -> String? {
+        guard let v, v.isFinite, v > 0 else { return nil }
+        let k = min(v, 1_000_000)
+        if k < 1 {
+            let m = Int((k * 1000 / 10).rounded()) * 10
+            return m <= 0 ? "10 м" : (m >= 1000 ? "1 км" : "\(m) м")
+        }
+        if k < 10 {
+            let t = (k * 10).rounded() / 10
+            if t == t.rounded() { return "\(Int(t)) км" }
+            return String(format: "%.1f", t).replacingOccurrences(of: ".", with: ",") + " км"
+        }
+        return "\(Int(k.rounded())) км"
+    }
+}

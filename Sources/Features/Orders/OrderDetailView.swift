@@ -709,7 +709,9 @@ struct OrderDetailView: View {
         // Только онлайн-оплата. «card_courier» — картой при получении: раньше
         // contains("card") показывал на таких заказах кнопку онлайн-оплаты.
         let isOnline = pt == "online" || pt == "online_card"
-        let paid = (o.paymentStatus ?? "").lowercased() == "paid"
+        // paid — уже оплачен; refunded — деньги возвращены: повторную оплату не предлагаем.
+        let ps = (o.paymentStatus ?? "").lowercased()
+        let paid = ps == "paid" || ps == "refunded"
         return isOnline && !paid && OrderFlow.isActive(o.status)
     }
 
