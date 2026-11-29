@@ -8,6 +8,9 @@
      проверить типы. Склеивать интерполяцией.
   6. ASYNC: UIApplication.shared.open(url) без await в Task/async — completionHandler-вариант.
   7. СКОРОСТЬ: Task { if let … = await … } прямо в Button — вынести в private func.
+  8. ПОДПИСЬ: у типа есть ЯВНЫЙ init, а вызов передаёт метку, которой ни в одном
+     init нет (свойство с дефолтом есть — memberwise при явном init не создаётся).
+  9. СТРОКА: «\\(» вне строкового литерала — интерполяция после закрытой кавычки.
 Запуск: из папки проекта `T=Sources py -3 tools/check_ios_build.py`
 (админке и курьеру — тот же файл из 8 IOS-client-new/tools).
 
@@ -251,6 +254,84 @@ for f, text in code.items():
     for i, ln in enumerate(lines):
         if INLINE_TASK.search(ln) and any(re.search(r'\bButton\b', x) for x in lines[max(0, i - 2):i + 1]):
             add('СКОРОСТЬ', f, i + 1, 'Task { if let … = await … } в Button — вынести в private func (Xcode 26 не успевает)')
+
+# 8) Явный init без метки, которую передаёт вызов: «extra argument 'onStale' in call»
+#    (RegistrationDetailView.swift, админка, Codemagic №24, 30.11.2026). Правило 2 не ловит:
+#    имя есть в теле как свойство (var onStale = …), но при ЯВНОМ init memberwise не создаётся.
+def top_inits(body):
+    """Списки параметров init, объявленных на верхнем уровне тела типа."""
+    res, depth, i, n = [], 0, 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == '{': depth += 1
+        elif c == '}': depth -= 1
+        elif depth == 0:
+            m = re.match(r'\binit[?!]?\s*(<[^>]*>)?\s*\(', body[i:i + 80])
+            if m and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] in '_.')):
+                j, d = i + m.end(), 1
+                k = j
+                while k < n and d:
+                    if body[k] == '(': d += 1
+                    elif body[k] == ')': d -= 1
+                    k += 1
+                res.append(body[j:k - 1]); i = k; continue
+        i += 1
+    return res
+
+def init_labels(params):
+    labels, depth, cur = set(), 0, ''
+    params = params.replace('->', '  ')          # стрелка типа замыкания — не скобка
+    for ch in params + ',':
+        if ch in '([<': depth += 1
+        elif ch in ')]>': depth -= 1
+        if ch == ',' and depth == 0:
+            mm = re.match(r'\s*(?:@\w+\s+)*(\w+)(?:\s+\w+)?\s*:', cur)
+            if mm: labels.add(mm.group(1))
+            cur = ''
+        else:
+            cur += ch
+    return labels
+
+decl_count = {}
+for f, text in src.items():
+    for name, _ in type_bodies(text):
+        decl_count[name] = decl_count.get(name, 0) + 1
+explicit = {}
+for name, info in bodies.items():
+    if decl_count.get(name, 0) != 1: continue     # одноимённые вложенные типы (Coordinator) — не различить
+    inits = top_inits(code_only(info['text']))
+    if inits:
+        explicit[name] = set().union(*[init_labels(p) for p in inits])
+for f, text in code.items():
+    raw = src[f]
+    for m in re.finditer(r'(?<![\w.])([A-Z]\w+)\(', raw):
+        name = m.group(1)
+        if name not in explicit or code[f][m.start()] == 'x': continue
+        j, d = m.end(), 1
+        while j < len(raw) and d:
+            if raw[j] == '(': d += 1
+            elif raw[j] == ')': d -= 1
+            j += 1
+        args = raw[m.end():j - 1]
+        flat, depth = [], 0
+        for ch in args:
+            if ch in '([{': depth += 1
+            elif ch in ')]}': depth -= 1
+            elif depth == 0: flat.append(ch)
+        for lm in re.finditer(r'(?:^|,)\s*(\w+)\s*:(?!:)', ''.join(flat)):
+            label = lm.group(1)
+            if label not in explicit[name]:
+                add('ПОДПИСЬ', f, raw[:m.start()].count('\n') + 1,
+                    f'{name}(…): метки «{label}» нет ни в одном явном init '
+                    f'({os.path.basename(bodies[name]["file"])}) — дописать параметр в init')
+
+# 9) «\(» вне строки: правка заменила склейку на интерполяцию и оставила закрывающую
+#    кавычку перед \( (PoolCallViews.swift продавца, 30.11.2026). В коде вне строк «\(»
+#    не бывает (key path — это «\.» или «\Тип»).
+for f, text in code.items():
+    for i, ln in enumerate(text.split('\n'), 1):
+        if '\\(' in ln:
+            add('СТРОКА', f, i, '«\\(» вне строки — лишняя кавычка перед интерполяцией')
 
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:
