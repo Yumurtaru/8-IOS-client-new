@@ -31,6 +31,8 @@ struct AddressesView: View {
     @State private var showAdd = false
     /// Удаление не прошло — раньше ошибка глоталась, и адрес просто оставался.
     @State private var deleteError: String?
+    /// Адрес, на удаление которого ждём подтверждения («Удалить адрес?»).
+    @State private var addressToDelete: Address?
     /// Загрузка не прошла — это не «адресов нет».
     @State private var loadError: String?
     /// Адреса, которые уже удаляются: двойной выбор «Удалить» слал второй
@@ -58,7 +60,7 @@ struct AddressesView: View {
                         // «Изменить» убран: у пункта не было экрана правки, нажатие
                         // ничего не делало. Поменять адрес — удалить и добавить.
                         AddressCard(address: a,
-                                    onDelete: { Task { await remove(a) } })
+                                    onDelete: { addressToDelete = a })
                     }
                 }
                 addButton
@@ -72,6 +74,15 @@ struct AddressesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showAdd, onDismiss: { Task { await load() } }) { AddAddressView() }
         .task { await load() }
+        .alert("Удалить адрес?", isPresented: Binding(
+            get: { addressToDelete != nil }, set: { if !$0 { addressToDelete = nil } }
+        )) {
+            Button("Удалить", role: .destructive) {
+                if let a = addressToDelete { Task { await remove(a) } }
+                addressToDelete = nil
+            }
+            Button("Оставить", role: .cancel) { addressToDelete = nil }
+        } message: { Text(confirmAddressName) }
         .alert("Адрес не удалён", isPresented: Binding(
             get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
         )) {
@@ -128,6 +139,10 @@ struct AddressesView: View {
         // Основной — первым (золотая рамка/бейдж по isDefaultBool).
         items.sort { ($0.isDefaultBool ? 0 : 1) < ($1.isDefaultBool ? 0 : 1) }
         loading = false
+    }
+    private var confirmAddressName: String {
+        let l = (addressToDelete?.label ?? "").trimmingCharacters(in: .whitespaces)
+        return l.isEmpty ? "Адрес" : l
     }
     private func remove(_ a: Address) async {
         let aid = a.id

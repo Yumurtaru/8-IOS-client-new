@@ -153,10 +153,10 @@ private struct CityStep: View {
 
     // Список для отображения: только города, где есть заведения (+ поиск по ним).
     private var shownNames: [String] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let q = query.searchKey
         let all = cities.compactMap { $0.name }
         if q.isEmpty { return all }
-        return all.filter { $0.lowercased().contains(q) }
+        return all.filter { $0.searchKey.contains(q) }
     }
 
     var body: some View {

@@ -79,13 +79,14 @@ private struct ChatListScreen: View {
 
     private var filtered: [ChatDialog] {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return vm.dialogs }
-        let q = query.lowercased()
-        // Паритет с Android: ищем и по номеру заказа («12» или «№12»), он виден в строке.
-        var num = query.trimmingCharacters(in: .whitespaces)
-        if num.hasPrefix("№") { num.removeFirst() }
+        let q = query.searchKey
+        // Паритет с Android: ищем и по номеру заказа («12», «№12» или «#12»), он виден в строке.
+        var num = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if num.hasPrefix("№") || num.hasPrefix("#") { num.removeFirst() }
+        num = num.trimmingCharacters(in: .whitespaces)
         let numQ = num
         return vm.dialogs.filter { d in
-            if (d.shopName ?? "").lowercased().contains(q) { return true }
+            if (d.shopName ?? "").searchKey.contains(q) { return true }
             if numQ.isEmpty { return false }
             let shown = d.dailyNumber ?? d.orderId ?? 0
             return String(shown) == numQ

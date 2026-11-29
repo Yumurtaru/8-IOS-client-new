@@ -473,6 +473,8 @@ struct AdFormView: View {
 
     @StateObject private var vm = AdFormViewModel()
     @State private var picked: [PhotosPickerItem] = []
+    /// Фото, на удаление которого ждём подтверждения («Удалить фото?»).
+    @State private var photoToDelete: AdPhoto?
     /// Шторка выбора категории (AdCategoryPicker.swift).
     @State private var showCatPicker = false
     /// Паритет с Android: «Не хватает денег» → «Пополнить кошелёк» открывает кошелёк.
@@ -617,7 +619,7 @@ struct AdFormView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: YMRadius.chip, style: .continuous))
                                     }
                                     Button {
-                                        Task { await vm.deletePhoto(p) }
+                                        photoToDelete = p
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .accessibilityLabel("Удалить фото")
@@ -630,6 +632,16 @@ struct AdFormView: View {
                                     // каждая ✕ только своя (как в iOS-продавце).
                                     .buttonStyle(.borderless)
                                     .offset(x: 6, y: -6)
+                                    .alert("Удалить фото?", isPresented: Binding(
+                                        get: { photoToDelete?.stableId == p.stableId },
+                                        set: { if !$0 { photoToDelete = nil } }
+                                    )) {
+                                        Button("Удалить", role: .destructive) {
+                                            photoToDelete = nil
+                                            Task { await vm.deletePhoto(p) }
+                                        }
+                                        Button("Оставить", role: .cancel) { photoToDelete = nil }
+                                    }
                                 }
                             }
                         }

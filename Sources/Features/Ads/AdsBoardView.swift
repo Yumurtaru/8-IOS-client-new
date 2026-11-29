@@ -74,13 +74,13 @@ final class AdsBoardViewModel: ObservableObject {
     var visibleJobs: [Job] {
         guard showJobs else { return [] }
         let all: [Job] = shopJobs ?? []
-        let q: String = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let q: String = query.searchKey
         if q.isEmpty { return all }
         // Простыми шагами, без длинной цепочки `||` с `??`: Xcode 26 такие
         // выражения не успевает проверить (сборка 74).
         var out: [Job] = []
         for j in all {
-            let hay: String = joinedNonEmpty([j.title, j.shop, j.category], separator: " ").lowercased()
+            let hay: String = joinedNonEmpty([j.title, j.shop, j.category], separator: " ").searchKey
             if hay.contains(q) { out.append(j) }
         }
         return out

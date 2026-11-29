@@ -46,7 +46,7 @@ enum AdCatUI {
     }
 
     static func norm(_ s: String) -> String {
-        s.lowercased().replacingOccurrences(of: "ё", with: "е").trimmingCharacters(in: .whitespaces)
+        s.searchKey
     }
 
     /// Раздел, в котором лежит категория id (сама — раздел или его подкатегория).
@@ -363,5 +363,16 @@ struct AdCategoryPicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension String {
+    /// Ключ локального поиска (волна 29): регистр, «ё» = «е», пробелы по краям
+    /// и подряд (в т.ч. перенос строки, неразрывный пробел) схлопываются в один.
+    var searchKey: String {
+        lowercased()
+            .replacingOccurrences(of: "ё", with: "е")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
     }
 }

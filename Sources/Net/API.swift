@@ -627,6 +627,8 @@ final class API {
     func ads(categoryId: Int = 0, q: String = "", cityId: Int = 0,
              priceMin: String = "", priceMax: String = "",
              sort: String = "new", withPhoto: Bool = false, page: Int = 1) async throws -> AdsFeedResponse {
+        // Пробелы по краям не уходят на сервер: «  » не превращается в q=.
+        let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
         var query: [String: String] = ["sort": sort, "page": String(page)]
         if categoryId > 0 { query["category_id"] = String(categoryId) }
         if !q.isEmpty { query["q"] = q }
