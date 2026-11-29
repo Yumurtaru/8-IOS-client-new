@@ -23,10 +23,26 @@ enum DateFmt {
         f.timeZone = TimeZone(identifier: "Europe/Moscow") ?? .current
         return f
     }()
+    /// Серверная дата → Date. Пусто / «0000-00-00…» → nil; «T» вместо пробела допустим;
+    /// ISO с поясом («…Z», «+03:00») разбирается по своему поясу, а не как МСК.
+    private static func parse(_ raw: String?) -> Date? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), t.count >= 10,
+              !t.hasPrefix("0000") else { return nil }
+        if t.count > 19, t.contains("T"), t.hasSuffix("Z") || t.dropFirst(19).contains("+") || t.dropFirst(19).contains("-") {
+            if let d = isoZoned.date(from: t) { return d }
+            if let d = isoZonedFrac.date(from: t) { return d }
+        }
+        return iso.date(from: t.replacingOccurrences(of: "T", with: " "))
+            ?? iso.date(from: String(t.replacingOccurrences(of: "T", with: " ").prefix(19)))
+    }
+    private static let isoZoned = ISO8601DateFormatter()
+    private static let isoZonedFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+    }()
     static func short(_ s: String?) -> String {
         // Дата без времени («2026-11-09») раньше показывалась как есть, латиницей
         // ISO; теперь — «09.11.2026».
-        guard let s = s, let date = iso.date(from: s) else { return day(s) ?? s ?? "" }
+        guard let s = s, let date = parse(s) else { return (s?.hasPrefix("0000") ?? false) ? "" : (day(s) ?? s ?? "") }
         // Дата другого года — с годом: «Действует до 14 окт., 00:00» у подарочной
         // карты на следующий год и старые операции читались как этогодние.
         if !isThisYear(date) { return shortYearOut.string(from: date) }
@@ -39,7 +55,7 @@ enum DateFmt {
     /// «2026-11-09» (или начало «2026-11-09 14:03:00») → «09.11.2026».
     /// Только дата, без пересчёта поясов. Пустое и неожиданное → nil.
     static func day(_ s: String?) -> String? {
-        guard let s, s.count >= 10 else { return nil }
+        guard let s, s.count >= 10, !s.hasPrefix("0000") else { return nil }
         let p = s.prefix(10).split(separator: "-")
         guard p.count == 3, p[0].count == 4, p[1].count == 2, p[2].count == 2,
               p.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return nil }
@@ -49,7 +65,7 @@ enum DateFmt {
     /// раньше — «9 окт.». Одно время «14:05» у переписки месячной давности
     /// читалось как сегодняшнее.
     static func listTime(_ s: String?) -> String {
-        guard let s = s, let date = iso.date(from: s) else { return "" }
+        guard let s = s, let date = parse(s) else { return "" }
         let cal = Calendar.current
         if cal.isDateInToday(date) { return timeOut.string(from: date) }
         if cal.isDateInYesterday(date) { return "вчера" }
@@ -66,7 +82,7 @@ enum DateFmt {
         f.timeZone = .autoupdatingCurrent; return f
     }()
     static func time(_ s: String?) -> String {
-        guard let s = s, let date = iso.date(from: s) else { return "" }
+        guard let s = s, let date = parse(s) else { return "" }
         return timeOut.string(from: date)
     }
     // Один раз на приложение (вызываются из строк списков при каждой перерисовке).

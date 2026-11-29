@@ -487,7 +487,11 @@ struct ShoppingListsView: View {
         .background(YMUi.screenBg.ignoresSafeArea())
         .navigationTitle("Мои списки покупок")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: session.isLoggedIn) { if session.isLoggedIn { await vm.load() } }
+        .task(id: session.isLoggedIn) {
+            // Выход: списки прежнего аккаунта не должны мелькнуть у следующего вошедшего до загрузки его списков.
+            if !session.isLoggedIn { vm.lists = nil; vm.error = nil }
+            if session.isLoggedIn { await vm.load() }
+        }
     }
 
     private func listBody(_ lists: [ShoppingListSummary]) -> some View {
