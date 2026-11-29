@@ -3,5 +3,9 @@
   "bundle_id": "ru.marketplace.client.premium",
   "locale": "ru",
   "gate": "update",
-  "demo_account_required": false
+  "demo_account_required": false,
+  "age_rating": {
+    "datingAndRelationships": false,
+    "sharedLocation": false
+  }
 }
