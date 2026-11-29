@@ -53,6 +53,9 @@ final class OrgViewModel: ObservableObject {
     /// Запрос избранного ещё идёт: двойной тап по ♥ слал POST и DELETE разом,
     /// и на сервере оставалось не то, что на экране.
     var favBusy = false
+    /// Сколько раз нажали ♥ на этом экране: ответ «в избранном ли» (фоновая загрузка),
+    /// начатый до нажатия, новее нажатия не бывает — его не применяем (как на Android).
+    private var favTaps = 0
 
     // Отзывы (грузятся в фоне для всех типов организаций).
     @Published var reviews: [Review] = []
@@ -163,7 +166,10 @@ final class OrgViewModel: ObservableObject {
     /// GET api/v1/favorites -> [Shop], isFav = содержит ли этот shop.id.
     func loadFavState() async {
         guard let shopId = detail?.id else { return }
+        let tapsBefore = favTaps
         if let favs: [Shop] = try? await API.shared.list("api/v1/favorites") {
+            // Пока шёл запрос, сердечко нажали (или нажатие ещё в пути) — ответ старее.
+            guard favTaps == tapsBefore, !favBusy else { return }
             let fav = favs.contains { $0.id == shopId }
             // Программная установка: onChange увидит favSyncing == true и не пошлёт тоггл.
             favSyncing = true
@@ -177,6 +183,7 @@ final class OrgViewModel: ObservableObject {
     func toggleFav() async {
         guard !favSyncing, let shopId = detail?.id else { return }
         let on = isFav
+        favTaps += 1
         // Пока запрос идёт, новые тапы по ♥ игнорируются (см. биндинг в OrgView).
         favBusy = true
         defer { favBusy = false }

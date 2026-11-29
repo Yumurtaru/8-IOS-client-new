@@ -11,8 +11,9 @@ enum RecentStore {
     private static let key = "recently_viewed"
     static func load() -> [RecentProduct] {
         guard let d = UserDefaults.standard.data(forKey: key),
-              let list = try? JSONDecoder().decode([RecentProduct].self, from: d) else { return [] }
-        return list
+              let list = try? JSONDecoder().decode([LossyElement<RecentProduct>].self, from: d) else { return [] }
+        // 25-BI-2: одна битая запись не стирает весь список «недавно смотрели».
+        return list.compactMap { $0.value }
     }
     static func add(_ p: RecentProduct) {
         var list = load().filter { $0.id != p.id }

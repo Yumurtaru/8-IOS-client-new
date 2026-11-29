@@ -206,6 +206,9 @@ private struct SearchSection: View {
     /// Поиск не выполнился (сеть/сервер) — раньше показывалось «Ничего не найдено».
     @State private var searchFailed = false
     @State private var searchTask: Task<Void, Never>?
+    /// Номер последнего запущенного запроса: отменённый запрос гасит индикатор,
+    /// только если после него не стартовал новый (иначе «крутилка» пропадала при живом поиске).
+    @State private var searchSeq = 0
     /// Обрезанный текст последнего запущенного поиска: пробел в конце или в
     /// начале не меняет запрос — раньше он отменял идущий поиск и слал тот же заново.
     @State private var searchedKey = ""
@@ -783,6 +786,8 @@ private struct SearchSection: View {
     }
 
     private func runSearch(_ query: String) async {
+        searchSeq &+= 1
+        let mySeq = searchSeq
         loading = true
         searchFailed = false
         var params: [String: String] = ["q": query, "facets": "1"]
@@ -804,7 +809,9 @@ private struct SearchSection: View {
             // Отмена (набрали следующую букву) — не «ничего не найдено».
             // Но и вечную крутилку не оставляем: ушли с экрана посреди поиска —
             // при возврате индикатор висел до следующей буквы.
-            if Task.isCancelled || error is CancellationError { loading = false; return }
+            if Task.isCancelled || error is CancellationError { if mySeq == searchSeq { loading = false }; return }
+            // Сбой запроса, который уже сменили, не рисуем поверх нового (он сам покажет итог).
+            if query != trimmed || cat != categoryId { return }
             shops = []; products = []; searchFailed = true
         }
         loading = false

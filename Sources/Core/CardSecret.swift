@@ -121,7 +121,7 @@ enum CardSecretStore {
         guard let secret = read(), let key = TOTP.base32Decode(secret),
               let code = UserDefaults.standard.string(forKey: codeKey) else { return nil }
         let p = (UserDefaults.standard.string(forKey: paramsKey) ?? "30,6").split(separator: ",").compactMap { Int($0) }
-        return CardSecretMaterial(clientCode: code, key: key, period: p.first ?? 30, digits: p.count > 1 ? p[1] : 6,
+        return CardSecretMaterial(clientCode: code, key: key, period: (p.first ?? 30) > 0 ? (p.first ?? 30) : 30, digits: (p.count > 1 && (6...10).contains(p[1])) ? p[1] : 6,   // 25-BI-4: «0,6»/мусор → 30 с / 6 цифр, не деление на 0
                                   offset: UserDefaults.standard.integer(forKey: offsetKey))
     }
 

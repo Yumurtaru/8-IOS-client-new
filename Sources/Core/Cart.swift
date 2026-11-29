@@ -71,10 +71,16 @@ extension CartLine {
             (try? c.decodeIfPresent(LenientDecimal.self, forKey: k))?.wrappedValue
         }
         self.key = try c.decode(String.self, forKey: .key)
-        self.productId = try c.decode(Int.self, forKey: .productId)
+        // 25-BI-1: id товара мог быть записан строкой ("12") — читаем терпимо; нет id — строка неразбираема.
+        guard let pid = (try? c.decodeIfPresent(LenientInt.self, forKey: .productId))?.wrappedValue else {
+            throw DecodingError.keyNotFound(CodingKeys.productId, .init(codingPath: c.codingPath, debugDescription: "productId"))
+        }
+        self.productId = pid
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         self.unitPrice = money(.unitPrice) ?? 0
-        self.qty = (try? c.decode(Double.self, forKey: .qty)) ?? 1
+        // 25-BI-1: количество строкой/NaN/≤0 → 1 (раньше строка давала 1, а 0 оставался 0 и строка висела невидимой).
+        let q = (try? c.decode(Double.self, forKey: .qty)) ?? (try? c.decode(String.self, forKey: .qty)).flatMap { Double($0) } ?? 1
+        self.qty = (q.isFinite && q > 0) ? q : 1
         self.modifierIds = (try? c.decodeIfPresent([Int].self, forKey: .modifierIds)) ?? []
         self.modsLabel = (try? c.decodeIfPresent(String.self, forKey: .modsLabel)) ?? ""
         self.photo = try? c.decodeIfPresent(String.self, forKey: .photo)
@@ -145,6 +151,39 @@ struct PendingOrder: Codable {
     let shownTotal: String
     var unknown: Bool
     let at: TimeInterval
+}
+
+/// 25-BI-3: терпимое чтение записи с диска. Нужны только body и key (по ним повторяется
+/// заказ); остальное — с запасным значением, битые строки состава пропускаются. Раньше
+/// любое расхождение давало nil — запись о неотвеченном заказе терялась молча, и человек
+/// мог оформить его второй раз.
+extension PendingOrder {
+    enum CodingKeys: String, CodingKey { case body, key, lines, shopName, summary, shownTotal, unknown, at }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.body = try c.decode(Data.self, forKey: .body)
+        self.key = try c.decode(String.self, forKey: .key)
+        self.lines = (try? c.decodeIfPresent([LossyElement<CartLine>].self, forKey: .lines))?
+            .compactMap { $0.value } ?? []
+        self.shopName = try? c.decodeIfPresent(String.self, forKey: .shopName)
+        self.summary = (try? c.decodeIfPresent([String].self, forKey: .summary)) ?? []
+        self.shownTotal = (try? c.decodeIfPresent(String.self, forKey: .shownTotal)) ?? ""
+        self.unknown = (try? c.decodeIfPresent(Bool.self, forKey: .unknown)) ?? true
+        self.at = (try? c.decodeIfPresent(Double.self, forKey: .at)) ?? Date().timeIntervalSince1970
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(body, forKey: .body)
+        try c.encode(key, forKey: .key)
+        try c.encode(lines, forKey: .lines)
+        try c.encodeIfPresent(shopName, forKey: .shopName)
+        try c.encode(summary, forKey: .summary)
+        try c.encode(shownTotal, forKey: .shownTotal)
+        try c.encode(unknown, forKey: .unknown)
+        try c.encode(at, forKey: .at)
+    }
 }
 
 /// O1: цена строки из ответа cart/validate. wholesale == true — unit уже по опту,
@@ -412,10 +451,14 @@ final class Cart: ObservableObject {
         }
     }
     private func load() {
-        if let d = UserDefaults.standard.data(forKey: "cart_lines"), let l = try? JSONDecoder().decode([CartLine].self, from: d) { lines = l }
+        // 25-BI-1: одна неразбираемая строка не должна обнулять всю корзину — битые пропускаем.
+        if let d = UserDefaults.standard.data(forKey: "cart_lines"),
+           let l = try? JSONDecoder().decode([LossyElement<CartLine>].self, from: d) { lines = l.compactMap { $0.value } }
         let s = UserDefaults.standard.integer(forKey: "cart_shop"); shopId = s == 0 ? nil : s
         shopName = UserDefaults.standard.string(forKey: "cart_shop_name")
         shopSlug = UserDefaults.standard.string(forKey: "cart_shop_slug")
+        // 25-BI-1: строк нет (повреждены/пусто), а магазин остался — корзина «привязана» к чужому магазину.
+        if lines.isEmpty { shopId = nil; shopName = nil; shopSlug = nil }
         // AT-3: после перезапуска ответа на прошлую отправку уже не будет — исход неизвестен.
         if let d = UserDefaults.standard.data(forKey: Cart.pendingStore),
            var p = try? JSONDecoder().decode(PendingOrder.self, from: d), !p.key.isEmpty {

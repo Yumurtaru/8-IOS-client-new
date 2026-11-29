@@ -47,7 +47,9 @@ private func parcelStatusColor(_ s: String) -> Color {
     case "searching": return YMColor.statusPending
     case "accepted", "picked": return YMColor.accent
     case "delivered": return YMColor.statusDone
-    default: return YMColor.statusCancel
+    case "failed", "cancelled", "canceled", "expired": return YMColor.statusCancel
+    // Новый статус сервера, которого приложение не знает, — нейтрально, а не красным «отмена».
+    default: return YMColor.muted
     }
 }
 
