@@ -67,7 +67,8 @@ struct ParcelComplaintSheet: View {
             .task(id: loadTick) { await loadRules() }
         }
         // Пока отправляем — смахнуть нельзя: исход должен дойти до карточки.
-        .interactiveDismissDisabled(sending)
+        // Набранное описание случайным смахиванием не теряем (как в чате и возврате); «Отмена» закрывает.
+        .interactiveDismissDisabled(sending || !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     @ViewBuilder

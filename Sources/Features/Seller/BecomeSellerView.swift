@@ -236,12 +236,18 @@ private struct ApplyOrgFormView: View {
         return nil
     }
 
+    private enum FormField { case org, name, phone, email }
+    @FocusState private var focusedField: FormField?
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("Организация") {
                     TextField("Название организации", text: $orgName)
                         .textInputAutocapitalization(.words)
+                        .focused($focusedField, equals: .org)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .name }
                         .ymMaxLength($orgName, 190, onOverflow: { orgTooLong = true })
                         .onChange(of: orgName) { v in
                             if v.unicodeScalars.count < 190 { orgTooLong = false }
@@ -263,6 +269,9 @@ private struct ApplyOrgFormView: View {
                 Section("Контакты") {
                     TextField("Ваше ФИО", text: $fullName)
                         .textContentType(.name)
+                        .focused($focusedField, equals: .name)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .phone }
                         .ymMaxLength($fullName, 120, onOverflow: { nameTooLong = true })
                         .onChange(of: fullName) { v in
                             if v.unicodeScalars.count < 120 { nameTooLong = false }
@@ -273,6 +282,7 @@ private struct ApplyOrgFormView: View {
                     TextField("Телефон", text: $phone)
                         .textContentType(.telephoneNumber)
                         .keyboardType(.phonePad)
+                        .focused($focusedField, equals: .phone)
                 }
                 // П-23.5: почта и код подтверждения для нового владельца.
                 Section {
@@ -281,6 +291,9 @@ private struct ApplyOrgFormView: View {
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focusedField, equals: .email)
+                        .submitLabel(.done)
+                        .onSubmit { focusedField = nil }
                         .disabled(sending)
                         // Другая почта — прежний код к ней не подходит.
                         .onChange(of: email) { _ in

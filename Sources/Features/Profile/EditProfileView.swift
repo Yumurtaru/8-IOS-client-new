@@ -135,6 +135,9 @@ struct EditProfileView: View {
     @State private var codeMode: CodeMode = .change
     @State private var verifying = false
     @State private var verifyNotice: String?
+    /// Порядок полей: «Далее» на клавиатуре переводит к следующему, последнее — «Готово».
+    private enum FormField { case name, email, phone }
+    @FocusState private var focusedField: FormField?
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
     /// А114: письма на почту не доходят, а человек меняет почту — сервер подтвердит
@@ -175,7 +178,7 @@ struct EditProfileView: View {
                     EditProfileErrorState(message: loadError) { Task { await load() } }
                 } else {
                     field(title: "Имя", placeholder: "Ваше имя", text: $name,
-                          contentType: .name, keyboard: .default, autocap: .words)
+                          contentType: .name, keyboard: .default, autocap: .words, focus: .name, next: .email)
                     // Пустое имя гасило «Сохранить» без объяснения (у почты,
                     // телефона и пароля подсказки были, у имени — нет).
                     if trimmedName.isEmpty {
@@ -185,7 +188,7 @@ struct EditProfileView: View {
                     }
 
                     field(title: "Email", placeholder: "email@example.com", text: $email,
-                          contentType: .emailAddress, keyboard: .emailAddress, autocap: .never)
+                          contentType: .emailAddress, keyboard: .emailAddress, autocap: .never, focus: .email, next: .phone)
                     if !emailValid {
                         Text("Проверьте адрес электронной почты")
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
@@ -199,7 +202,7 @@ struct EditProfileView: View {
                     if askCurrentPassword { currentPasswordField }
 
                     field(title: "Телефон", placeholder: "+7 900 000-00-00", text: $phone,
-                          contentType: .telephoneNumber, keyboard: .phonePad, autocap: .never)
+                          contentType: .telephoneNumber, keyboard: .phonePad, autocap: .never, focus: .phone, next: nil)
                     if !phoneValid {
                         Text("Проверьте номер телефона")
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
@@ -316,7 +319,8 @@ struct EditProfileView: View {
     // ── Поле ввода ──
     private func field(title: String, placeholder: String, text: Binding<String>,
                        contentType: UITextContentType, keyboard: UIKeyboardType,
-                       autocap: TextInputAutocapitalization) -> some View {
+                       autocap: TextInputAutocapitalization,
+                       focus: FormField, next: FormField?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .ymFont(13, weight: .heavy).foregroundStyle(YMColor.muted)
@@ -325,6 +329,9 @@ struct EditProfileView: View {
                 .keyboardType(keyboard)
                 .textInputAutocapitalization(autocap)
                 .autocorrectionDisabled(contentType == .emailAddress)
+                .focused($focusedField, equals: focus)
+                .submitLabel(next == nil ? .done : .next)
+                .onSubmit { focusedField = next }
                 .ymFont(15)
                 .foregroundStyle(YMColor.text)
                 .padding(.horizontal, 14).padding(.vertical, 14)
@@ -785,7 +792,8 @@ private struct SupportComposeSheet: View {
         }
         // Пока обращение уходит, лист не закрывается: закрытый смахиванием
         // прятал ошибку отправки, и человек считал, что написал в поддержку.
-        .interactiveDismissDisabled(sending)
+        // Набранный текст случайным смахиванием тоже не теряем: «Отмена» закрывает.
+        .interactiveDismissDisabled(sending || !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private func send() {
