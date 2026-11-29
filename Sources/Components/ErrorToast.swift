@@ -23,7 +23,7 @@ private struct ErrorToastModifier: ViewModifier {
                     .accessibilityElement(children: .combine)
                     .task(id: t) {
                         UIAccessibility.post(notification: .announcement, argument: t)
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        try? await Task.sleep(nanoseconds: toastNanos(t))
                         if !Task.isCancelled { text = nil }
                     }
                     // Ушли с экрана раньше таймера — при возврате старое сообщение не показываем.
@@ -31,6 +31,13 @@ private struct ErrorToastModifier: ViewModifier {
             }
         }
     }
+}
+
+/// Сколько держать сообщение: не меньше 2,5 с, длинный (больше 60 знаков) — не меньше 6 с
+/// (около 55 мс на символ), но не дольше 8 с — иначе важную ошибку не успевали прочитать.
+func toastNanos(_ text: String) -> UInt64 {
+    let ms = min(8000, max(text.count > 60 ? 6000 : 2500, text.count * 55))
+    return UInt64(ms) * 1_000_000
 }
 
 extension View {

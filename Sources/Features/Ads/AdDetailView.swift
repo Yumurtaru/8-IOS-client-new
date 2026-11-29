@@ -134,7 +134,7 @@ struct AdDetailView: View {
                     .padding(.bottom, YMSpace.lg)
                     // Свой таймер у каждого сообщения: таймер прежнего тоста гасил новый раньше срока.
                     .task(id: t) {
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        try? await Task.sleep(nanoseconds: toastNanos(t))
                         if !Task.isCancelled { vm.toast = nil }
                     }
             }

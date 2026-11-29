@@ -752,7 +752,7 @@ struct OrderDetailView: View {
                 // Таймер на КАЖДОЕ сообщение: раньше таймер первого тоста гасил
                 // следующий, пришедший раньше чем через 2 с («Заказ отменён» и т.п.).
                 .task(id: msg) {
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    try? await Task.sleep(nanoseconds: toastNanos(msg))
                     if !Task.isCancelled { vm.toast = nil }
                 }
         }
