@@ -333,6 +333,14 @@ for f, text in code.items():
         if '\\(' in ln:
             add('СТРОКА', f, i, '«\\(» вне строки — лишняя кавычка перед интерполяцией')
 
+# 10) .frame(width:/height: …) вместе с min/max/ideal — «extra argument 'minHeight' in call»
+#     (ProductView.swift покупателя, Codemagic №9, 30.11.2026): это два разных frame — разнести.
+FRAME_MIX = re.compile(r'\.frame\(\s*(?:width|height)\s*:[^()]*(?:\([^()]*\)[^()]*)*\b(?:min|max|ideal)(?:Width|Height)\s*:')
+for f, text in code.items():
+    for i, ln in enumerate(text.split('\n'), 1):
+        if FRAME_MIX.search(ln):
+            add('ПОДПИСЬ', f, i, '.frame(width/height:) смешан с min/max — разнести на два .frame(…)')
+
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:
     print(f'{kind:12} {f}:{line}  {msg}')
