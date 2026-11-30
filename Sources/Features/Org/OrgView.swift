@@ -548,6 +548,11 @@ struct OrgView: View {
                     .padding(.top, 12)
             }
 
+            // А5456: «Подвешено» — только при features.gifts и total_qty > 0.
+            if let hid = vm.detail?.id {
+                HangingShopBanner(shopId: hid)   // отступ сверху — внутри, только у видимой плашки
+            }
+
             // Подзаголовок «Тип · кухня · теги».
             if let sub = subtitle, !sub.isEmpty {
                 Text(sub)

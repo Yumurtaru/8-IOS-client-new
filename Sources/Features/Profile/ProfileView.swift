@@ -347,6 +347,10 @@ struct ProfileView: View {
         case .cityPost(let id): CityPostScreen(postId: id)
         case .cityFind:     CityFindView()
         case .cityReservations: CityMyReservationsView()
+        // А5456: «Подарки» и экран подарка.
+        case .gifts:        GiftsListView(onOpen: { path.append(ProfileRoute.giftDetail($0)) },
+                                          onLogin: { path.append(ProfileRoute.auth) })
+        case .giftDetail(let id): GiftDetailView(giftId: id)
         }
     }
 
@@ -542,6 +546,7 @@ struct ProfileView: View {
             if parcelSendShown || parcelCanSend || hasParcels || courierShown { parcelMenu }
             // А5453/А5454: «Мой город», «Мои посты», «Мои брони» — только при включённых разделах.
             if features.current.cityFeed || features.current.cityFind { cityMenu }
+            if features.current.gifts { giftsMenu }
             card {
                 menuRow(icon: "questionmark.circle", label: "Частые вопросы") { path.append(ProfileRoute.support) }
                 divider
@@ -572,6 +577,13 @@ struct ProfileView: View {
                 divider
                 menuRow(icon: "bag", label: "Мои брони") { path.append(ProfileRoute.cityReservations) }
             }
+        }
+    }
+
+    // ── «Подарки» (А5456): только при features.gifts ──
+    private var giftsMenu: some View {
+        card {
+            menuRow(icon: "gift", label: "Подарки") { path.append(ProfileRoute.gifts) }
         }
     }
 
@@ -917,7 +929,7 @@ struct ProfileView: View {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
             switch screen {
-            case .ticket, .parcel, .purchase, .myReservations: pendingPush = screen
+            case .ticket, .parcel, .purchase, .myReservations, .giftOpen: pendingPush = screen
             // А104: лента после push о выигрыше в розыгрыше (гостем .notifications приходит только от него).
             case .notifications: pendingPush = screen
             default: break
@@ -940,6 +952,18 @@ struct ProfileView: View {
         }
     }
 
+    /// Push gift: экран подарка. Раздел выключен — вместо него главная (профиль закрываем).
+    private func openGift(_ id: Int) {
+        Task {
+            await features.refresh()
+            if features.current.gifts {
+                path.append(ProfileRoute.giftDetail(id))
+            } else {
+                NavCoordinator.shared.profileOpen = false
+            }
+        }
+    }
+
     private func openPush(_ screen: ProfilePushIntent.Screen) {
         switch screen {
         case .wallet:        path.append(ProfileRoute.wallet)
@@ -948,6 +972,7 @@ struct ProfileView: View {
         case .notifications: path.append(ProfileRoute.notifications)
         case .myReservations: path.append(ProfileRoute.myReservations)
         case .cityPost(let id): openCityPost(id)
+        case .giftOpen(let id): openGift(id)
         // Push pool_parcel: карточка посылки. Она уже открыта — только перечитываем.
         case .parcel(let id):
             if ParcelLive.cardId == id {
@@ -990,7 +1015,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, cityPost(Int) }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, cityPost(Int), giftOpen(Int) }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 
@@ -1019,6 +1044,8 @@ private enum ProfileRoute: Hashable {
     case purchase(Int)    // П-84: карточка покупки
     case cityFeed, cityMyPosts, cityFind, cityReservations   // А5453/А5454
     case cityPost(Int)    // push city_feed: пост ленты
+    case gifts            // А5456: «Подарки»
+    case giftDetail(Int)  // А5456: экран подарка (в т.ч. push gift)
 }
 
 /// Опция темы ↔ значение @AppStorage(AppStorageKey.theme) ("system"|"light"|"dark").

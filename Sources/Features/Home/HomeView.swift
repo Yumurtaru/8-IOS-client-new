@@ -233,6 +233,7 @@ struct HomeView: View {
         case about
         case cityFeed      // А5453 «Мой город»
         case cityFind      // А5454 «Найти в городе»
+        case hanging       // А5456 «Подвешено в городе»
     }
     @State private var route: HomeRoute?
 
@@ -279,6 +280,8 @@ struct HomeView: View {
 
                     // А5453/А5454: «Мой город» и «Найти товар в городе» — только при features.city_feed / city_find.
                     CityHomeCards(onFeed: { go(.cityFeed) }, onFind: { go(.cityFind) })
+                    // А5456: «Подвешено в городе» — только при features.gifts и city_total_qty > 0.
+                    HangingHomeBlock(cityId: session.cityId, onOpen: { go(.hanging) })
 
                     // Чип «Отправить посылку» — по тому же правилу, что карточка А97
                     // (сервер прямо сказал parcels: true), тап — как «Профиль → Отправить посылку».
@@ -386,6 +389,7 @@ struct HomeView: View {
                 case .about:                         AboutView()
                 case .cityFeed:                      CityFeedView()
                 case .cityFind:                      CityFindView()
+                case .hanging:                       HangingCityView(cityId: session.cityId)
                 case .none:                          EmptyView()
                 }
             }

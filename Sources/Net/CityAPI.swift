@@ -79,8 +79,12 @@ enum CityAPI {
             err.message = "Сервер временно недоступен. Попробуйте позже"
         }
         if err.isFeatureDisabled {
-            let isFind = path.hasPrefix("api/v1/city-find")
-            Task { @MainActor in FeaturesStore.shared.markCityDisabled(find: isFind) }
+            if path.hasPrefix("api/v1/gifts") || path.contains("hanging") {
+                Task { @MainActor in FeaturesStore.shared.markGiftsDisabled() }
+            } else {
+                let isFind = path.hasPrefix("api/v1/city-find")
+                Task { @MainActor in FeaturesStore.shared.markCityDisabled(find: isFind) }
+            }
         }
         throw err
     }

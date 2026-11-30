@@ -76,6 +76,8 @@ struct AppFeatures: Equatable {
     /// А5453/А5454: «Мой город» и «Найти в городе». Нет ключа (старый сервер) — false.
     var cityFeed: Bool = false
     var cityFind: Bool = false
+    /// А5456: «Подарки» и «Подвешенное». Нет ключа (старый сервер) — false.
+    var gifts: Bool = false
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -96,7 +98,8 @@ struct AppFeatures: Equatable {
                            ads: JSONLenient.bool(d["ads"]),
                            courierApp: links,
                            cityFeed: JSONLenient.bool(d["city_feed"]) ?? false,
-                           cityFind: JSONLenient.bool(d["city_find"]) ?? false)
+                           cityFind: JSONLenient.bool(d["city_find"]) ?? false,
+                           gifts: JSONLenient.bool(d["gifts"]) ?? false)
     }
 }
 
@@ -115,6 +118,13 @@ final class FeaturesStore: ObservableObject {
     func markCityDisabled(find: Bool) {
         var f = current
         if find { f.cityFind = false } else { f.cityFeed = false }
+        current = f
+    }
+
+    /// Ручка «Подарков» ответила 404 feature_disabled — прячем раздел до следующего чтения флагов.
+    func markGiftsDisabled() {
+        var f = current
+        f.gifts = false
         current = f
     }
 

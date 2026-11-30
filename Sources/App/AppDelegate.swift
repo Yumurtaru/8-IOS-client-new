@@ -373,6 +373,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 }
             }
         }
+        // А5456: подарок (type=gift, gift_id) — экран подарка; раздел выключен — главная (решает профиль).
+        if type == "gift", let gid = intValue(userInfo["gift_id"]), gid > 0 {
+            return {
+                nav.revealForPush(closeAll: true) {
+                    DeepLinkRouter.shared.requestedTab = 0
+                    nav.profileOpen = true
+                    ProfilePushIntent.open(.giftOpen(gid))
+                }
+            }
+        }
         // П-84: квитанция о покупке на кассе (store_purchase, order_id) — «Профиль → Покупки → карточка».
         // Гость: профиль предложит вход и после него откроет карточку (pendingPush); чужой push отсеян выше isForeign.
         if type == "store_purchase", let id = orderId, id > 0 {
