@@ -252,6 +252,10 @@ enum RatingFmt {
     static func one(_ v: Double) -> String {
         String(format: "%.1f", v).replacingOccurrences(of: ".", with: ",")
     }
+    /// Рейтинг в моделях с @LenientDecimal (OrderedAgainShop.rating) — Codemagic №10: Decimal в one(Double).
+    static func one(_ v: Decimal) -> String {
+        one(NSDecimalNumber(decimal: v).doubleValue)
+    }
 }
 
 /// Расстояние: «350 м», «1,2 км», «15 км». Нет значения, ноль, минус, NaN — nil (строку не рисуем:
