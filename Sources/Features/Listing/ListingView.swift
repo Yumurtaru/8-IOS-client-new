@@ -692,7 +692,7 @@ struct ProductGridCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .topLeading) {
                     PhotoPlaceholder(url: API.imageURL(product.photo),
-                                     label: "ФОТО", radius: YMRadius.card, tone: product.id, fit: true)
+                                     label: "ФОТО", radius: YMRadius.card, tone: product.id, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                         .frame(height: 120)
                         .frame(maxWidth: .infinity)
                     if product.isHalal == true {

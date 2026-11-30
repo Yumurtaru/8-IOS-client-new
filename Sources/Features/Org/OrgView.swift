@@ -1319,7 +1319,7 @@ struct ProductTile: View {
                         .background(YMUi.photoBg)
                         .overlay {
                             PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО",
-                                             radius: 0, tone: product.id, fit: false)
+                                             radius: 0, tone: product.id, fit: false, emptyNote: PhotoPlaceholder.noProductPhoto)
                             // Фото до краёв карточки и заполняет квадрат: без серой плитки и белой рамки вокруг.
                         }
                         .overlay(alignment: .bottomLeading) {

@@ -571,7 +571,7 @@ private struct CartRow: View {
 
     var body: some View {
         HStack(spacing: YMSpace.md) {
-            PhotoPlaceholder(url: API.imageURL(line.photo), label: "ФОТО", radius: 14, tone: line.productId, fit: true)
+            PhotoPlaceholder(url: API.imageURL(line.photo), label: "ФОТО", radius: 14, tone: line.productId, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                 .frame(width: 56, height: 56)
                 .accessibilityHidden(true)
 

@@ -535,7 +535,7 @@ private struct SearchSection: View {
                 ForEach(recent) { r in
                     Button { go(.product(r.id)) } label: {
                         HStack(spacing: YMSpace.md) {
-                            PhotoPlaceholder(url: API.imageURL(r.photo), label: "ФОТО", radius: 12, tone: r.id, fit: true)
+                            PhotoPlaceholder(url: API.imageURL(r.photo), label: "ФОТО", radius: 12, tone: r.id, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                                 .frame(width: 44, height: 44)
                             Text(r.name).font(YMFont.body).foregroundStyle(YMColor.text).lineLimit(1)
                             Spacer(minLength: 8)
@@ -580,7 +580,7 @@ private struct SearchSection: View {
     private func productResultCard(_ p: Product, tone: Int) -> some View {
         Button { go(.product(p.id)) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true)
+                PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 150, height: 96)
                     .overlay(alignment: .bottomLeading) {
                         if (p.isPromoted ?? 0) == 1 {
@@ -1418,7 +1418,7 @@ private struct FavProductCard: View {
     var body: some View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
-                PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО", radius: 0, tone: tone, fit: true)
+                PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО", radius: 0, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(height: 120).frame(maxWidth: .infinity).clipped()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(product.name ?? "—")

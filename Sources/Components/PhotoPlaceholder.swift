@@ -13,19 +13,30 @@ struct PhotoPlaceholder: View {
     var fit: Bool = false
     /// Предел размера картинки в пикселях (списки — 800; галереи передают 2000).
     var maxPixel: CGFloat = 800
+    /// Подпись по центру, когда фото нет вовсе (url == nil), — для товаров
+    /// `PhotoPlaceholder.noProductPhoto`. На плитке уже 96pt — прежняя пометка «ФОТО».
+    var emptyNote: String? = nil
+
+    /// Паритет с Android (NO_PRODUCT_PHOTO).
+    static let noProductPhoto = "Фото товара скоро появится"
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
             gradient
-            Text(label)
-                .ymFont(9, weight: .semibold, design: .monospaced)
-                .tracking(0.5)
-                .foregroundStyle(.white.opacity(0.45))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .padding(10)
-                .accessibilityHidden(true)
+            if url == nil, let note = emptyNote {
+                GeometryReader { g in
+                    if g.size.width >= 96 {
+                        noteView(note)
+                            .frame(width: g.size.width, height: g.size.height)
+                    } else {
+                        labelView
+                    }
+                }
+            } else {
+                labelView
+            }
         }
         .overlay {
             if let url {
@@ -56,6 +67,31 @@ struct PhotoPlaceholder: View {
         // товара и открывало её вместо переключения вкладки.
         // contentShape задаёт область нажатия ровно по видимому прямоугольнику.
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+
+    private var labelView: some View {
+        Text(label)
+            .ymFont(9, weight: .semibold, design: .monospaced)
+            .tracking(0.5)
+            .foregroundStyle(.white.opacity(0.45))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(10)
+            .accessibilityHidden(true)
+    }
+
+    private func noteView(_ note: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: "photo")
+                .font(.system(size: 22, weight: .regular))
+                .accessibilityHidden(true)
+            Text(note)
+                .ymFont(12, weight: .medium)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(YMUi.textSecondary)
+        .padding(10)
     }
 
     // Палитры — один раз на приложение: раньше 16 цветов разбирались из hex

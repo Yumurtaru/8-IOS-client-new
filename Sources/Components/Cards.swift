@@ -181,7 +181,7 @@ struct PopularCard: View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 8) {
                 // Подпись видна без фото: «· БЛЮДО» из макета неверно у товаров магазина.
-                PhotoPlaceholder(url: photoURL, label: "ФОТО", radius: YMForm.cardRadius, tone: tone, fit: true)
+                PhotoPlaceholder(url: photoURL, label: "ФОТО", radius: YMForm.cardRadius, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 146, height: 104)
                     .overlay(alignment: .topLeading) {
                         if let r = rating, r > 0 {
