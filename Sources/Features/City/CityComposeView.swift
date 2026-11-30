@@ -19,6 +19,15 @@ struct CityComposeView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var started = false
+    // А5457: место на карте
+    @ObservedObject private var features = FeaturesStore.shared
+    @StateObject private var locator = CityLocator()
+    @State private var placeLat: Double?
+    @State private var placeLng: Double?
+    @State private var placeLabel = ""
+    @State private var placeTouched = false
+    @State private var showPicker = false
+    @State private var awaitingLocation = false
 
     private static let maxPhotos = 5
     private static let dayChoices = [1, 3, 7, 14, 30]
@@ -48,6 +57,7 @@ struct CityComposeView: View {
                     if !isPollPost && !pollOn { topicBlock }
                     textBlock
                     if !isEdit { pollBlock }
+                    if !isPollPost && !pollOn { placeBlock }
                     if !pollOn || isEdit { photosBlock }
                     if let e = error {
                         Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
@@ -74,6 +84,10 @@ struct CityComposeView: View {
                 }
             }
             .onAppear { prepare() }
+            .onChange(of: locator.stamp) { _ in onDeviceLocated() }
+            .navigationDestination(isPresented: $showPicker) {
+                CityPlacePickerView(initial: currentPlace, onDone: { la, lo in setPlace(la, lo) })
+            }
             .onChange(of: picked) { items in
                 if items.isEmpty { return }
                 addPhotos(items)
@@ -88,9 +102,107 @@ struct CityComposeView: View {
             topic = p.topic
             text = p.text
             photos = p.photos
+            if let pl = p.place {
+                placeLat = pl.lat
+                placeLng = pl.lng
+                placeLabel = pl.label ?? ""
+            }
         } else if let first = topics.first {
             topic = first.code
         }
+    }
+
+    // MARK: Место на карте (А5457)
+
+    private var currentPlace: FeedPlace? {
+        guard let la = placeLat, let lo = placeLng else { return nil }
+        return FeedPlace(lat: la, lng: lo, label: placeLabel)
+    }
+
+    private var placeHintNeeded: Bool {
+        topic == "lost" || topic == "found" || topic == "event"
+    }
+
+    private var labelBinding: Binding<String> {
+        Binding(
+            get: { placeLabel },
+            set: { v in
+                placeLabel = String(v.prefix(80))
+                placeTouched = true
+            }
+        )
+    }
+
+    private var placeBlock: some View {
+        VStack(alignment: .leading, spacing: YMSpace.sm) {
+            Text("Место").font(YMFont.subhead).foregroundStyle(YMColor.text)
+            if placeLat != nil {
+                Label("Место выбрано", systemImage: "mappin.circle.fill")
+                    .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                TextField("Подпись места", text: labelBinding)
+                    .font(YMFont.body)
+                    .padding(12)
+                    .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+                HStack(spacing: YMSpace.lg) {
+                    Button { pickPlace() } label: {
+                        Text("Изменить место").font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                    }
+                    Button { clearPlace() } label: {
+                        Text("Убрать место").font(YMFont.subhead).foregroundStyle(YMColor.statusCancel)
+                    }
+                }
+            } else {
+                Button { pickPlace() } label: {
+                    Text(features.current.cityMap ? "📍 Указать место" : "📍 Указать: где я сейчас")
+                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                }
+                if placeHintNeeded {
+                    Text("Укажите место — так быстрее найдут")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
+                if locator.denied {
+                    Text("Нет доступа к геолокации. Разрешите её в Настройках")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
+            }
+        }
+    }
+
+    private func pickPlace() {
+        if features.current.cityMap {
+            showPicker = true
+        } else {
+            awaitingLocation = true
+            locator.request()
+        }
+    }
+
+    private func onDeviceLocated() {
+        guard awaitingLocation, let la = locator.lat, let lo = locator.lng else { return }
+        awaitingLocation = false
+        setPlace(la, lo)
+    }
+
+    private func setPlace(_ la: Double, _ lo: Double) {
+        placeLat = la
+        placeLng = lo
+        placeTouched = true
+    }
+
+    private func clearPlace() {
+        placeLat = nil
+        placeLng = nil
+        placeLabel = ""
+        placeTouched = true
+    }
+
+    private func placeChange() -> FeedPlaceChange {
+        if let la = placeLat, let lo = placeLng {
+            if isEdit && !placeTouched { return .unchanged }
+            return .set(lat: la, lng: lo, label: placeLabel)
+        }
+        if isEdit && placeTouched && editing?.place != nil { return .clear }
+        return .unchanged
     }
 
     // MARK: Блоки
@@ -275,15 +387,16 @@ struct CityComposeView: View {
         let days = pollDays
         let editTarget = editing
         let usePoll = pollOn && !isEdit
+        let placeArg: FeedPlaceChange = usePoll ? .unchanged : placeChange()
         Task {
             do {
                 let saved: FeedPost
                 if let e = editTarget {
-                    saved = try await CityAPI.editPost(id: e.id, text: body, topic: chosenTopic.isEmpty ? e.topic : chosenTopic, photoIds: ids)
+                    saved = try await CityAPI.editPost(id: e.id, text: body, topic: chosenTopic.isEmpty ? e.topic : chosenTopic, photoIds: ids, place: placeArg)
                 } else {
                     let poll: (options: [String], days: Int)? = usePoll ? (options: opts, days: days) : nil
                     saved = try await CityAPI.createPost(text: body, topic: chosenTopic, cityId: Session.shared.cityId,
-                                                         photoIds: usePoll ? [] : ids, poll: poll)
+                                                         photoIds: usePoll ? [] : ids, poll: poll, place: placeArg)
                 }
                 actions.onPostSaved?(saved)
                 actions.sheet = nil

@@ -10,6 +10,9 @@ packages:
   AppMetrica:
     url: https://github.com/appmetrica/appmetrica-sdk-ios
     from: 7.0.0
+  MapLibre:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    exactVersion: 7.0.0
 targets:
   YumurtaPremium:
     type: application
@@ -21,6 +24,8 @@ targets:
         product: AppMetricaCore
       - package: AppMetrica
         product: AppMetricaCrashes
+      - package: MapLibre
+        product: MapLibre
     info:
       path: Generated/Info.plist
       properties:

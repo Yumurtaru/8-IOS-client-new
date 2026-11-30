@@ -81,6 +81,8 @@ enum CityAPI {
         if err.isFeatureDisabled {
             if path.hasPrefix("api/v1/gifts") || path.contains("hanging") {
                 Task { @MainActor in FeaturesStore.shared.markGiftsDisabled() }
+            } else if path.hasPrefix("api/v1/city-map") {
+                Task { @MainActor in FeaturesStore.shared.markCityMapDisabled() }
             } else {
                 let isFind = path.hasPrefix("api/v1/city-find")
                 Task { @MainActor in FeaturesStore.shared.markCityDisabled(find: isFind) }
@@ -190,17 +192,36 @@ enum CityAPI {
 
     /// poll: (варианты, срок в днях) — у опроса text — это вопрос.
     static func createPost(text: String, topic: String, cityId: Int?, photoIds: [Int],
-                           poll: (options: [String], days: Int)?) async throws -> FeedPost {
+                           poll: (options: [String], days: Int)?,
+                           place: FeedPlaceChange = .unchanged) async throws -> FeedPost {
         var b: [String: Any] = ["text": text, "topic": topic, "photo_ids": photoIds]
         if let c = cityId, c > 0 { b["city_id"] = c }
+        applyPlace(place, to: &b)
         if let p = poll { b["poll"] = ["options": p.options, "closes_in_days": p.days] as [String: Any] }
         let r = try await call("POST", "api/v1/feed/posts", body: b)
         guard let p = CityJSON.dict(r.data["post"]) else { throw CityError(message: "Не удалось опубликовать") }
         return FeedPost(json: p)
     }
 
-    static func editPost(id: Int, text: String, topic: String, photoIds: [Int]) async throws -> FeedPost {
-        let b: [String: Any] = ["text": text, "topic": topic, "photo_ids": photoIds]
+    /// Место: unchanged — ключ `place` не шлём (сервер оставит прежнее); clear — place: null (сервер сотрёт).
+    private static func applyPlace(_ change: FeedPlaceChange, to b: inout [String: Any]) {
+        switch change {
+        case .unchanged:
+            break
+        case .clear:
+            b["place"] = NSNull()
+        case .set(let lat, let lng, let label):
+            var p: [String: Any] = ["lat": lat, "lng": lng]
+            let l = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            if !l.isEmpty { p["label"] = l }
+            b["place"] = p
+        }
+    }
+
+    static func editPost(id: Int, text: String, topic: String, photoIds: [Int],
+                         place: FeedPlaceChange = .unchanged) async throws -> FeedPost {
+        var b: [String: Any] = ["text": text, "topic": topic, "photo_ids": photoIds]
+        applyPlace(place, to: &b)
         let r = try await call("PUT", "api/v1/feed/posts/\(id)", body: b)
         guard let p = CityJSON.dict(r.data["post"]) else { throw CityError(message: "Не удалось сохранить") }
         return FeedPost(json: p)

@@ -54,6 +54,16 @@ struct CityFeedView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
+                if features.current.cityMap && !disabled && !mineOnly {
+                    NavigationLink {
+                        CityMapView()
+                    } label: {
+                        Image(systemName: "map")
+                    }
+                    .accessibilityLabel("На карте")
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 if !disabled {
                     Button { actions.openCompose(editing: nil) } label: {
                         Image(systemName: "square.and.pencil")

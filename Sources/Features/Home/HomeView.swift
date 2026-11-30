@@ -234,6 +234,7 @@ struct HomeView: View {
         case cityFeed      // А5453 «Мой город»
         case cityFind      // А5454 «Найти в городе»
         case hanging       // А5456 «Подвешено в городе»
+        case cityMap       // А5457 «Карта города»
     }
     @State private var route: HomeRoute?
 
@@ -279,7 +280,7 @@ struct HomeView: View {
                     StoriesView(cityId: session.cityId)
 
                     // А5453/А5454: «Мой город» и «Найти товар в городе» — только при features.city_feed / city_find.
-                    CityHomeCards(onFeed: { go(.cityFeed) }, onFind: { go(.cityFind) })
+                    CityHomeCards(onFeed: { go(.cityFeed) }, onFind: { go(.cityFind) }, onMap: { go(.cityMap) })
                     // А5456: «Подвешено в городе» — только при features.gifts и city_total_qty > 0.
                     HangingHomeBlock(cityId: session.cityId, onOpen: { go(.hanging) })
 
@@ -390,6 +391,7 @@ struct HomeView: View {
                 case .cityFeed:                      CityFeedView()
                 case .cityFind:                      CityFindView()
                 case .hanging:                       HangingCityView(cityId: session.cityId)
+                case .cityMap:                       CityMapView()
                 case .none:                          EmptyView()
                 }
             }

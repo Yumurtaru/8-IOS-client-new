@@ -217,6 +217,9 @@ struct FeedPost: Identifiable {
     var shareUrl: String?
     var pinned = false
     var poll: FeedPoll?
+    /// А5457: место на карте и отключение. Старый сервер — ключей нет, nil.
+    var place: FeedPlace?
+    var outage: FeedOutage?
 
     init(json d: [String: Any]) {
         id = CityJSON.int(d["id"])
@@ -239,6 +242,8 @@ struct FeedPost: Identifiable {
         shareUrl = CityJSON.optStr(d["share_url"])
         pinned = CityJSON.bool(d["pinned"])
         if let p = CityJSON.dict(d["poll"]) { poll = FeedPoll(json: p) }
+        if let p = CityJSON.dict(d["place"]) { place = FeedPlace(json: p) }
+        if let o = CityJSON.dict(d["outage"]) { outage = FeedOutage(json: o) }
     }
 
     var isPublished: Bool { status == "published" }

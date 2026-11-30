@@ -168,6 +168,7 @@ struct CityPostCard: View {
     var onOpen: (() -> Void)? = nil
     let apply: (FeedPost) -> Void
     var onDelete: ((FeedPost) -> Void)? = nil
+    @ObservedObject private var features = FeaturesStore.shared
 
     private var following: Bool { actions.followingShops.contains(post.author.id) }
     private var canFollow: Bool { post.author.isShop && !post.author.isMe && post.author.id > 0 }
@@ -177,7 +178,9 @@ struct CityPostCard: View {
         VStack(alignment: .leading, spacing: YMSpace.md) {
             header
             statusBanner
+            outageBanner
             content
+            placeRow
             footer
         }
         .padding(14)
@@ -295,6 +298,37 @@ struct CityPostCard: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    // ── А5457: отключение и место на карте ──
+    @ViewBuilder private var outageBanner: some View {
+        if let o = post.outage {
+            banner(CityMapText.outageLine(kind: o.kind, to: o.to), YMColor.statusPending)
+        }
+    }
+
+    @ViewBuilder private var placeRow: some View {
+        if let pl = post.place {
+            HStack(spacing: 8) {
+                Text("📍 \(pl.caption)")
+                    .font(YMFont.subhead)
+                    .foregroundStyle(YMColor.text)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                if features.current.cityMap {
+                    NavigationLink {
+                        CityMapView(focus: pl)
+                    } label: {
+                        Text("На карте").font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                    }
+                } else {
+                    Button { CityMapLinks.show(lat: pl.lat, lng: pl.lng, label: pl.caption) } label: {
+                        Text("На карте").font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     // ── Текст, опрос, фото ──

@@ -8,9 +8,11 @@ struct CityHomeCards: View {
     @ObservedObject private var features = FeaturesStore.shared
     let onFeed: () -> Void
     let onFind: () -> Void
+    /// А5457: «Карта города» (только при features.city_map).
+    var onMap: (() -> Void)? = nil
 
     var body: some View {
-        if features.current.cityFeed || features.current.cityFind {
+        if features.current.cityFeed || features.current.cityFind || features.current.cityMap {
             VStack(spacing: YMForm.cardGap) {
                 if features.current.cityFeed {
                     Button { Haptics.light(); onFeed() } label: { feedCard }
@@ -19,10 +21,39 @@ struct CityHomeCards: View {
                 if features.current.cityFind {
                     CityFindRow(onTap: onFind)
                 }
+                if features.current.cityMap, let open = onMap {
+                    mapRow(open)
+                }
             }
             .padding(.horizontal, YMSpace.xl)
             .padding(.top, 14)
         }
+    }
+
+    private func mapRow(_ open: @escaping () -> Void) -> some View {
+        Button { Haptics.light(); open() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "map.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(YMColor.accent)
+                    .frame(width: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Карта города").font(YMFont.subhead).foregroundStyle(YMColor.text)
+                    Text("Заведения, акции, очереди и события рядом")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(YMColor.muted)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ymCard(radius: 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var feedCard: some View {
