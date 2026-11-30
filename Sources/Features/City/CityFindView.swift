@@ -571,6 +571,8 @@ struct CityReserveSheet: View {
     @State private var cancelBusy = false
     @State private var cancelled = false
     @State private var started = false
+    /// А5454: потолок одной брони из ответа not_enough_stock (details.available).
+    @State private var serverMax: Double? = nil
 
     private var fractional: Bool {
         let u = item.product.unit.lowercased()
@@ -580,7 +582,11 @@ struct CityReserveSheet: View {
     }
     private var step: Double { fractional ? 0.1 : 1 }
     private var minQty: Double { fractional ? 0.1 : 1 }
-    private var maxQty: Double { max(minQty, item.qty ?? 999) }
+    private var maxQty: Double {
+        let base = item.qty ?? 999
+        if let s = serverMax { return max(minQty, min(base, s)) }
+        return max(minQty, base)
+    }
 
     var body: some View {
         NavigationStack {
@@ -683,7 +689,15 @@ struct CityReserveSheet: View {
             } catch {
                 if let c = error as? CityError {
                     if c.needsLogin { onNeedLogin() }
+                    else if c.code == "not_enough_stock", let avail = CityJSON.double(c.details["available"]), avail > 0 {
+                        // details.available — максимум для ОДНОЙ брони, а не весь остаток.
+                        serverMax = avail
+                        qty = min(qty, maxQty)
+                        self.error = "Можно забронировать не больше " + CityJSON.qtyText(avail) + " " + item.product.unit
+                        key = UUID().uuidString.lowercased()
+                    }
                     else {
+                        // reserve_daily_limit, reserve_blocked и прочие — готовый текст сервера.
                         self.error = c.message
                         // Окончательный отказ сервера — следующая попытка с новым ключом.
                         if c.status >= 400 && c.status < 500 { key = UUID().uuidString.lowercased() }
