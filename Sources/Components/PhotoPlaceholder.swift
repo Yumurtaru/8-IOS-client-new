@@ -30,14 +30,17 @@ struct PhotoPlaceholder: View {
         .overlay {
             if let url {
                 CachedAsyncImage(url: url, maxPixel: maxPixel) { phase in
+                    // Под загруженным фото — белый фон (в обеих темах): у товаров с
+                    // прозрачным PNG/WebP иначе просвечивала серая заглушка «ФОТО».
                     if case let .success(image) = phase {
                         if fit {
                             ZStack {
-                                YMColor.surface
+                                Color.white
                                 image.resizable().scaledToFit()
                             }
                         } else {
                             image.resizable().scaledToFill()
+                                .background(Color.white)
                         }
                     }
                 }
