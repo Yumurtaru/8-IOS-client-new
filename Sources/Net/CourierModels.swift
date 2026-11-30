@@ -73,6 +73,9 @@ struct AppFeatures: Equatable {
     var courierSignup: Bool?
     var ads: Bool?
     var courierApp: CourierAppLinks?
+    /// А5453/А5454: «Мой город» и «Найти в городе». Нет ключа (старый сервер) — false.
+    var cityFeed: Bool = false
+    var cityFind: Bool = false
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -91,7 +94,9 @@ struct AppFeatures: Equatable {
         return AppFeatures(parcels: JSONLenient.bool(d["parcels"]),
                            courierSignup: JSONLenient.bool(d["courier_signup"]),
                            ads: JSONLenient.bool(d["ads"]),
-                           courierApp: links)
+                           courierApp: links,
+                           cityFeed: JSONLenient.bool(d["city_feed"]) ?? false,
+                           cityFind: JSONLenient.bool(d["city_find"]) ?? false)
     }
 }
 
@@ -105,6 +110,13 @@ final class FeaturesStore: ObservableObject {
     @Published private(set) var current: AppFeatures = .unknown
     private var fetchedAt: Date?
     private var running = false
+
+    /// Любая ручка раздела ответила 404 feature_disabled — прячем раздел до следующего чтения флагов.
+    func markCityDisabled(find: Bool) {
+        var f = current
+        if find { f.cityFind = false } else { f.cityFeed = false }
+        current = f
+    }
 
     func refresh(force: Bool = false) async {
         if !force, let t = fetchedAt, Date().timeIntervalSince(t) < 60 { return }

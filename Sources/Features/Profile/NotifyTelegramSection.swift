@@ -32,6 +32,8 @@ struct NotifySettingsDTO: Decodable {
         ("promos", "Акции и скидки"),
         ("news", "Новости площадки"),
         ("rateOrder", "Просьба оценить заказ"),
+        // А5453: ответы и новости ленты «Мой город»; строка видна, только если сервер прислал ключ city_feed.
+        ("cityFeed", "Лента «Мой город»"),
     ]
     var flags: [String: Bool] = [:]
     var labels: [String: String] = [:]

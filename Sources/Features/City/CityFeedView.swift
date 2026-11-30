@@ -1,0 +1,633 @@
+import SwiftUI
+
+// «Мой город» (А5453): лента (Все / Подписки / Популярное), «Мои посты» и экран поста с комментариями.
+// Вход: Главная → карточка «Мой город»; Профиль → «Мой город», «Мои посты»; push city_feed.
+
+struct CityFeedView: View {
+    /// true — «Мои посты» (GET api/v1/feed/my): без вкладок и тем.
+    var mineOnly = false
+
+    @StateObject private var actions = CityActions()
+    @ObservedObject private var session = Session.shared
+    @ObservedObject private var features = FeaturesStore.shared
+
+    @State private var items: [FeedPost] = []
+    @State private var nextCursor: String?
+    @State private var loading = true
+    @State private var loadingMore = false
+    @State private var error: String?
+    @State private var disabled = false
+    @State private var tab = "all"
+    @State private var topic = ""
+    @State private var gen = 0
+    @State private var openPostId: Int?
+    @State private var deleteTarget: FeedPost?
+
+    private static let tabs: [FeedTopic] = [
+        FeedTopic(code: "all", label: "Все"),
+        FeedTopic(code: "following", label: "Подписки"),
+        FeedTopic(code: "popular", label: "Популярное"),
+    ]
+
+    private var reloadKey: String {
+        "\(tab)|\(topic)|\(session.isLoggedIn)|\(session.cityId ?? 0)"
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
+                if disabled {
+                    unavailable
+                } else {
+                    if !mineOnly { controls }
+                    listContent
+                }
+            }
+            .padding(.horizontal, YMSpace.xl)
+            .padding(.top, YMSpace.sm)
+            .padding(.bottom, YMSpace.xxxl)
+            .ymReadableWidth()
+        }
+        .background(YMColor.bg.ignoresSafeArea())
+        .navigationBarHidden(false)
+        .navigationTitle(mineOnly ? "Мои посты" : "Мой город")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if !disabled {
+                    Button { actions.openCompose(editing: nil) } label: {
+                        Image(systemName: "square.and.pencil")
+                    }
+                    .accessibilityLabel("Написать")
+                }
+            }
+        }
+        .refreshable { await load(reset: true) }
+        .task(id: reloadKey) { await load(reset: true) }
+        .task(id: session.isLoggedIn) { await actions.loadFollowing() }
+        .onAppear { bindActions() }
+        .cityActions(actions)
+        .navigationDestination(isPresented: Binding(
+            get: { openPostId != nil },
+            set: { if !$0 { openPostId = nil } }
+        )) {
+            if let id = openPostId {
+                CityPostScreen(postId: id, initial: items.first(where: { $0.id == id }),
+                               onUpdate: { replace($0) },
+                               onDeleted: { removePost($0) })
+            }
+        }
+        .confirmationDialog("Удалить запись?",
+                            isPresented: Binding(get: { deleteTarget != nil },
+                                                 set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) { confirmDelete() }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    // MARK: Вкладки и темы
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: YMSpace.sm) {
+            HStack(spacing: 8) {
+                ForEach(CityFeedView.tabs) { t in
+                    chip(t.label, selected: tab == t.code) { selectTab(t.code) }
+                }
+            }
+            if !actions.meta.topics.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        chip("Все темы", selected: topic.isEmpty) { topic = "" }
+                        ForEach(actions.meta.topics) { t in
+                            chip(t.label, selected: topic == t.code) { topic = t.code }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button { Haptics.selection(); action() } label: {
+            Text(title)
+                .font(YMFont.subhead)
+                .foregroundStyle(selected ? YMPalette.goldInk : YMColor.text)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(selected ? YMUi.accentFill : YMColor.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(YMColor.hairline, lineWidth: selected ? 0 : 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectTab(_ code: String) {
+        if code == "following" && !session.isLoggedIn {
+            actions.sheet = .login
+            return
+        }
+        tab = code
+    }
+
+    // MARK: Список
+
+    @ViewBuilder private var listContent: some View {
+        if loading && items.isEmpty {
+            ForEach(0..<3, id: \.self) { _ in
+                SkeletonBox(radius: YMRadius.card).frame(height: 150)
+            }
+        } else if let e = error, items.isEmpty {
+            ErrorRetryView(message: e) { Task { await load(reset: true) } }
+                .frame(maxWidth: .infinity)
+                .padding(.top, YMSpace.xxl)
+        } else if items.isEmpty {
+            emptyState
+        } else {
+            ForEach(items) { p in
+                CityPostCard(post: p, actions: actions, onOpen: { openPostId = p.id },
+                             apply: { replace($0) }, onDelete: { deleteTarget = $0 })
+                    .onAppear { if p.id == items.last?.id { loadMore() } }
+            }
+            if loadingMore {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, YMSpace.lg)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: YMSpace.md) {
+            Text("🏙️").ymFont(44)
+            Text(emptyTitle)
+                .font(YMFont.headline).foregroundStyle(YMColor.text)
+                .multilineTextAlignment(.center)
+            if tab == "following" && !mineOnly {
+                Text("Подпишитесь на заведения, чтобы видеть их новости здесь")
+                    .font(YMFont.body).foregroundStyle(YMColor.muted)
+                    .multilineTextAlignment(.center)
+            } else {
+                Button { actions.openCompose(editing: nil) } label: { Text("Написать") }
+                    .buttonStyle(YMPrimaryButtonStyle())
+                    .padding(.horizontal, YMSpace.xxxl)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, YMSpace.xxxl)
+    }
+
+    private var emptyTitle: String {
+        if mineOnly { return "Вы пока ничего не публиковали" }
+        if tab == "following" { return "В подписках пока пусто" }
+        return "Расскажите, что происходит в городе"
+    }
+
+    private var unavailable: some View {
+        VStack(spacing: YMSpace.md) {
+            Text("🏙️").ymFont(44)
+            Text("Раздел временно недоступен")
+                .font(YMFont.headline).foregroundStyle(YMColor.text)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 60)
+    }
+
+    // MARK: Загрузка
+
+    private func load(reset: Bool) async {
+        if reset {
+            gen += 1
+            error = nil
+            nextCursor = nil
+            loading = items.isEmpty
+        }
+        let myGen = gen
+        let cursor: String? = reset ? nil : nextCursor
+        do {
+            let page: CityAPI.FeedPage
+            if mineOnly {
+                page = try await CityAPI.myPosts(cursor: cursor)
+            } else {
+                page = try await CityAPI.feed(cityId: session.cityId, tab: tab, topic: topic, cursor: cursor)
+            }
+            guard myGen == gen else { return }
+            actions.applyMeta(page.meta)
+            if reset {
+                items = CityFeedView.pinnedFirst(page.items)
+            } else {
+                var seen = Set<Int>()
+                for p in items { seen.insert(p.id) }
+                for p in page.items where !seen.contains(p.id) {
+                    seen.insert(p.id)
+                    items.append(p)
+                }
+            }
+            nextCursor = page.nextCursor
+            error = nil
+        } catch is CancellationError {
+            // Обновление прервано — оставляем прежнее.
+        } catch {
+            guard myGen == gen else { return }
+            if let c = error as? CityError, c.isFeatureDisabled { disabled = true }
+            if let c = error as? CityError, c.needsLogin, tab == "following" {
+                tab = "all"
+                actions.sheet = .login
+                return
+            }
+            self.error = CityAPI.message(error)
+        }
+        if myGen == gen { loading = false; loadingMore = false }
+    }
+
+    /// Закреплённые — сверху (приходят на первой странице вкладки «Все»).
+    private static func pinnedFirst(_ list: [FeedPost]) -> [FeedPost] {
+        var seen = Set<Int>()
+        var pinned: [FeedPost] = []
+        var rest: [FeedPost] = []
+        for p in list where !seen.contains(p.id) {
+            seen.insert(p.id)
+            if p.pinned { pinned.append(p) } else { rest.append(p) }
+        }
+        return pinned + rest
+    }
+
+    private func loadMore() {
+        guard nextCursor != nil, !loadingMore, !loading else { return }
+        loadingMore = true
+        Task { await load(reset: false) }
+    }
+
+    // MARK: Правки списка
+
+    private func replace(_ p: FeedPost) {
+        if let i = items.firstIndex(where: { $0.id == p.id }) { items[i] = p }
+    }
+
+    private func removePost(_ id: Int) {
+        items.removeAll { $0.id == id }
+    }
+
+    private func bindActions() {
+        actions.onPostSaved = { p in
+            if let i = items.firstIndex(where: { $0.id == p.id }) {
+                items[i] = p
+            } else {
+                items.insert(p, at: 0)
+            }
+        }
+        actions.onBlocked = { a in
+            items.removeAll { $0.author.type == a.type && $0.author.id == a.id }
+        }
+    }
+
+    private func confirmDelete() {
+        guard let p = deleteTarget else { return }
+        deleteTarget = nil
+        Task {
+            do {
+                try await CityAPI.deletePost(p.id)
+                removePost(p.id)
+            } catch {
+                actions.handle(error)
+            }
+        }
+    }
+}
+
+// MARK: - Пост и комментарии
+
+struct CityPostScreen: View {
+    let postId: Int
+    var initial: FeedPost? = nil
+    var onUpdate: ((FeedPost) -> Void)? = nil
+    var onDeleted: ((Int) -> Void)? = nil
+
+    @StateObject private var actions = CityActions()
+    @ObservedObject private var session = Session.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var post: FeedPost?
+    @State private var comments: [FeedComment] = []
+    @State private var commentsNext: String?
+    @State private var replies: [Int: [FeedComment]] = [:]
+    @State private var loading = true
+    @State private var error: String?
+    @State private var draft = ""
+    @State private var replyTo: FeedComment?
+    @State private var sending = false
+    @State private var askDeletePost = false
+    @State private var deleteComment: FeedComment?
+    @FocusState private var inputFocused: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: YMSpace.md) {
+                if let p = post {
+                    CityPostCard(post: p, actions: actions, detailed: true, onOpen: nil,
+                                 apply: { setPost($0) }, onDelete: { _ in askDeletePost = true })
+                    commentsBlock(p)
+                } else if let e = error {
+                    ErrorRetryView(message: e) { Task { await load() } }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, YMSpace.xxl)
+                } else {
+                    SkeletonBox(radius: YMRadius.card).frame(height: 200)
+                }
+            }
+            .padding(.horizontal, YMSpace.xl)
+            .padding(.top, YMSpace.sm)
+            .padding(.bottom, YMSpace.xxxl)
+            .ymReadableWidth()
+        }
+        .background(YMColor.bg.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            if let p = post, p.isPublished { composer }
+        }
+        .navigationBarHidden(false)
+        .navigationTitle("Запись")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .task { await load() }
+        .task(id: session.isLoggedIn) { await actions.loadFollowing() }
+        .onAppear {
+            if post == nil { post = initial }
+            actions.onPostSaved = { p in setPost(p) }
+            actions.onBlocked = { a in
+                if let p = post, p.author.type == a.type, p.author.id == a.id {
+                    dismiss()
+                } else {
+                    comments.removeAll { $0.author.type == a.type && $0.author.id == a.id }
+                }
+            }
+        }
+        .cityActions(actions)
+        .confirmationDialog("Удалить запись?", isPresented: $askDeletePost, titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) { doDeletePost() }
+            Button("Отмена", role: .cancel) {}
+        }
+        .confirmationDialog("Удалить комментарий?",
+                            isPresented: Binding(get: { deleteComment != nil },
+                                                 set: { if !$0 { deleteComment = nil } }),
+                            titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) { doDeleteComment() }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    private func setPost(_ p: FeedPost) {
+        post = p
+        onUpdate?(p)
+    }
+
+    // MARK: Комментарии
+
+    @ViewBuilder private func commentsBlock(_ p: FeedPost) -> some View {
+        Text("Комментарии")
+            .font(YMFont.title3).foregroundStyle(YMColor.text)
+            .padding(.top, YMSpace.sm)
+        if comments.isEmpty && !loading {
+            Text(p.isPublished ? "Комментариев пока нет. Напишите первым" : "Комментарии откроются после проверки")
+                .font(YMFont.body).foregroundStyle(YMColor.muted)
+        }
+        ForEach(topLevel) { c in
+            commentRow(c, reply: false)
+            ForEach(replies[c.id] ?? []) { r in
+                commentRow(r, reply: true).padding(.leading, 28)
+            }
+            if c.repliesCount > (replies[c.id] ?? []).count {
+                Button { loadReplies(c) } label: {
+                    Text("Показать ответы (\(c.repliesCount))")
+                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                }
+                .padding(.leading, 28)
+            }
+        }
+        if commentsNext != nil {
+            Button { loadMoreComments() } label: { Text("Показать ещё") }
+                .buttonStyle(YMSecondaryButtonStyle())
+        }
+    }
+
+    private var topLevel: [FeedComment] {
+        comments.filter { $0.parentId == nil }
+    }
+
+    private func commentRow(_ c: FeedComment, reply: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            CityAvatar(author: c.author, size: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(c.author.name).font(YMFont.subhead).foregroundStyle(YMColor.text).lineLimit(1)
+                    if let b = c.author.badge, !b.isEmpty {
+                        Text(b).ymText(YMText.badge).foregroundStyle(YMColor.muted)
+                    }
+                    Text(CityJSON.ago(c.createdAt)).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
+                Text(c.text).font(YMFont.body).foregroundStyle(YMColor.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if c.status == "pending" {
+                    Text("На проверке").font(YMFont.caption).foregroundStyle(YMColor.statusPending)
+                }
+                if !reply && c.status == "published" {
+                    Button { startReply(c) } label: {
+                        Text("Ответить").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            commentMenu(c)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .ymCard(radius: 16)
+    }
+
+    private func commentMenu(_ c: FeedComment) -> some View {
+        Menu {
+            if c.canDelete {
+                Button(role: .destructive) { deleteComment = c } label: { Label("Удалить", systemImage: "trash") }
+            }
+            if !c.author.isMe {
+                Button { actions.askReport(post: false, id: c.id) } label: {
+                    Label("Пожаловаться", systemImage: "exclamationmark.bubble")
+                }
+                if !c.author.isCity {
+                    Button(role: .destructive) { actions.askBlock(c.author) } label: {
+                        Label("Заблокировать автора", systemImage: "hand.raised")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(YMColor.muted)
+                .frame(width: 32, height: 28)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Ещё")
+    }
+
+    // MARK: Ввод
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let r = replyTo {
+                HStack {
+                    Text("Ответ: \(r.author.name)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    Spacer(minLength: 0)
+                    Button { replyTo = nil } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Отменить ответ")
+                }
+            }
+            HStack(spacing: 10) {
+                TextField("Написать комментарий", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(YMFont.body)
+                    .focused($inputFocused)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .onChange(of: draft) { v in
+                        if v.count > 1000 { draft = String(v.prefix(1000)) }
+                    }
+                Button { sendComment() } label: {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(YMPalette.goldInk)
+                        .frame(width: 42, height: 42)
+                        .background(canSend ? YMUi.accentFill : YMUi.disabledBg, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Отправить")
+            }
+        }
+        .padding(.horizontal, YMSpace.lg)
+        .padding(.vertical, YMSpace.sm)
+        .background(YMColor.bg)
+    }
+
+    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSend: Bool { !trimmedDraft.isEmpty && !sending }
+
+    private func startReply(_ c: FeedComment) {
+        replyTo = c
+        inputFocused = true
+    }
+
+    private func sendComment() {
+        let t = trimmedDraft
+        guard !t.isEmpty, !sending else { return }
+        actions.requireRules { doSend(t) }
+    }
+
+    private func doSend(_ text: String) {
+        guard !sending else { return }
+        sending = true
+        let parent = replyTo
+        Task {
+            do {
+                let c = try await CityAPI.addComment(postId: postId, text: text, parentId: parent?.id)
+                if let pr = parent {
+                    var list = replies[pr.id] ?? []
+                    list.append(c)
+                    replies[pr.id] = list
+                    if let i = comments.firstIndex(where: { $0.id == pr.id }) {
+                        comments[i].repliesCount = max(comments[i].repliesCount, list.count)
+                    }
+                } else {
+                    comments.append(c)
+                }
+                if var p = post {
+                    p.commentsCount += 1
+                    setPost(p)
+                }
+                draft = ""
+                replyTo = nil
+                inputFocused = false
+                Haptics.success()
+            } catch {
+                actions.handle(error, retry: { doSend(text) })
+            }
+            sending = false
+        }
+    }
+
+    // MARK: Загрузка
+
+    private func load() async {
+        error = nil
+        do {
+            let d = try await CityAPI.post(postId)
+            actions.applyMeta(d.meta)
+            if let p = d.post {
+                post = p
+                onUpdate?(p)
+            }
+            comments = d.comments
+            commentsNext = d.nextCursor
+        } catch is CancellationError {
+            // Обновление прервано.
+        } catch {
+            if post == nil { self.error = CityAPI.message(error) }
+        }
+        loading = false
+    }
+
+    private func loadMoreComments() {
+        guard let cur = commentsNext else { return }
+        Task {
+            do {
+                let r = try await CityAPI.comments(postId: postId, cursor: cur, parentId: nil)
+                var seen = Set<Int>()
+                for c in comments { seen.insert(c.id) }
+                for c in r.items where !seen.contains(c.id) { comments.append(c) }
+                commentsNext = r.next
+            } catch {
+                actions.handle(error)
+            }
+        }
+    }
+
+    private func loadReplies(_ c: FeedComment) {
+        Task {
+            do {
+                let r = try await CityAPI.comments(postId: postId, cursor: nil, parentId: c.id)
+                replies[c.id] = r.items
+            } catch {
+                actions.handle(error)
+            }
+        }
+    }
+
+    private func doDeletePost() {
+        Task {
+            do {
+                try await CityAPI.deletePost(postId)
+                onDeleted?(postId)
+                dismiss()
+            } catch {
+                actions.handle(error)
+            }
+        }
+    }
+
+    private func doDeleteComment() {
+        guard let c = deleteComment else { return }
+        deleteComment = nil
+        Task {
+            do {
+                try await CityAPI.deleteComment(c.id)
+                comments.removeAll { $0.id == c.id }
+                for key in Array(replies.keys) {
+                    replies[key]?.removeAll { $0.id == c.id }
+                }
+                if var p = post {
+                    p.commentsCount = max(0, p.commentsCount - 1)
+                    setPost(p)
+                }
+            } catch {
+                actions.handle(error)
+            }
+        }
+    }
+}

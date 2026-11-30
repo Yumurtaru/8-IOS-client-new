@@ -188,6 +188,7 @@ private enum DiscoverRoute: Hashable {
     case orgSlug(String)
     case product(Int)
     case listing(orgType: String, title: String, categoryId: Int?)
+    case cityFind   // А5454 «Найти в городе»
 }
 
 private struct SearchSection: View {
@@ -290,6 +291,8 @@ private struct SearchSection: View {
         NavigationStack {
             VStack(spacing: 0) {
                 searchBar
+                // А5454: строка «Найти товар в городе» (только при features.city_find).
+                if trimmed.isEmpty { CityFindRowIfEnabled(onTap: { go(.cityFind) }) }
                 if !facetCategories.isEmpty && trimmed.count >= 2 { facetChips }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -325,6 +328,7 @@ private struct SearchSection: View {
                 case .shop(let s):     OrgView(shop: s)
                 case .orgSlug(let slug): OrgView(shopSlug: slug)
                 case .product(let id): ProductView(id: id)
+                case .cityFind:        CityFindView()
                 default:               EmptyView()
                 }
             }

@@ -1,0 +1,428 @@
+import SwiftUI
+
+// «Мой город»: общие действия ленты (вход, правила, жалоба, блокировка, подписка, лайк, голос)
+// и листы поверх экрана. Один `.sheet(item:)` на экран — два листа на одной вью не работают.
+
+enum CitySheet: Identifiable {
+    case login
+    case rules
+    case report(post: Bool, id: Int)
+    case compose(FeedPost?)
+    case photos([FeedPhoto], Int)
+
+    var id: String {
+        switch self {
+        case .login: return "login"
+        case .rules: return "rules"
+        case .report(let post, let rid): return "report-\(post)-\(rid)"
+        case .compose(let p): return "compose-\(p?.id ?? 0)"
+        case .photos: return "photos"
+        }
+    }
+}
+
+enum CityReport {
+    static let reasons: [FeedTopic] = [
+        FeedTopic(code: "spam", label: "Спам"),
+        FeedTopic(code: "insult", label: "Оскорбление"),
+        FeedTopic(code: "fraud", label: "Мошенничество"),
+        FeedTopic(code: "illegal", label: "Запрещённое"),
+        FeedTopic(code: "other", label: "Другое"),
+    ]
+}
+
+@MainActor
+final class CityActions: ObservableObject {
+    @Published var sheet: CitySheet?
+    @Published var toast: String?
+    @Published var meta = FeedMeta()
+    @Published var followingShops: Set<Int> = []
+    /// Автор, которого человек собирается заблокировать (окно подтверждения).
+    @Published var confirmBlock: FeedAuthor?
+
+    /// Что выполнить после принятия правил.
+    var afterRules: (() -> Void)?
+    /// Пост создан или изменён (экран обновляет список).
+    var onPostSaved: ((FeedPost) -> Void)?
+    /// Автор заблокирован (экран убирает его посты и комментарии).
+    var onBlocked: ((FeedAuthor) -> Void)?
+
+    var isLoggedIn: Bool { Session.shared.isLoggedIn }
+
+    func applyMeta(_ m: FeedMeta) {
+        if !m.topics.isEmpty { meta = m }
+    }
+
+    func requireLogin() -> Bool {
+        if Session.shared.isLoggedIn { return true }
+        sheet = .login
+        return false
+    }
+
+    /// Вход → правила (если ещё не приняты) → действие.
+    func requireRules(_ then: @escaping () -> Void) {
+        guard requireLogin() else { return }
+        if !meta.topics.isEmpty && !meta.rulesAccepted {
+            afterRules = then
+            sheet = .rules
+            return
+        }
+        then()
+    }
+
+    /// Ошибка действия: нужен вход / правила — соответствующий лист, иначе короткое сообщение.
+    func handle(_ error: Error, retry: (() -> Void)? = nil) {
+        if let c = error as? CityError {
+            if c.needsLogin { sheet = .login; return }
+            if c.isRulesNotAccepted {
+                afterRules = retry
+                sheet = .rules
+                return
+            }
+            toast = c.message
+            return
+        }
+        if let m = error.userMessage { toast = m }
+    }
+
+    // MARK: Лайк
+
+    func toggleLike(_ post: FeedPost, apply: @escaping (FeedPost) -> Void) {
+        guard requireLogin() else { return }
+        var next = post
+        next.liked = !post.liked
+        next.likesCount = max(0, post.likesCount + (next.liked ? 1 : -1))
+        apply(next)
+        Haptics.light()
+        let want = next.liked
+        let optimistic = next
+        Task {
+            do {
+                let r = try await CityAPI.like(post.id, on: want)
+                var fin = optimistic
+                fin.liked = r.liked
+                fin.likesCount = r.count
+                apply(fin)
+            } catch {
+                apply(post)
+                handle(error)
+            }
+        }
+    }
+
+    // MARK: Голос
+
+    func vote(_ post: FeedPost, optionId: Int, apply: @escaping (FeedPost) -> Void) {
+        guard requireLogin() else { return }
+        Task {
+            do {
+                let poll = try await CityAPI.vote(postId: post.id, optionId: optionId)
+                var fin = post
+                fin.poll = poll
+                apply(fin)
+                Haptics.success()
+            } catch {
+                handle(error)
+            }
+        }
+    }
+
+    // MARK: Подписки и блокировки
+
+    func loadFollowing() async {
+        guard Session.shared.isLoggedIn else { followingShops = []; return }
+        if let list = try? await CityAPI.following() {
+            followingShops = Set(list.filter { $0.isShop }.map { $0.id })
+        }
+    }
+
+    func toggleFollow(shopId: Int) {
+        guard requireLogin() else { return }
+        let was = followingShops.contains(shopId)
+        if was { followingShops.remove(shopId) } else { followingShops.insert(shopId) }
+        Task {
+            do {
+                try await CityAPI.follow(shopId: shopId, on: !was)
+            } catch {
+                if was { followingShops.insert(shopId) } else { followingShops.remove(shopId) }
+                handle(error)
+            }
+        }
+    }
+
+    func askBlock(_ author: FeedAuthor) {
+        guard requireLogin() else { return }
+        confirmBlock = author
+    }
+
+    func block(_ author: FeedAuthor) async {
+        do {
+            try await CityAPI.block(author: author, on: true)
+            toast = "Автор заблокирован. Его записи скрыты"
+            onBlocked?(author)
+        } catch {
+            handle(error)
+        }
+    }
+
+    func askReport(post: Bool, id: Int) {
+        guard requireLogin() else { return }
+        sheet = .report(post: post, id: id)
+    }
+
+    func openPhotos(_ photos: [FeedPhoto], start: Int) {
+        sheet = .photos(photos, start)
+    }
+
+    func openCompose(editing: FeedPost?) {
+        requireRules { [weak self] in self?.sheet = .compose(editing) }
+    }
+}
+
+// MARK: - Листы и окна поверх экрана
+
+struct CityActionsHost: ViewModifier {
+    @ObservedObject var actions: CityActions
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $actions.sheet) { s in
+                sheetContent(s)
+            }
+            .errorToast($actions.toast)
+            .confirmationDialog(blockTitle,
+                                isPresented: Binding(get: { actions.confirmBlock != nil },
+                                                     set: { if !$0 { actions.confirmBlock = nil } }),
+                                titleVisibility: .visible) {
+                Button("Заблокировать", role: .destructive) { doBlock() }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Вы больше не увидите его записи и комментарии. Разблокировать можно через поддержку.")
+            }
+    }
+
+    private var blockTitle: String {
+        if let a = actions.confirmBlock { return "Заблокировать «\(a.name)»?" }
+        return "Заблокировать?"
+    }
+
+    private func doBlock() {
+        guard let a = actions.confirmBlock else { return }
+        actions.confirmBlock = nil
+        Task { await actions.block(a) }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ s: CitySheet) -> some View {
+        switch s {
+        case .login:
+            NavigationStack {
+                AuthView(onAuthed: { actions.sheet = nil })
+            }
+            .environmentObject(Session.shared)
+        case .rules:
+            CityRulesSheet(actions: actions)
+        case .report(let isPost, let rid):
+            CityReportSheet(actions: actions, isPost: isPost, targetId: rid)
+        case .compose(let editing):
+            CityComposeView(actions: actions, editing: editing)
+        case .photos(let list, let start):
+            CityPhotoViewer(photos: list, start: start)
+        }
+    }
+}
+
+extension View {
+    func cityActions(_ actions: CityActions) -> some View {
+        modifier(CityActionsHost(actions: actions))
+    }
+}
+
+// MARK: - Правила
+
+struct CityRulesSheet: View {
+    @ObservedObject var actions: CityActions
+    @State private var rules: FeedRules?
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: YMSpace.md) {
+                    if let r = rules {
+                        Text(r.title.isEmpty ? "Правила ленты" : r.title)
+                            .font(YMFont.title3).foregroundStyle(YMColor.text)
+                        Text(r.text).font(YMFont.body).foregroundStyle(YMColor.text)
+                    } else if let e = error {
+                        ErrorRetryView(message: e) { Task { await load() } }
+                    } else {
+                        Text("Загружаем правила…").font(YMFont.body).foregroundStyle(YMColor.muted)
+                    }
+                }
+                .padding(YMSpace.xl)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(YMColor.bg.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) {
+                Button { accept() } label: { Text(busy ? "Сохраняем…" : "Принимаю") }
+                    .buttonStyle(YMPrimaryButtonStyle())
+                    .disabled(rules == nil || busy)
+                    .padding(.horizontal, YMSpace.xl)
+                    .padding(.vertical, YMSpace.md)
+                    .background(YMColor.bg)
+            }
+            .navigationTitle("Правила")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Закрыть") { actions.afterRules = nil; actions.sheet = nil }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        error = nil
+        do { rules = try await CityAPI.rules() } catch { self.error = CityAPI.message(error) }
+    }
+
+    private func accept() {
+        guard let r = rules, !busy else { return }
+        busy = true
+        Task {
+            do {
+                try await CityAPI.acceptRules(version: r.version)
+                var m = actions.meta
+                m.rulesAccepted = true
+                actions.meta = m
+                let next = actions.afterRules
+                actions.afterRules = nil
+                actions.sheet = nil
+                if let go = next {
+                    // Лист закрывается — следующий открываем после его ухода.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { go() }
+                }
+            } catch {
+                actions.toast = CityAPI.message(error)
+            }
+            busy = false
+        }
+    }
+}
+
+// MARK: - Жалоба
+
+struct CityReportSheet: View {
+    @ObservedObject var actions: CityActions
+    let isPost: Bool
+    let targetId: Int
+    @State private var reason = ""
+    @State private var comment = ""
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: YMSpace.md) {
+                    Text("Что не так?").font(YMFont.title3).foregroundStyle(YMColor.text)
+                    ForEach(CityReport.reasons) { r in
+                        reasonRow(code: r.code, label: r.label)
+                    }
+                    Text("Комментарий (необязательно)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                        .padding(.top, YMSpace.sm)
+                    TextField("Что именно нарушает правила", text: $comment, axis: .vertical)
+                        .lineLimit(3...5)
+                        .font(YMFont.body)
+                        .padding(12)
+                        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+                        .onChange(of: comment) { v in
+                            if v.count > 300 { comment = String(v.prefix(300)) }
+                        }
+                    Button { send() } label: { Text(busy ? "Отправляем…" : "Отправить жалобу") }
+                        .buttonStyle(YMPrimaryButtonStyle())
+                        .disabled(reason.isEmpty || busy)
+                        .padding(.top, YMSpace.md)
+                }
+                .padding(YMSpace.xl)
+            }
+            .background(YMColor.bg.ignoresSafeArea())
+            .navigationTitle("Пожаловаться")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Закрыть") { actions.sheet = nil }
+                }
+            }
+        }
+    }
+
+    private func reasonRow(code: String, label: String) -> some View {
+        Button { reason = code; Haptics.selection() } label: {
+            HStack {
+                Text(label).font(YMFont.body).foregroundStyle(YMColor.text)
+                Spacer(minLength: 0)
+                Image(systemName: reason == code ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(reason == code ? YMColor.accent : YMColor.muted)
+            }
+            .padding(14)
+            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func send() {
+        guard !reason.isEmpty, !busy else { return }
+        busy = true
+        Task {
+            do {
+                try await CityAPI.report(post: isPost, id: targetId, reason: reason, comment: comment)
+                actions.sheet = nil
+                actions.toast = "Жалоба отправлена. Спасибо, мы проверим"
+            } catch {
+                actions.handle(error)
+            }
+            busy = false
+        }
+    }
+}
+
+// MARK: - Просмотр фото
+
+struct CityPhotoViewer: View {
+    let photos: [FeedPhoto]
+    let start: Int
+    @State private var index = 0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(Array(photos.enumerated()), id: \.offset) { pair in
+                    CachedAsyncImage(url: API.imageURL(pair.element.full ?? pair.element.card), maxPixel: 2000) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFit()
+                        } else {
+                            ProgressView().tint(.white)
+                        }
+                    }
+                    .tag(pair.offset)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: photos.count > 1 ? .automatic : .never))
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.white.opacity(0.18), in: Circle())
+            }
+            .padding(16)
+            .accessibilityLabel("Закрыть")
+        }
+        .onAppear { index = min(max(0, start), max(0, photos.count - 1)) }
+    }
+}

@@ -341,6 +341,12 @@ struct ProfileView: View {
         case .purchases:    PurchasesView(onOpen: { path.append(ProfileRoute.purchase($0)) },
                                           onLogin: { path.append(ProfileRoute.auth) })
         case .purchase(let id): PurchaseDetailView(id: id)
+        // А5453/А5454: лента города, мои посты, пост (push city_feed), поиск в городе, мои брони.
+        case .cityFeed:     CityFeedView()
+        case .cityMyPosts:  CityFeedView(mineOnly: true)
+        case .cityPost(let id): CityPostScreen(postId: id)
+        case .cityFind:     CityFindView()
+        case .cityReservations: CityMyReservationsView()
         }
     }
 
@@ -534,6 +540,8 @@ struct ProfileView: View {
             }
             loyaltyMenu
             if parcelSendShown || parcelCanSend || hasParcels || courierShown { parcelMenu }
+            // А5453/А5454: «Мой город», «Мои посты», «Мои брони» — только при включённых разделах.
+            if features.current.cityFeed || features.current.cityFind { cityMenu }
             card {
                 menuRow(icon: "questionmark.circle", label: "Частые вопросы") { path.append(ProfileRoute.support) }
                 divider
@@ -548,6 +556,28 @@ struct ProfileView: View {
                 menuRow(icon: "rectangle.portrait.and.arrow.right", label: "Выйти", danger: true, chevron: false) { showLogoutConfirm = true }
             }
         }
+    }
+
+    // ── «Мой город» (А5453) и «Найти в городе» (А5454) ──
+    private var cityMenu: some View {
+        card {
+            if features.current.cityFeed {
+                menuRow(icon: "building.2", label: "Мой город") { path.append(ProfileRoute.cityFeed) }
+                divider
+                menuRow(icon: "text.bubble", label: "Мои посты") { openCityMyPosts() }
+            }
+            if features.current.cityFind {
+                if features.current.cityFeed { divider }
+                menuRow(icon: "mappin.and.ellipse", label: "Найти товар в городе") { path.append(ProfileRoute.cityFind) }
+                divider
+                menuRow(icon: "bag", label: "Мои брони") { path.append(ProfileRoute.cityReservations) }
+            }
+        }
+    }
+
+    /// «Мои посты» — только вошедшему: гостю сначала вход.
+    private func openCityMyPosts() {
+        if session.isLoggedIn { path.append(ProfileRoute.cityMyPosts) } else { path.append(ProfileRoute.auth) }
     }
 
     // ── Посылки (А79): видно, только если раздел включён или посылки уже были ──
@@ -638,6 +668,14 @@ struct ProfileView: View {
             }
             if features.current.courierSignup == true {
                 menuRow(icon: "bicycle", label: "Стать курьером") { afterAuth = .courier; path.append(ProfileRoute.auth) }
+                divider
+            }
+            if features.current.cityFeed {
+                menuRow(icon: "building.2", label: "Мой город") { path.append(ProfileRoute.cityFeed) }
+                divider
+            }
+            if features.current.cityFind {
+                menuRow(icon: "mappin.and.ellipse", label: "Найти товар в городе") { path.append(ProfileRoute.cityFind) }
                 divider
             }
             menuRow(icon: "gift", label: "Подарочная карта") { path.append(ProfileRoute.gift) }
@@ -870,6 +908,11 @@ struct ProfileView: View {
     /// Раздел, о котором просит push или строка ленты уведомлений (см. ProfilePushIntent).
     private func consumePushIntent() {
         guard let screen = ProfilePushIntent.take() else { return }
+        // А5453: пост ленты читает и гость — вход не нужен.
+        if case .cityPost(let postId) = screen {
+            openCityPost(postId)
+            return
+        }
         guard session.isLoggedIn else {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
@@ -885,6 +928,18 @@ struct ProfileView: View {
     }
 
     /// Открыть раздел по push / строке ленты (только вошедшему).
+    /// Push city_feed: пост ленты. Раздел выключен — вместо поста главная (профиль закрываем).
+    private func openCityPost(_ id: Int) {
+        Task {
+            await features.refresh()
+            if features.current.cityFeed {
+                path.append(ProfileRoute.cityPost(id))
+            } else {
+                NavCoordinator.shared.profileOpen = false
+            }
+        }
+    }
+
     private func openPush(_ screen: ProfilePushIntent.Screen) {
         switch screen {
         case .wallet:        path.append(ProfileRoute.wallet)
@@ -892,6 +947,7 @@ struct ProfileView: View {
         case .bonuses:       path.append(ProfileRoute.bonuses)
         case .notifications: path.append(ProfileRoute.notifications)
         case .myReservations: path.append(ProfileRoute.myReservations)
+        case .cityPost(let id): openCityPost(id)
         // Push pool_parcel: карточка посылки. Она уже открыта — только перечитываем.
         case .parcel(let id):
             if ParcelLive.cardId == id {
@@ -934,7 +990,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, cityPost(Int) }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 
@@ -961,6 +1017,8 @@ private enum ProfileRoute: Hashable {
     case myReservations   // П-83.15: «Мои брони столиков»
     case purchases        // П-84: «Покупки»
     case purchase(Int)    // П-84: карточка покупки
+    case cityFeed, cityMyPosts, cityFind, cityReservations   // А5453/А5454
+    case cityPost(Int)    // push city_feed: пост ленты
 }
 
 /// Опция темы ↔ значение @AppStorage(AppStorageKey.theme) ("system"|"light"|"dark").

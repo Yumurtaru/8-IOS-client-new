@@ -362,6 +362,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 }
             }
         }
+        // А5453: «Мой город» (type=city_feed, post_id, comment_id?) — комментарий к моему посту, ответ,
+        // пост одобрен/отклонён, итоги опроса. Тап — пост; раздел выключен — главная (решает профиль).
+        if type == "city_feed", let pid = intValue(userInfo["post_id"]), pid > 0 {
+            return {
+                nav.revealForPush(closeAll: true) {
+                    DeepLinkRouter.shared.requestedTab = 0
+                    nav.profileOpen = true
+                    ProfilePushIntent.open(.cityPost(pid))
+                }
+            }
+        }
         // П-84: квитанция о покупке на кассе (store_purchase, order_id) — «Профиль → Покупки → карточка».
         // Гость: профиль предложит вход и после него откроет карточку (pendingPush); чужой push отсеян выше isForeign.
         if type == "store_purchase", let id = orderId, id > 0 {

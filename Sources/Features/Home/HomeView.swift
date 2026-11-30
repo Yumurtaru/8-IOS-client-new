@@ -231,6 +231,8 @@ struct HomeView: View {
         case listing(orgType: String, title: String)
         case becomeSeller
         case about
+        case cityFeed      // А5453 «Мой город»
+        case cityFind      // А5454 «Найти в городе»
     }
     @State private var route: HomeRoute?
 
@@ -274,6 +276,9 @@ struct HomeView: View {
                     // Сторис-лента (баннеры города). Пусто/ошибка → сама рисует EmptyView.
                     // Отступ сверху (6) перенесён внутрь StoriesView — только при баннерах.
                     StoriesView(cityId: session.cityId)
+
+                    // А5453/А5454: «Мой город» и «Найти товар в городе» — только при features.city_feed / city_find.
+                    CityHomeCards(onFeed: { go(.cityFeed) }, onFind: { go(.cityFind) })
 
                     // Чип «Отправить посылку» — по тому же правилу, что карточка А97
                     // (сервер прямо сказал parcels: true), тап — как «Профиль → Отправить посылку».
@@ -379,6 +384,8 @@ struct HomeView: View {
                 case .listing(let type, let title):  ListingView(orgType: type, title: title, cityId: session.cityId)
                 case .becomeSeller:                  BecomeSellerView()
                 case .about:                         AboutView()
+                case .cityFeed:                      CityFeedView()
+                case .cityFind:                      CityFindView()
                 case .none:                          EmptyView()
                 }
             }
