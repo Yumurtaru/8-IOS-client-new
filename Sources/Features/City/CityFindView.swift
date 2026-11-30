@@ -353,7 +353,7 @@ struct CityFindView: View {
 
     @ViewBuilder private var resultsBlock: some View {
         if loading && items.isEmpty {
-            ForEach(0..<3, id: \.self) { _ in
+            ForEach([-1, -2, -3], id: \.self) { _ in  // отрицательные id: в Lazy-стеке не совпадут с id результатов
                 SkeletonBox(radius: YMRadius.card).frame(height: 150)
             }
         } else if let e = error, items.isEmpty {

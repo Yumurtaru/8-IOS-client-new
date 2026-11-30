@@ -132,7 +132,7 @@ struct CityFeedView: View {
 
     @ViewBuilder private var listContent: some View {
         if loading && items.isEmpty {
-            ForEach(0..<3, id: \.self) { _ in
+            ForEach([-1, -2, -3], id: \.self) { _ in  // отрицательные id: в Lazy-стеке не совпадут с id постов (иначе вместо постов №1–3 оставались заглушки)
                 SkeletonBox(radius: YMRadius.card).frame(height: 150)
             }
         } else if let e = error, items.isEmpty {
