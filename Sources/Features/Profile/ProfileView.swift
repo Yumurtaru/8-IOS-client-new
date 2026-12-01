@@ -984,7 +984,7 @@ struct ProfileView: View {
                 NavCoordinator.shared.profileOpen = false
                 return
             }
-            if ChatLive.roomId == room {
+            if ChatLive.isLive(roomId: room, cityId: city) {
                 NotificationCenter.default.post(name: .ymChatPushed, object: message)
             } else {
                 path.append(ProfileRoute.chatRooms)

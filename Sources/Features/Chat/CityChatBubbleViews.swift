@@ -60,6 +60,8 @@ struct CityChatBubbleInfo: Equatable {
     var isFirst = true
     var canEdit = false
     var highlighted = false
+    /// Писать можно (нет блокирующей плашки): иначе скрыты «Ответить» / «Изменить», свайп выключен.
+    var canReply = true
 }
 
 enum CityChatRow: Identifiable {
@@ -169,10 +171,14 @@ struct CityChatBubble: View, Equatable {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(a11yLabel)
-                .accessibilityAction(named: "Ответить") { replyIfAllowed() }
-                .accessibilityAction(named: "Копировать") { copyText() }
+                .accessibilityActions {
+                    if canReplyNow { Button("Ответить") { onReply(m) } }
+                    Button("Копировать") { copyText() }
+                }
                 if !m.reactions.isEmpty { reactionsRow }
             }
+            // iPad / альбом: пузырь не растягивается на всю ширину (по размеру текста остаётся как был).
+            .frame(maxWidth: 560, alignment: m.mine ? .trailing : .leading)
             if !m.mine { Spacer(minLength: 48) }
         }
         .frame(maxWidth: .infinity, alignment: m.mine ? .trailing : .leading)
@@ -227,11 +233,13 @@ struct CityChatBubble: View, Equatable {
         )
         .animation(.easeOut(duration: 0.3), value: info.highlighted)
         .onTapGesture(count: 2) { doubleTap() }
+        // Подсветка меню по форме пузыря, а не по прямоугольнику с отступами.
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu { menu }
     }
 
     private func quote(_ r: ChatReplyRef) -> some View {
-        Button { onFocus(r.id) } label: {
+        Button { quoteTapped(r) } label: {
             HStack(spacing: 6) {
                 Rectangle().fill(m.mine ? YMPalette.goldInk.opacity(0.6) : YMColor.accent).frame(width: 2)
                 VStack(alignment: .leading, spacing: 0) {
@@ -242,6 +250,11 @@ struct CityChatBubble: View, Equatable {
             .fixedSize(horizontal: false, vertical: true)
         }
         .buttonStyle(.plain)
+    }
+
+    /// Цитата без текста — сообщение удалено / скрыто: переходить некуда, только подсказка.
+    private func quoteTapped(_ r: ChatReplyRef) {
+        if r.text == nil { onHint("Сообщение удалено") } else { onFocus(r.id) }
     }
 
     private var footer: some View {
@@ -279,7 +292,9 @@ struct CityChatBubble: View, Equatable {
     private var menu: some View {
         Button { copyText() } label: { Label("Копировать", systemImage: "doc.on.doc") }
         if !m.isPending {
-            Button { onReply(m) } label: { Label("Ответить", systemImage: "arrowshape.turn.up.left") }
+            if info.canReply {
+                Button { onReply(m) } label: { Label("Ответить", systemImage: "arrowshape.turn.up.left") }
+            }
             if !reactionChoices.isEmpty {
                 Menu {
                     ForEach(reactionChoices, id: \.self) { e in
@@ -288,7 +303,7 @@ struct CityChatBubble: View, Equatable {
                 } label: { Label("Реакция", systemImage: "face.smiling") }
             }
         }
-        if info.canEdit {
+        if info.canEdit && info.canReply {
             Button { onEdit(m) } label: { Label("Изменить", systemImage: "pencil") }
         }
         if m.canDelete {
@@ -319,9 +334,8 @@ struct CityChatBubble: View, Equatable {
         onHint("Скопировано")
     }
 
-    private func replyIfAllowed() {
-        if !m.isPending { onReply(m) }
-    }
+    /// Ответить можно: сообщение не на проверке и писать в чат можно.
+    private var canReplyNow: Bool { !m.isPending && info.canReply }
 
     /// Двойной тап — первая реакция из списка сервера (повторный тап снимает её).
     private func doubleTap() {
@@ -333,6 +347,8 @@ struct CityChatBubble: View, Equatable {
     private var a11yLabel: String {
         let who = m.mine ? "Вы" : m.author.name
         var s = "\(who): \(m.text ?? ""), \(CityChatDates.clock(m.timeLabel))"
+        if let r = m.replyTo { s = "\(who), ответ на \(r.authorName): \(m.text ?? ""), \(CityChatDates.clock(m.timeLabel))" }
+        if m.isPending { s += ", на проверке" }
         if m.editedAt != nil { s += ", изменено" }
         return s
     }
@@ -342,7 +358,7 @@ struct CityChatBubble: View, Equatable {
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 20)
             .updating($dragX) { v, state, _ in
-                state = (!m.isPending && isHorizontalLeft(v.translation)) ? max(v.translation.width, -80) : 0
+                state = (canReplyNow && isHorizontalLeft(v.translation)) ? max(v.translation.width, -80) : 0
             }
             .onEnded { v in swipeEnded(v.translation) }
     }
@@ -352,7 +368,7 @@ struct CityChatBubble: View, Equatable {
     }
 
     private func swipeEnded(_ t: CGSize) {
-        let fire = !m.isPending && isHorizontalLeft(t) && t.width < -60
+        let fire = canReplyNow && isHorizontalLeft(t) && t.width < -60
         if fire {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onReply(m)
@@ -374,6 +390,10 @@ struct CityChatComposerView: View {
     let focusRequest: Int
 
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// Были внизу ленты, когда поле получило фокус: при росте числа строк черновика держим низ.
+    @State private var stickBottom = false
+    @State private var draftLines = 1
 
     var body: some View {
         VStack(spacing: 6) {
@@ -390,11 +410,23 @@ struct CityChatComposerView: View {
         .background(YMColor.surface)
         .onChange(of: focusRequest) { _ in focused = true }
         .onChange(of: focused) { f in focusChanged(f) }
-        .onChange(of: composer.draft) { _ in model.noteActivity() }
+        .onChange(of: composer.draft) { v in
+            model.noteActivity()
+            draftChanged(v)
+        }
+    }
+
+    /// Многострочный ввод поднимает поле и сжимает ленту: если были внизу — остаёмся внизу.
+    private func draftChanged(_ v: String) {
+        let n = v.split(separator: "\n", omittingEmptySubsequences: false).count
+        guard n != draftLines else { return }
+        draftLines = n
+        if stickBottom && model.atBottom { model.scrollToBottom(animated: false) }
     }
 
     // Фокус на поле: если были внизу — удержать низ ленты, когда поднимется клавиатура.
     private func focusChanged(_ f: Bool) {
+        stickBottom = f && model.atBottom
         guard f else { return }
         model.noteActivity()
         if model.atBottom { model.scrollToBottom(animated: false) }
@@ -413,14 +445,14 @@ struct CityChatComposerView: View {
             }
             .accessibilityLabel("Отмена")
         }
-        .frame(height: 36)
+        .frame(minHeight: 36)
     }
 
     private var inputRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Сообщение", text: $composer.draft, axis: .vertical)
                 .focused($focused)
-                .lineLimit(1...5)
+                .lineLimit(inputLines)
                 .font(YMFont.body)
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(YMColor.bg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -430,8 +462,14 @@ struct CityChatComposerView: View {
                     .foregroundStyle(canSend ? YMColor.accent : YMColor.muted.opacity(0.5))
             }
             .disabled(!canSend)
+            .keyboardShortcut(.return, modifiers: .command)
             .accessibilityLabel(composer.editing == nil ? "Отправить" : "Сохранить")
         }
+    }
+
+    /// На размерах шрифта для доступности поле короче: иначе оно съедает почти весь экран.
+    private var inputLines: ClosedRange<Int> {
+        dynamicTypeSize.isAccessibilitySize ? 1...3 : 1...5
     }
 
     private var canSend: Bool {
@@ -440,12 +478,27 @@ struct CityChatComposerView: View {
         return !t.isEmpty && free && ChatLogic.textLength(t) <= textMax
     }
 
+    /// Строк после схлопывания пустых (3+ переносов подряд сервер сводит к двум); пусто — 0.
+    private func lineCount(_ draft: String) -> Int {
+        guard draft.contains("\n") else { return draft.isEmpty ? 0 : 1 }
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return t.isEmpty ? 0 : t.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
     @ViewBuilder
     private var footer: some View {
-        let count = ChatLogic.textLength(composer.draft)
+        // Считаем по обрезанному тексту — так же, как кнопка отправки и сервер.
+        let count = ChatLogic.textLength(composer.draft.trimmingCharacters(in: .whitespacesAndNewlines))
+        let lines = lineCount(composer.draft)
         if composer.cooldown > 0 && composer.editing == nil {
             Text("Подождите \(composer.cooldown) с, чтобы отправить снова")
                 .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        } else if lines > 15 {
+            Text("Слишком много строк: \(lines) из 15")
+                .font(YMFont.caption).foregroundStyle(Color.red)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else if ChatLogic.showCounter(count: count, max: textMax) {
             Text("\(count) / \(textMax)")

@@ -315,6 +315,22 @@ enum ChatLogic {
         return upsert(list, kept)
     }
 
+    /// Текст как после серверной CityFeed::cleanText: CRLF/CR в LF, без управляющих (кроме \t и \n),
+    /// "[ \t]+\n" в "\n", "\n{3,}" в "\n\n", trim. Для сравнения своих сообщений с эхом из updates.
+    static func normalizeText(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var scalars = String.UnicodeScalarView()
+        for u in t.unicodeScalars {
+            let v = u.value
+            if v <= 0x08 || v == 0x0B || v == 0x0C || (v >= 0x0E && v <= 0x1F) || v == 0x7F { continue }
+            scalars.append(u)
+        }
+        t = String(scalars)
+        t = t.replacingOccurrences(of: "[ \\t]+\\n", with: "\n", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Длина как у сервера (mb_strlen): в кодовых точках Unicode, а не в графемах.
     static func textLength(_ s: String) -> Int { s.unicodeScalars.count }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // «Чат города» (А5459): комната — пузыри, ответы, реакции, закреп, «Новые сообщения», композер.
 // Опрос updates — .task(id: active): отменяется при уходе с экрана и когда приложение не на переднем плане.
@@ -22,6 +23,7 @@ private struct CityChatBottomAnchor: ViewModifier {
 struct ChatRoomView: View {
     @StateObject private var model: ChatRoomModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
     /// «Повторить» после ошибки — перезапуск задачи экрана (загрузка + опрос), а не отдельный Task.
     @State private var runId = 0
     /// Первая прокрутка к низу / «Новым» / сообщению из push уже сделана (на iOS 16 до неё список невидим).
@@ -52,7 +54,7 @@ struct ChatRoomView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let p = model.room.pinned { pinnedBar(p) }
+            if model.fatal == nil, let p = model.room.pinned { pinnedBar(p) }
             blockedBar
             content
                 .overlay(alignment: .top) { hintView }
@@ -91,7 +93,7 @@ struct ChatRoomView: View {
     }
 
     private func screenAppeared() {
-        ChatLive.roomId = model.roomId
+        ChatLive.setLive(roomId: model.roomId, cityId: model.cityId)
         // Поле ввода смотрит на composer напрямую — модель комнаты (и лента) больше не будится набором текста.
         model.forwardComposerChanges = false
     }
@@ -103,7 +105,8 @@ struct ChatRoomView: View {
 
     private func handlePush(_ note: Notification) {
         guard let id = note.object as? Int else { return }
-        Task { await showFocus(id, scroll: true) }
+        // Push: сообщения нет в загруженном — идём вниз (оно новее), а не стоим на месте.
+        Task { await showFocus(id, scroll: true, fromPush: true) }
     }
 
     private func run() async {
@@ -144,6 +147,8 @@ struct ChatRoomView: View {
         hintToken += 1
         let tk = hintToken
         withAnimation(.easeOut(duration: 0.2)) { hint = text }
+        // VoiceOver: плашка исчезает за 1,6 с и сама не читается — объявляем вслух.
+        UIAccessibility.post(notification: .announcement, argument: text)
         let t: Task<Void, Never> = Task {
             do { try await Task.sleep(nanoseconds: 1_600_000_000) } catch { return }
             if hintToken == tk { withAnimation(.easeOut(duration: 0.2)) { hint = nil } }
@@ -163,9 +168,9 @@ struct ChatRoomView: View {
     }
 
     /// Перейти к сообщению (цитата, закреп, push) и подсветить; нет в истории — подсказка.
-    private func showFocus(_ id: Int, scroll: Bool) async {
+    private func showFocus(_ id: Int, scroll: Bool, fromPush: Bool = false) async {
         guard id > 0 else { return }
-        if scroll { await model.focus(id) }
+        if scroll { await model.focus(id, bottomIfMissing: fromPush) }
         // Push мог прийти раньше опроса: сообщение новее загруженного — подтягиваем, а не ругаемся.
         if id > (model.messages.last?.id ?? 0) {
             await model.pollOnce()
@@ -174,24 +179,37 @@ struct ChatRoomView: View {
         }
         if model.messages.contains(where: { $0.id == id }) {
             setHighlight(id)
-        } else if id < (model.messages.first?.id ?? 0) {
-            showHint("Сообщение слишком старое")
+        } else {
+            showHint(missingHint(id))
         }
+    }
+
+    /// Почему к сообщению не перешли: старше загруженной истории или его нет (скрыто / удалено).
+    private func missingHint(_ id: Int) -> String {
+        if id < (model.messages.first?.id ?? 0) { return "Сообщение далеко в истории" }
+        return "Сообщение недоступно"
+    }
+
+    /// «1 новое», «2 новых», «5 новых», «21 новое».
+    private func newWord(_ n: Int) -> String {
+        (n % 10 == 1 && n % 100 != 11) ? "новое" : "новых"
     }
 
     private func focusAction(_ id: Int) {
         Task { await showFocus(id, scroll: true) }
     }
 
+    /// Фокус в поле — только если модель действительно начала ответ / правку (писать можно, окно правки не вышло).
     private func replyAction(_ m: CityChatMessage) {
-        model.startReply(m)
-        focusTick += 1
+        if model.startReply(m) { focusTick += 1 }
     }
 
     private func editAction(_ m: CityChatMessage) {
-        model.startEdit(m)
-        focusTick += 1
+        if model.startEdit(m) { focusTick += 1 }
     }
+
+    /// Писать можно: нет блокирующей плашки вместо поля (rules_not_accepted блоком не считается).
+    private var canCompose: Bool { model.fatal == nil && model.composerBlockText == nil }
 
     @ViewBuilder
     private var hintView: some View {
@@ -217,6 +235,8 @@ struct ChatRoomView: View {
                 Text("сейчас в чате: \(model.online)").font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
         }
+        // Шапка не должна распирать панель навигации на крупных размерах шрифта.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private func pinnedBar(_ p: CityChatMessage) -> some View {
@@ -292,7 +312,7 @@ struct ChatRoomView: View {
             }
             var first = true
             if !forceFirst, let p = prev { first = !CityChatDates.continuesSeries(p, m) }
-            let info = CityChatBubbleInfo(isFirst: first, canEdit: model.canEditNow(m), highlighted: highlightId == m.id)
+            let info = CityChatBubbleInfo(isFirst: first, canEdit: model.canEditNow(m), highlighted: highlightId == m.id, canReply: canCompose)
             out.append(.msg(m, info))
             prev = m
             forceFirst = false
@@ -304,8 +324,7 @@ struct ChatRoomView: View {
     @ViewBuilder
     private var content: some View {
         if let f = model.fatal {
-            ErrorRetryView(message: f) { model.fatal = nil; runId += 1 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            fatalView(f)
         } else if model.loading && model.messages.isEmpty {
             VStack(spacing: YMSpace.md) {
                 ForEach([-1, -2, -3], id: \.self) { _ in
@@ -320,6 +339,44 @@ struct ChatRoomView: View {
         } else {
             messagesScroll
         }
+    }
+
+    /// Комнаты нет / раздел выключен / нужен вход: поле ввода и закреп скрыты. Не вошли — «Войти», иначе «Назад».
+    @ViewBuilder
+    private func fatalView(_ message: String) -> some View {
+        VStack(spacing: YMSpace.md) {
+            Text("😕").ymFont(44)
+            Text(message)
+                .font(YMFont.body).foregroundStyle(YMColor.muted)
+                .multilineTextAlignment(.center)
+            if !Session.shared.isLoggedIn {
+                NavigationLink { AuthView() } label: { fatalButtonLabel("Войти") }
+                    .buttonStyle(.plain)
+                Button { retryFatal() } label: { fatalButtonLabel("Повторить") }
+                    .buttonStyle(.plain)
+            } else {
+                Button { dismiss() } label: { fatalButtonLabel("Назад") }
+                    .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(YMSpace.xl)
+    }
+
+    private func fatalButtonLabel(_ title: String) -> some View {
+        Text(title)
+            .font(YMFont.headline).foregroundStyle(YMColor.accent)
+            .padding(.horizontal, YMSpace.xl)
+            .frame(minHeight: 44)
+            .overlay(
+                RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous)
+                    .strokeBorder(YMColor.accent.opacity(0.55), lineWidth: 1)
+            )
+    }
+
+    private func retryFatal() {
+        model.fatal = nil
+        runId += 1
     }
 
     /// iOS 17+ открывает ленту снизу сама, но только если не надо идти к «Новым» / сообщению из push.
@@ -425,7 +482,7 @@ struct ChatRoomView: View {
             }
             .buttonStyle(.plain)
             .padding(YMSpace.lg)
-            .accessibilityLabel(count > 0 ? "К последним сообщениям, \(count) новых" : "К последним сообщениям")
+            .accessibilityLabel(count > 0 ? "К последним сообщениям, \(count) \(newWord(count))" : "К последним сообщениям")
         }
     }
 
@@ -454,9 +511,7 @@ struct ChatRoomView: View {
     private func rowView(_ row: CityChatRow) -> some View {
         switch row {
         case .older:
-            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
-                .onAppear { model.olderRowVisible = true; loadOlderIfAllowed() }
-                .onDisappear { model.olderRowVisible = false }
+            olderRow
         case .divider:
             dividerView
         case .date(_, let label):
@@ -479,8 +534,27 @@ struct ChatRoomView: View {
         }
     }
 
+    /// Вверху ленты: крутилка подгрузки или, если история не загрузилась, «Повторить».
+    @ViewBuilder
+    private var olderRow: some View {
+        Group {
+            if model.olderFailed {
+                HStack(spacing: 10) {
+                    Text("Не удалось загрузить историю").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    Button("Повторить") { model.retryOlder() }
+                        .font(YMFont.caption).foregroundStyle(YMColor.accent)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 8)
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+        }
+        .onAppear { model.olderRowVisible = true; loadOlderIfAllowed() }
+        .onDisappear { model.olderRowVisible = false }
+    }
+
     private func loadOlderIfAllowed() {
-        guard model.olderEnabled else { return }
+        guard model.olderEnabled, !model.olderFailed else { return }
         Task { await model.loadOlder() }
     }
 
@@ -497,7 +571,19 @@ struct ChatRoomView: View {
 
     @ViewBuilder
     private var composerSection: some View {
-        if let block = model.composerBlockText {
+        if model.fatal != nil {
+            EmptyView()
+        } else if model.overview == nil && !model.loading {
+            // Обзор не пришёл (ошибка сети): не вечное «Загрузка…», а повтор.
+            HStack(spacing: 10) {
+                Text("Не удалось загрузить чат").font(YMFont.body).foregroundStyle(YMColor.muted)
+                Button("Повторить") { runId += 1 }
+                    .font(YMFont.body).foregroundStyle(YMColor.accent)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, YMSpace.xl).padding(.vertical, 14)
+            .background(YMColor.surface)
+        } else if let block = model.composerBlockText {
             Text(block)
                 .font(YMFont.body).foregroundStyle(YMColor.muted)
                 .multilineTextAlignment(.center)
@@ -561,6 +647,7 @@ private struct ChatOutgoingBubble: View {
                 .background(YMUi.accentFill.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 stateLine
             }
+            .frame(maxWidth: 560, alignment: .trailing)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.top, 8)

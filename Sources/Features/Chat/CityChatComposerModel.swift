@@ -17,6 +17,11 @@ final class CityChatComposerModel: ObservableObject {
 
     /// Черновик, который был в поле до начала правки (вернуть при отмене / после сохранения).
     var savedDraft: String?
+    /// Ответ, который был до начала правки (вернуть вместе с savedDraft).
+    var savedReply: CityChatMessage?
+    /// Задаёт модель комнаты: false — аккаунт сменился / вышли, в UserDefaults не пишем (чужое следующему).
+    var ownerCheck: (@MainActor () -> Bool)?
+    private var mayPersist: Bool { ownerCheck?() ?? true }
 
     private var draftKey: String?
     private var replyKey: String?
@@ -57,7 +62,7 @@ final class CityChatComposerModel: ObservableObject {
 
     private func draftChanged() {
         // Текст правки в черновик не пишем — он принадлежит чужому сообщению.
-        guard editing == nil, draftKey != nil else { return }
+        guard editing == nil, draftKey != nil, mayPersist else { return }
         saveTask?.cancel()
         let t: Task<Void, Never> = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
@@ -68,16 +73,18 @@ final class CityChatComposerModel: ObservableObject {
     }
 
     func persistDraftNow() {
-        guard editing == nil, let k = draftKey else { return }
-        if draft.isEmpty {
+        guard let k = draftKey, mayPersist else { return }
+        // Идёт правка: в черновик комнаты идёт то, что было в поле до неё (текст правки чужой).
+        let value = editing == nil ? draft : (savedDraft ?? "")
+        if value.isEmpty {
             UserDefaults.standard.removeObject(forKey: k)
         } else {
-            UserDefaults.standard.set(draft, forKey: k)
+            UserDefaults.standard.set(value, forKey: k)
         }
     }
 
     private func persistReply() {
-        guard let k = replyKey else { return }
+        guard let k = replyKey, mayPersist else { return }
         if let r = replyTo {
             UserDefaults.standard.set(r.id, forKey: k)
         } else {

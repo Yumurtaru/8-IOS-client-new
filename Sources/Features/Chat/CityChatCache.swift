@@ -80,17 +80,18 @@ final class CityChatCache: @unchecked Sendable {
     }
 
     /// После markRead: счётчик непрочитанного комнаты в закэшированных overview (список комнат подхватит).
-    func updateUnread(roomId: Int, unread: Int) {
+    /// Только overview этого города: комнаты с city_id NULL общие, по roomId одному обновились бы чужие города.
+    func updateUnread(roomId: Int, cityId: Int, unread: Int) {
         lock.lock(); defer { lock.unlock() }
-        for key in Array(overviews.keys) {
-            guard var e = overviews[key],
-                  let i = e.overview.rooms.firstIndex(where: { $0.id == roomId }) else { continue }
-            if e.overview.rooms[i].unread != unread {
-                e.overview.rooms[i].unread = unread
-                overviews[key] = e
-            }
+        if cityId > 0, var e = overviews[cityId],
+           let i = e.overview.rooms.firstIndex(where: { $0.id == roomId }),
+           e.overview.rooms[i].unread != unread {
+            e.overview.rooms[i].unread = unread
+            overviews[cityId] = e
         }
-        if var e = lastOverview, let i = e.overview.rooms.firstIndex(where: { $0.id == roomId }),
+        // lastOverview - копия последнего загруженного: трогаем, только если он этого города.
+        if var e = lastOverview, cityId <= 0 || e.overview.cityId == cityId,
+           let i = e.overview.rooms.firstIndex(where: { $0.id == roomId }),
            e.overview.rooms[i].unread != unread {
             e.overview.rooms[i].unread = unread
             lastOverview = e

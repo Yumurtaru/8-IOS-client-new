@@ -14,9 +14,26 @@ extension Notification.Name {
 enum ChatLive {
     private static let lock = NSLock()
     private static var current: Int?
+    private static var currentCity: Int?
     static var roomId: Int? {
         get { lock.lock(); defer { lock.unlock() }; return current }
-        set { lock.lock(); current = newValue; lock.unlock() }
+        // Другая комната (или выход) — город прежней не оставляем.
+        set { lock.lock(); if current != newValue { currentCity = nil }; current = newValue; lock.unlock() }
+    }
+    /// Город открытой комнаты (комнаты с city_id NULL общие для городов — по одному roomId их не различить).
+    static var cityId: Int? {
+        get { lock.lock(); defer { lock.unlock() }; return currentCity }
+        set { lock.lock(); currentCity = newValue; lock.unlock() }
+    }
+    static func setLive(roomId: Int, cityId: Int?) {
+        lock.lock(); current = roomId; currentCity = cityId; lock.unlock()
+    }
+    /// Эта комната этого города сейчас на экране? Город неизвестен с любой стороны — сравниваем только комнату.
+    static func isLive(roomId: Int, cityId: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard current == roomId else { return false }
+        guard cityId > 0, let c = currentCity, c > 0 else { return true }
+        return c == cityId
     }
 }
 
@@ -81,6 +98,8 @@ final class ChatRoomModel: ObservableObject {
     @Published var blockTarget: CityChatMessage?
     /// Две и более неудачи опроса подряд: показать «Нет связи, обновляю…».
     @Published private(set) var offline = false
+    /// Подгрузка истории не удалась: вверху ленты «Повторить» (retryOlder). Успешный опрос повторяет сам.
+    @Published private(set) var olderFailed = false
 
     // Хранилища счётчиков: присваиваем только при изменении, иначе каждый onAppear будит весь экран.
     @Published private var onlineValue = 0
@@ -104,6 +123,15 @@ final class ChatRoomModel: ObservableObject {
     private var focusDone = false
     private let cacheCityKey: Int
     private var bag = Set<AnyCancellable>()
+    /// Выход из аккаунта (token стал nil) после создания модели: кэш и черновики больше не пишем —
+    /// иначе defer опроса вернёт в кэш и UserDefaults данные прежнего человека следующему.
+    private var signedOut = false
+    private var readSleeping = false
+    private var drainTask: Task<Void, Never>?
+    /// Экран держит опрос (между началом и концом pollLoop).
+    private var screenOn = false
+    /// Эхо своих сообщений, спрятанное, пока шла отправка с тем же текстом (см. hideOwnEchoes).
+    private var hiddenEchoes: [CityChatMessage] = []
 
     // Адаптивный опрос.
     private var emptyStreak = 0
@@ -146,7 +174,17 @@ final class ChatRoomModel: ObservableObject {
                 if self.forwardComposerChanges { self.objectWillChange.send() }
             }
             .store(in: &bag)
+        Session.shared.$token
+            .dropFirst()
+            .sink { [weak self] t in
+                if t == nil { self?.signedOut = true }
+            }
+            .store(in: &bag)
+        composer.ownerCheck = { [weak self] in self?.ownsSession ?? false }
     }
+
+    /// Аккаунт тот же, что при создании модели, и вход не потерян.
+    private var ownsSession: Bool { !signedOut && Session.shared.isLoggedIn }
 
     // MARK: Производные и прокси
 
@@ -245,13 +283,13 @@ final class ChatRoomModel: ObservableObject {
 
     private func setUnread(_ unread: Int) {
         if room.unread != unread { room.unread = unread }
-        CityChatCache.shared.updateUnread(roomId: roomId, unread: unread)
+        if ownsSession { CityChatCache.shared.updateUnread(roomId: roomId, cityId: cityId ?? cacheCityKey, unread: unread) }
     }
 
     // MARK: Кэш комнаты
 
     private func saveCache() {
-        guard started else { return }
+        guard started, ownsSession else { return }
         var list = messages
         var more = hasMore
         if list.count > CityChatCache.keepMessages {
@@ -299,7 +337,8 @@ final class ChatRoomModel: ObservableObject {
             setOnline(r.online)
         }
         overviewAt = Date()
-        CityChatCache.shared.putOverview(o)
+        if ownsSession { CityChatCache.shared.putOverview(o) }
+        if ChatLive.roomId == roomId, o.cityId > 0 { ChatLive.cityId = o.cityId }
     }
 
     /// Первая загрузка. Есть свежий кэш — показываем сразу и делаем один updates с кэш-курсора.
@@ -369,7 +408,7 @@ final class ChatRoomModel: ObservableObject {
     private func initialScroll() async {
         if let f = focusId, !focusDone {
             focusDone = true
-            await focus(f)
+            await focus(f, bottomIfMissing: true)
         } else if let d = dividerId {
             requestScroll("m\(d)", anchor: .top, animated: false, delay: 0.15)
         } else {
@@ -434,26 +473,63 @@ final class ChatRoomModel: ObservableObject {
             // Курсор из страниц истории НЕ берём — только из первой загрузки и updates.
             messages = ChatLogic.upsert(messages, h.messages)
             if hasMore != h.hasMore { hasMore = h.hasMore }
+            if olderFailed { olderFailed = false }
             requestScroll("m\(first)", anchor: .top, animated: false, delay: 0.02)
         } catch is CancellationError {
             return
         } catch {
-            toast = CityAPI.message(error)
+            // Тост — только при первой неудаче: автоповтор после опроса не должен сыпать им каждые 3 с.
+            let firstFail = !olderFailed
+            olderFailed = true
+            if firstFail { toast = CityAPI.message(error) }
+        }
+    }
+
+    /// «Повторить» у строки «Не удалось загрузить историю».
+    func retryOlder() {
+        olderFailed = false
+        Task { await loadOlder() }
+    }
+
+    /// Успешный опрос (связь есть), а вверху всё ещё «Повторить» и строка на экране — грузим сами.
+    private func retryOlderAfterPoll() {
+        guard olderFailed, olderRowVisible, !loadingOlder else { return }
+        Task { await loadOlder() }
+    }
+
+    /// Подождать, пока закончится идущая подгрузка истории (до ~5 с).
+    private func waitOlderIdle() async {
+        var n = 0
+        while loadingOlder && n < 100 {
+            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+            n += 1
         }
     }
 
     /// Прокрутить к сообщению; если оно старше загруженного — подгрузить несколько страниц.
-    func focus(_ id: Int) async {
+    /// true — сообщение найдено и прокрутка заказана. false — нет (удалено / скрыто / слишком далеко /
+    /// история не грузится): остаёмся на месте и не прыгаем вниз; вниз — только если сообщение новее
+    /// загруженного (push обогнал опрос) или вход из push (bottomIfMissing).
+    @discardableResult
+    func focus(_ id: Int, bottomIfMissing: Bool = false) async -> Bool {
+        guard id > 0 else { return false }
+        await waitOlderIdle()   // идущая подгрузка: loadOlder при ней сразу выходит
         var n = 0
-        while id > 0 && !messages.contains(where: { $0.id == id }) && hasMore && n < 6 && (messages.first?.id ?? 0) > id {
+        while !messages.contains(where: { $0.id == id }) && hasMore && n < 6 && (messages.first?.id ?? 0) > id {
+            if Task.isCancelled { return false }
             await loadOlder()
+            await waitOlderIdle()
+            if olderFailed { break }
             n += 1
         }
         if messages.contains(where: { $0.id == id }) {
             requestScroll("m\(id)", anchor: .center, animated: true, delay: 0.1)
-        } else {
+            return true
+        }
+        if bottomIfMissing || id > (messages.last?.id ?? 0) {
             requestScroll("bottom", anchor: .bottom, animated: false, delay: 0.1)
         }
+        return false
     }
 
     /// Обновить правила/лимиты. Без force — не чаще раза в 120 с и НЕ ждём ответа (возврат на экран
@@ -495,12 +571,17 @@ final class ChatRoomModel: ObservableObject {
     func pollLoop() async {
         guard started else { return }
         emptyStreak = 0
+        screenOn = true
         startRealtime()
         defer {
+            screenOn = false
             stopRealtime()
-            flushRead()
+            flushReadCore()
             composer.persistDraftNow()
             saveCache()
+            // Экран закрыт (onDisappear уже снял ChatLive): неотправленное - в черновик комнаты.
+            // Иначе (перезапуск задачи / фон) это сделает flushRead из onDisappear, если он будет.
+            if ChatLive.roomId != roomId { parkOutbox() }
         }
         // Сразу после истории updates не нужен — первый круг с паузой.
         if needFirstDelay {
@@ -521,8 +602,10 @@ final class ChatRoomModel: ObservableObject {
             case .data(let n):
                 emptyStreak = 0
                 again = n >= 200 && burst < 10   // сервер отдаёт максимум 200 за раз — забрать остальное сразу
+                retryOlderAfterPoll()
             case .empty:
                 emptyStreak = min(emptyStreak + 1, 10)
+                retryOlderAfterPoll()
             case .failed, .skipped:
                 break
             }
@@ -533,7 +616,14 @@ final class ChatRoomModel: ObservableObject {
         }
     }
 
+    /// Один опрос «сейчас». Идёт чужой опрос - ждём его конца (до ~4 с) и делаем свой: ответ того мог выйти
+    /// раньше, чем сообщение из push появилось на сервере.
     func pollOnce() async {
+        var n = 0
+        while polling && n < 40 {
+            do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+            n += 1
+        }
         _ = await pollStep()
     }
 
@@ -621,13 +711,43 @@ final class ChatRoomModel: ObservableObject {
 
     /// Свои сообщения, которые уже в очереди «отправляется» с тем же текстом, из опроса прячем:
     /// их покажет ответ на POST (иначе пузырь мелькнёт дважды).
+    /// Спрятанное не теряем (hiddenEchoes): упала отправка, а сервер сообщение принял - эхо вольём обратно
+    /// (failOrConfirm / discard / ответ POST). Текст сравниваем как сервер (cleanText).
     private func hideOwnEchoes(_ list: [CityChatMessage], known: Set<Int>) -> [CityChatMessage] {
-        let sending = outbox.filter { $0.state == .sending }.map { $0.text }
+        let sending = outbox.filter { $0.state == .sending }.map { ChatLogic.normalizeText($0.text) }
         guard !sending.isEmpty else { return list }
-        return list.filter { m in
-            if !m.mine || known.contains(m.id) { return true }
-            guard let t = m.text else { return true }
-            return !sending.contains(t)
+        var kept: [CityChatMessage] = []
+        for m in list {
+            if m.mine, !known.contains(m.id), let t = m.text, sending.contains(ChatLogic.normalizeText(t)) {
+                if !hiddenEchoes.contains(where: { $0.id == m.id }) { hiddenEchoes.append(m) }
+            } else {
+                kept.append(m)
+            }
+        }
+        return kept
+    }
+
+    /// Спрятанные эхо с этим текстом (кроме sentId - оно уже пришло ответом POST) вернуть в ленту.
+    private func flushEchoes(forText text: String, except sentId: Int? = nil) {
+        guard !hiddenEchoes.isEmpty else { return }
+        let key = ChatLogic.normalizeText(text)
+        var rest: [CityChatMessage] = []
+        var back: [CityChatMessage] = []
+        for e in hiddenEchoes {
+            if let sid = sentId, e.id == sid { continue }
+            if let t = e.text, ChatLogic.normalizeText(t) == key { back.append(e) } else { rest.append(e) }
+        }
+        hiddenEchoes = rest
+        if !back.isEmpty { messages = ChatLogic.upsert(messages, back) }
+    }
+
+    /// Пришло своё новое сообщение с текстом упавшей заглушки - сервер его принял, заглушку гасим.
+    private func dropConfirmedStubs(_ list: [CityChatMessage], known: Set<Int>) {
+        guard outbox.contains(where: { $0.state == .failed }) else { return }
+        for m in list where m.mine && !known.contains(m.id) {
+            guard let t = m.text else { continue }
+            let k = ChatLogic.normalizeText(t)
+            outbox.removeAll { $0.state == .failed && ChatLogic.normalizeText($0.text) == k }
         }
     }
 
@@ -637,6 +757,7 @@ final class ChatRoomModel: ObservableObject {
         let oldIds = Set(messages.map { $0.id })
         let incoming = hideOwnEchoes(all, known: oldIds)
         guard !incoming.isEmpty else { return }
+        dropConfirmedStubs(incoming, known: oldIds)
         let before = messages
         let more = hasMore
         messages = ChatLogic.upsertLive(before, incoming, hasMore: more)
@@ -677,18 +798,27 @@ final class ChatRoomModel: ObservableObject {
         guard started, id > maxSeen else { return }
         maxSeen = id
         guard id > lastReadSent else { return }
-        readTask?.cancel()
+        // Отменяем только СПЯЩУЮ задачу: летящий markRead не трогаем (его отмена теряла отметку).
+        if readSleeping { readTask?.cancel() }
+        readSleeping = true
         let t: Task<Void, Never> = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             guard let self else { return }
+            self.readSleeping = false
             await self.sendReadSeen()
         }
         readTask = t
     }
 
-    /// При уходе с экрана: отправить отметку немедленно (если есть что).
+    /// При уходе с экрана: отправить отметку немедленно (если есть что) и убрать неотправленное в черновик.
     func flushRead() {
-        readTask?.cancel()
+        flushReadCore()
+        parkOutboxIfLeft()
+    }
+
+    private func flushReadCore() {
+        if readSleeping { readTask?.cancel() }
+        readSleeping = false
         readTask = nil
         guard started, maxSeen > lastReadSent else { return }
         Task { await sendReadSeen() }
@@ -730,64 +860,154 @@ final class ChatRoomModel: ObservableObject {
             o.state = .waitingRules
             outbox.append(o)
             sheet = .rules
+        } else if outbox.contains(where: { $0.state == .failed }) {
+            // Впереди упавшее: новое не обгоняет его — ждёт «Повторить» (уйдут все по порядку).
+            o.state = .failed
+            outbox.append(o)
         } else {
             outbox.append(o)
-            let cid = o.clientId
-            Task { await deliver(cid) }
+            startDrain()
         }
         scrollToBottom()
     }
 
+    /// «Повторить»: все упавшие уходят заново, по порядку (clientId не нужен — очередь общая).
     func retry(_ clientId: String) {
-        setState(clientId, .sending)
-        Task { await deliver(clientId) }
+        for i in outbox.indices where outbox[i].state == .failed { outbox[i].state = .sending }
+        startDrain()
     }
 
     func discard(_ clientId: String) {
         guard let o = outbox.first(where: { $0.clientId == clientId }) else { return }
         outbox.removeAll { $0.clientId == clientId }
-        if draft.isEmpty { draft = o.text }
+        flushEchoes(forText: o.text)
+        restoreToComposer(o)
     }
 
     private func setState(_ clientId: String, _ s: ChatOutgoing.Phase) {
         if let i = outbox.firstIndex(where: { $0.clientId == clientId }) { outbox[i].state = s }
     }
 
+    /// Соединить тексты через перевод строки (как joinDraft на Android).
+    private static func joinDraft(_ cur: String, _ add: String) -> String {
+        if cur.isEmpty { return add }
+        if add.isEmpty { return cur }
+        return "\(cur)\n\(add)"
+    }
+
+    /// Вернуть текст неотправленного в поле: ДОПИСАТЬ к набранному (не терять и не затирать), вернуть ответ.
+    /// Идёт правка — в savedDraft (после неё он вернётся в поле).
+    private func restoreToComposer(_ o: ChatOutgoing) {
+        var reply: CityChatMessage?
+        if let rid = o.replyToId { reply = messages.first(where: { $0.id == rid && !$0.isGone }) }
+        if composer.editing != nil {
+            composer.savedDraft = ChatRoomModel.joinDraft(composer.savedDraft ?? "", o.text)
+            if composer.savedReply == nil { composer.savedReply = reply }
+        } else {
+            composer.draft = ChatRoomModel.joinDraft(composer.draft, o.text)
+            if composer.replyTo == nil { composer.replyTo = reply }
+        }
+    }
+
+    /// Ушли с экрана: упавшее и ждущее правил не должно пропасть вместе с экраном — в черновик комнаты.
+    private func parkOutbox() {
+        let parked = outbox.filter { $0.state == .failed || $0.state == .waitingRules }
+        guard !parked.isEmpty else { return }
+        outbox.removeAll { $0.state == .failed || $0.state == .waitingRules }
+        for o in parked {
+            flushEchoes(forText: o.text)
+            restoreToComposer(o)
+        }
+        composer.persistDraftNow()
+    }
+
+    private func parkOutboxIfLeft() {
+        guard !screenOn, ChatLive.roomId != roomId else { return }
+        parkOutbox()
+    }
+
+    // MARK: Очередь отправки
+
+    private enum SendResult { case sent, failed, rules, rejected }
+
+    private func startDrain() {
+        guard drainTask == nil else { return }
+        let t: Task<Void, Never> = Task { [weak self] in
+            guard let self else { return }
+            await self.drain()
+        }
+        drainTask = t
+    }
+
+    /// Одна последовательная очередь: сервер проверяет текст до 4 с, при параллельных запросах id шли бы
+    /// по порядку окончания проверки — «спасибо» обгоняло бы вопрос. Сбой — упавшее и всё за ним «Не отправлено».
+    private func drain() async {
+        while let next = outbox.first(where: { $0.state == .sending }) {
+            let r = await deliver(next.clientId)
+            if r == .failed {
+                for i in outbox.indices where outbox[i].state == .sending { outbox[i].state = .failed }
+            } else if r == .rules {
+                for i in outbox.indices where outbox[i].state == .sending { outbox[i].state = .waitingRules }
+            }
+        }
+        // Между последней проверкой и этим присваиванием нет await — новая отправка не потеряется.
+        drainTask = nil
+        parkOutboxIfLeft()
+    }
+
     /// Отправка с ТЕМ ЖЕ client_id при любом повторе (обрыв сети, правила приняты).
-    private func deliver(_ clientId: String) async {
-        guard let o = outbox.first(where: { $0.clientId == clientId }) else { return }
+    private func deliver(_ clientId: String) async -> SendResult {
+        guard let o = outbox.first(where: { $0.clientId == clientId }) else { return .rejected }
         do {
             let m = try await ChatAPI.send(roomId: roomId, cityId: cityId, text: o.text, replyToId: o.replyToId, clientId: clientId)
             outbox.removeAll { $0.clientId == clientId }
+            hiddenEchoes.removeAll { $0.id == m.id }
+            flushEchoes(forText: o.text, except: m.id)
             messages = ChatLogic.upsert(messages, [m])
             scrollToBottom()
             // Медленный режим: пауза начинается сразу после успешной отправки, а не после отказа сервера.
             if !isAdmin && room.slowModeSec > 0 { startCooldown(room.slowModeSec) }
+            return .sent
         } catch let e as CityError {
-            handleSendError(e, clientId: clientId, text: o.text)
+            return handleSendError(e, o)
         } catch {
-            setState(clientId, .failed)
+            return failOrConfirm(o)
         }
     }
 
-    private func handleSendError(_ e: CityError, clientId: String, text: String) {
+    /// Не дошло, но эхо сообщения уже пришло опросом (сервер принял) — это успех: эхо в ленту, заглушку убрать.
+    private func failOrConfirm(_ o: ChatOutgoing) -> SendResult {
+        let key = ChatLogic.normalizeText(o.text)
+        if hiddenEchoes.contains(where: { ChatLogic.normalizeText($0.text ?? "") == key }) {
+            outbox.removeAll { $0.clientId == o.clientId }
+            flushEchoes(forText: o.text)
+            scrollToBottom()
+            if !isAdmin && room.slowModeSec > 0 { startCooldown(room.slowModeSec) }
+            return .sent
+        }
+        setState(o.clientId, .failed)
+        return .failed
+    }
+
+    private func handleSendError(_ e: CityError, _ o: ChatOutgoing) -> SendResult {
         // Нет сети / таймаут / 5xx (сообщение могло создаться) — «Повторить» тем же client_id: сервер вернёт то же.
         if e.isNetworkFailure || e.status >= 500 {
-            setState(clientId, .failed)
-            return
+            return failOrConfirm(o)
         }
         if e.isRulesNotAccepted {
             overview?.rulesAccepted = false
-            setState(clientId, .waitingRules)
+            setState(o.clientId, .waitingRules)
             sheet = .rules
-            return
+            return .rules
         }
-        // Остальные отказы — сообщение не создано: вернуть текст в поле, показать причину сервера.
-        outbox.removeAll { $0.clientId == clientId }
-        if draft.isEmpty { draft = text }
+        // Остальные отказы — сообщение не создано: вернуть текст (и ответ) в поле, показать причину сервера.
+        outbox.removeAll { $0.clientId == o.clientId }
+        flushEchoes(forText: o.text)
+        restoreToComposer(o)
         toast = e.message
         if e.isSlowOrRate { startCooldown(max(1, e.retryAfter)) }
         if e.isMuted { Task { await reloadOverview(force: true) } }
+        return .rejected
     }
 
     func rulesAccepted() async {
@@ -800,11 +1020,13 @@ final class ChatRoomModel: ObservableObject {
                 overview?.me.code = nil
                 overview?.me.reason = nil
             }
-            if let o = overview { CityChatCache.shared.putOverview(o) }
+            if let o = overview, ownsSession { CityChatCache.shared.putOverview(o) }
             sheet = nil
-            let waiting = outbox.filter { $0.state == .waitingRules }.map { $0.clientId }
-            for cid in waiting { setState(cid, .sending) }
-            for cid in waiting { await deliver(cid) }
+            // Ждущие уходят общей очередью по порядку (см. drain). Если впереди лежит упавшее —
+            // ждущие тоже «Не отправлено»: «Повторить» отправит всех по порядку, без обгона.
+            let blocked = outbox.contains { $0.state == .failed }
+            for i in outbox.indices where outbox[i].state == .waitingRules { outbox[i].state = blocked ? .failed : .sending }
+            if !blocked { startDrain() }
         } catch is CancellationError {
             return
         } catch {
@@ -843,12 +1065,23 @@ final class ChatRoomModel: ObservableObject {
         return Date().timeIntervalSince(d) < Double(w - 10)
     }
 
-    func startEdit(_ m: CityChatMessage) {
-        // Что было в поле — запомнить, вернуть после правки / отмены.
-        if composer.editing == nil { composer.savedDraft = composer.draft }
+    /// false — править нельзя (писать нельзя / окно правки вышло, тогда toast): экран ничего не меняет.
+    @discardableResult
+    func startEdit(_ m: CityChatMessage) -> Bool {
+        guard composerBlockText == nil else { return false }
+        guard canEditNow(m) else {
+            toast = "Время на правку вышло"
+            return false
+        }
+        // Что было в поле (и на какое сообщение отвечали) — запомнить, вернуть после правки / отмены.
+        if composer.editing == nil {
+            composer.savedDraft = composer.draft
+            composer.savedReply = composer.replyTo
+        }
         composer.editing = m
         composer.replyTo = nil
         composer.draft = m.text ?? ""
+        return true
     }
 
     func cancelEdit() {
@@ -859,6 +1092,11 @@ final class ChatRoomModel: ObservableObject {
         composer.editing = nil
         composer.draft = composer.savedDraft ?? ""
         composer.savedDraft = nil
+        // Ответ, с которым начинали правку (и его ключ в UserDefaults), — вернуть, если сообщение ещё есть.
+        if let r = composer.savedReply, messages.contains(where: { $0.id == r.id && !$0.isGone }) {
+            composer.replyTo = r
+        }
+        composer.savedReply = nil
     }
 
     private func commitEdit(_ m: CityChatMessage, text: String) {
@@ -879,9 +1117,13 @@ final class ChatRoomModel: ObservableObject {
         }
     }
 
-    func startReply(_ m: CityChatMessage) {
+    /// false — писать нельзя (rules_not_accepted не запрет: правила покажутся при отправке).
+    @discardableResult
+    func startReply(_ m: CityChatMessage) -> Bool {
+        guard composerBlockText == nil else { return false }
         if composer.editing != nil { finishEdit() }
         composer.replyTo = m
+        return true
     }
 
     /// Удаление сразу убирает сообщение с экрана; не вышло — возвращает и показывает причину.
