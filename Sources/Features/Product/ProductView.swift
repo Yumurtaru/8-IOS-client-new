@@ -365,7 +365,7 @@ struct ProductView: View {
         // квадратные, поэтому обрезки нет; у неквадратного срежется только край.
         PhotoPlaceholder(url: API.imageURL(p.isEmpty ? nil : p),
                          // Подпись видна, когда фото нет: служебное «ГАЛЕРЕЯ · СВАЙП» из макета не показываем.
-                         label: "ФОТО", radius: 0, tone: i, fit: false, maxPixel: 2000, emptyNote: PhotoPlaceholder.noProductPhoto)
+                         label: "ФОТО", radius: 0, tone: i, fit: false, maxPixel: ImagePipeline.screenMaxPixel, emptyNote: PhotoPlaceholder.noProductPhoto)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .accessibilityLabel("Фото \(i + 1) из \(galleryPhotos.count)")

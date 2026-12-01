@@ -415,7 +415,7 @@ struct OrgView: View {
                             CoverVideoView(url: v) {
                                 PhotoPlaceholder(
                                     url: API.imageURL(vm.detail?.coverVideoPoster ?? vm.detail?.cover ?? vm.detail?.banner ?? seedCover),
-                                    label: "ОБЛОЖКА", radius: 0, tone: 0, maxPixel: 2000)
+                                    label: "ОБЛОЖКА", radius: 0, tone: 0, maxPixel: ImagePipeline.screenMaxPixel)
                             }
                         } else {
                             PhotoPlaceholder(
@@ -424,7 +424,7 @@ struct OrgView: View {
                                 // «· ПАРАЛЛАКС» из макета человеку не показываем.
                                 label: "ОБЛОЖКА",
                                 radius: 0, tone: 0,
-                                maxPixel: 2000
+                                maxPixel: ImagePipeline.screenMaxPixel
                             )
                             .scaleEffect(coverBreath ? 1.06 : 1.0)
                         }

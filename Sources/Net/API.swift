@@ -68,6 +68,16 @@ enum APIError: LocalizedError {
         default:                 return false
         }
     }
+    /// Повтор GET в API.send: как у Android — не по таймауту (запрос уже ждал 20 с,
+    /// тройной повтор давал скелетон на минуту) и не по любому 5xx (500 — ошибка кода,
+    /// повтор не лечит); только обрыв сети и 502/503/504.
+    var isRetryableGet: Bool {
+        switch self {
+        case .network, .notConnected: return true
+        case .http(let c):            return c == 502 || c == 503 || c == 504
+        default:                      return false
+        }
+    }
     /// П-23: HTTP-код отказа (nil — не 4xx с разобранным ответом).
     var rejectStatus: Int? {
         if case .rejected(let s, _, _) = self { return s }
@@ -193,7 +203,8 @@ final class API {
 
     /// Телефон сейчас без сети (по NetworkMonitor, читаем на главном потоке).
     static func offlineNow() async -> Bool {
-        await MainActor.run { !NetworkMonitor.shared.online }
+        // Без перехода на главный поток: читаем потокобезопасную копию флага.
+        !NetworkMonitor.isOnlineNow
     }
 
     /// Абсолютный адрес картинки.
@@ -254,7 +265,7 @@ final class API {
         for attempt in 0..<attempts {
             do {
                 return try await perform(req, as: type, upload: upload, fromFile: fromFile)
-            } catch let e as APIError where e.isRetryable && attempt < attempts - 1 {
+            } catch let e as APIError where e.isRetryableGet && attempt < attempts - 1 {
                 lastError = e
                 // Без сети повтор бесполезен: каждая попытка ждёт сеть до 40 с
                 // (waitsForConnectivity), и крутилка висела около двух минут.

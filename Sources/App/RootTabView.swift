@@ -14,7 +14,9 @@ import SwiftUI
 ///    ПОВЕРХ активного таба через NavCoordinator (Cart — синглтон, доступ к нему
 ///    нужен из любого экрана: StickyCartBar в Org и т.д.).
 struct RootTabView: View {
-    @EnvironmentObject private var cart: Cart
+    /// Корзина-синглтон БЕЗ подписки: корень не перерисовывается на каждое изменение
+    /// корзины. Бейдж и полёт шарика читают её в своих маленьких обёртках (ниже).
+    private let cart = Cart.shared
     @EnvironmentObject private var net: NetworkMonitor
     @EnvironmentObject private var router: DeepLinkRouter
     @EnvironmentObject private var coord: NavCoordinator
@@ -69,7 +71,7 @@ struct RootTabView: View {
                 )
                     .tabItem { Label("Корзина", systemImage: "cart.fill") }
                     .tag(2)
-                    .badge(cart.count == 0 ? 0 : cart.count)
+                    .modifier(RootCartBadge())
 
                 OrdersView(onOpen: { _ in })
                     .tabItem { Label("Заказы", systemImage: "bag.fill") }
@@ -116,7 +118,7 @@ struct RootTabView: View {
         // Общий заказ (ссылка /g/{code}, push group_cart): отдельным фоном — см. GroupCartPresenter.
         .background(GroupCartPresenter(coord: coord))
         // Полёт золотого шарика к вкладке «Корзина» (Effects.swift): не на самой корзине/оформлении.
-        .ymCartFlight(count: cart.count, suppressed: tab == 2 || coord.showCart)
+        .modifier(RootCartFlight(suppressed: tab == 2 || coord.showCart))
         .animation(.easeInOut, value: net.online)
         .onChange(of: router.requestedTab) { newTab in
             if let t = newTab { tab = t; router.requestedTab = nil }
@@ -209,6 +211,23 @@ extension RootTabView {
         "\(coord.showCart)|\(coord.cartConflict)|\(coord.showLodging)|\(coord.profileOpen)|"
             + "\(coord.chatOrderId ?? 0)|\(coord.pendingOrgSlug ?? "")|\(coord.pendingGroupCode ?? "")|\(coord.pendingOrderDetail ?? 0)|\(coord.pendingProductId ?? 0)|"
             + "\(router.requestedTab ?? -1)|\(router.referralCode ?? "")|\(referralPrompt?.code ?? "")"
+    }
+}
+
+/// Бейдж вкладки «Корзина»: подписка на корзину только здесь, а не в корне.
+private struct RootCartBadge: ViewModifier {
+    @ObservedObject private var cart = Cart.shared
+    func body(content: Content) -> some View {
+        content.badge(cart.count == 0 ? 0 : cart.count)
+    }
+}
+
+/// Полёт золотого шарика к вкладке «Корзина»: счётчик корзины читаем здесь.
+private struct RootCartFlight: ViewModifier {
+    @ObservedObject private var cart = Cart.shared
+    let suppressed: Bool
+    func body(content: Content) -> some View {
+        content.ymCartFlight(count: cart.count, suppressed: suppressed)
     }
 }
 

@@ -145,6 +145,8 @@ private struct StoriesPlayer: View {
     @State private var index: Int
     @State private var progress: CGFloat = 0
     @State private var timer: Timer?
+    /// Номер запуска полоски: устаревшие отложенные блоки (быстрые тапы) сверяются с ним.
+    @State private var startToken = 0
     private let perStory: Double = 5
 
     init(banners: [Banner], startIndex: Int, onClose: @escaping () -> Void) {
@@ -263,7 +265,7 @@ private struct StoriesPlayer: View {
             // Не разобрали (нет слага, лишний сегмент) — сайт открываем в браузере,
             // как раньше; свою схему без экрана — молча.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                if !DeepLinkRouter.shared.handle(url: url), !ownScheme { UIApplication.shared.open(url) }
+                if !DeepLinkRouter.shared.handle(url: url), !ownScheme { UIApplication.shared.open(url, options: [:], completionHandler: nil) }
             }
         } else {
             openURL(url)
@@ -277,13 +279,26 @@ private struct StoriesPlayer: View {
         return 0
     }
 
+    /// Один линейный «прогон» полоски на кадр и один таймер на perStory секунд.
+    /// Раньше таймер 20 раз в секунду менял @State и перерисовывал весь плеер.
     private func startTimer() {
-        timer?.invalidate(); progress = 0
+        timer?.invalidate()
+        startToken += 1
+        let token = startToken
+        // Сброс в ноль без анимации (иначе полоска «откатывалась» бы плавно).
+        var reset = Transaction()
+        reset.disablesAnimations = true
+        withTransaction(reset) { progress = 0 }
         // Reduce Motion: не крутим авто-прогресс (полоска заполнена, листаем тапом).
         guard !reduceMotion else { progress = 1; return }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
-            progress += 0.05 / perStory
-            if progress >= 1 { advance() }
+        // Анимацию запускаем на следующем витке: ноль должен успеть отрисоваться.
+        DispatchQueue.main.async {
+            guard token == startToken else { return }
+            withAnimation(.linear(duration: perStory)) { progress = 1 }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: perStory, repeats: false) { _ in
+            guard token == startToken else { return }
+            advance()
         }
     }
     private func advance() {

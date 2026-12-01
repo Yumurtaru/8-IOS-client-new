@@ -8,12 +8,17 @@ enum GiftText {
     /// «5», «0,3» — без «.0» у целых.
     static func qty(_ q: Double) -> String { CityJSON.qtyText(q) }
 
-    static func dateText(_ iso: String?) -> String {
-        guard let d = CityJSON.date(iso) else { return "" }
+    /// Форматтер создаётся один раз: dateText зовут на каждую строку списка.
+    private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "dd.MM.yyyy"
-        return f.string(from: d)
+        return f
+    }()
+
+    static func dateText(_ iso: String?) -> String {
+        guard let d = CityJSON.date(iso) else { return "" }
+        return dateFormatter.string(from: d)
     }
 
     static func statusText(_ g: GiftItem) -> String {

@@ -59,10 +59,31 @@ enum TokenStore {
 
     // MARK: - Keychain
 
+    /// Кэш прочитанных из Keychain токенов: access читается на КАЖДЫЙ запрос,
+    /// а SecItemCopyMatching — системный вызов. Сброс — в store/clear; nil не кэшируем
+    /// (иначе пропустили бы токен, записанный другим путём). Версия защищает от
+    /// гонки «чтение началось до записи, а кэш заполнился после».
+    private static var cache: [String: String] = [:]
+    private static var cacheVersion = 0
+    private static func cacheGet(_ k: String) -> (String?, Int) {
+        memLock.lock(); defer { memLock.unlock() }
+        return (cache[k], cacheVersion)
+    }
+    private static func cachePut(_ k: String, _ v: String, ifVersion ver: Int) {
+        memLock.lock(); defer { memLock.unlock() }
+        if cacheVersion == ver { cache[k] = v }
+    }
+    private static func cacheReset() {
+        memLock.lock(); defer { memLock.unlock() }
+        cache.removeAll(); cacheVersion += 1
+    }
+
     private static func value(_ key: String, legacy: String) -> String? {
         prepareInstall()
         if let m = memGet(key), !m.isEmpty { return m }
-        if let v = read(key) { return v }
+        let (cached, ver) = cacheGet(key)
+        if let c = cached, !c.isEmpty { return c }
+        if let v = read(key) { cachePut(key, v, ifVersion: ver); return v }
         // Перенос из старой версии: был в UserDefaults — кладём в Keychain.
         if let old = UserDefaults.standard.string(forKey: legacy), !old.isEmpty {
             if write(old, key: key) { UserDefaults.standard.removeObject(forKey: legacy) }
@@ -72,6 +93,8 @@ enum TokenStore {
     }
 
     private static func store(_ value: String?, key: String, legacy: String) {
+        cacheReset()
+        defer { cacheReset() }
         UserDefaults.standard.removeObject(forKey: legacy)
         if let v = value, !v.isEmpty {
             if write(v, key: key) {

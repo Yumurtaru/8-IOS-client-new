@@ -125,19 +125,55 @@ final class OfflineCache: ObservableObject {
     /// Сохранённый ответ и время сохранения; старше двух недель не отдаём.
     func read(for req: URLRequest) -> (data: Data, at: Date)? {
         guard let f = fileURL(req) else { return nil }
-        return queue.sync {
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: f.path),
-                  let at = attrs[.modificationDate] as? Date,
-                  Date().timeIntervalSince(at) < maxAge,
-                  let data = try? Data(contentsOf: f), !data.isEmpty else { return nil }
-            return (data, at)
-        }
+        return readFile(f)
+    }
+
+    /// Чтение БЕЗ общей очереди: раньше queue.sync из async-кода держал поток пула,
+    /// пока очередь занята записью/обрезкой. Запись атомарная (.atomic) — читатель видит
+    /// файл целиком (старый или новый). Пока очистка (clearAll) ещё не дошла до диска,
+    /// отдаём «пусто», чтобы данные прежнего аккаунта не пережили выход.
+    private func readFile(_ f: URL) -> (data: Data, at: Date)? {
+        if isClearing { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: f.path),
+              let at = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(at) < maxAge,
+              let data = try? Data(contentsOf: f), !data.isEmpty else { return nil }
+        return (data, at)
+    }
+
+    /// Счётчик незавершённых очисток (clearAll): >0 — на диске ещё могут лежать старые файлы.
+    private var clearing = 0
+    private var isClearing: Bool { genLock.lock(); defer { genLock.unlock() }; return clearing > 0 }
+
+    // MARK: - Свои данные раздела по строковому ключу (лента «Мой город», черновик записи)
+    // Лежат в той же папке: clearAll() (выход, смена города) и trim() (срок, размер) их тоже чистят.
+    // raw()-запросы CityAPI идут мимо perform(), поэтому общий белый список isCacheable для них не работает.
+
+    private func keyedURL(_ key: String) -> URL? {
+        guard let dir = dir else { return nil }
+        return dir.appendingPathComponent("k" + Self.hash(key) + ".json")
+    }
+
+    func storeKeyed(_ data: Data, key: String) {
+        guard let f = keyedURL(key) else { return }
+        queue.async { try? data.write(to: f, options: .atomic) }
+    }
+
+    func readKeyed(key: String) -> (data: Data, at: Date)? {
+        guard let f = keyedURL(key) else { return nil }
+        return readFile(f)
+    }
+
+    func removeKeyed(key: String) {
+        guard let f = keyedURL(key) else { return }
+        queue.async { try? FileManager.default.removeItem(at: f) }
     }
 
     func clearAll() {
-        genLock.lock(); gen += 1; genLock.unlock()
+        genLock.lock(); gen += 1; clearing += 1; genLock.unlock()
         let d = dir
-        queue.async {
+        queue.async { [weak self] in
+            defer { if let s = self { s.genLock.lock(); s.clearing -= 1; s.genLock.unlock() } }
             guard let dir = d,
                   let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for f in files { try? FileManager.default.removeItem(at: f) }
@@ -154,10 +190,14 @@ final class OfflineCache: ObservableObject {
         DispatchQueue.main.async { if self.staleAt != nil { self.staleAt = nil } }
     }
 
-    static func timeText(_ d: Date) -> String {
+    /// Один форматтер на всё время жизни (создание DateFormatter дорогое); зовут с главного потока.
+    private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "HH:mm"
-        return f.string(from: d)
+        return f
+    }()
+    static func timeText(_ d: Date) -> String {
+        timeFormatter.string(from: d)
     }
 }

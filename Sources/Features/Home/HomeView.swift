@@ -99,7 +99,8 @@ final class HomeViewModel: ObservableObject {
     private func loadLastOrder(session: Session) async {
         guard session.isLoggedIn else { lastOrder = nil; return }
         let t = session.token
-        guard let page: Page<Order> = try? await API.shared.page("api/v1/orders") else { return }
+        // Общий запрос с виджетами (in-flight + 10 с), а не отдельный GET на холодном старте.
+        guard let page = await OrdersFirstPageShared.load() else { return }
         guard session.token == t else { return }
         lastOrder = Self.pickLastDone(page.items)
     }

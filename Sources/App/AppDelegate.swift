@@ -19,12 +19,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         tabAppearance.configureWithDefaultBackground()
         UITabBar.appearance().scrollEdgeAppearance = tabAppearance
         UITabBar.appearance().standardAppearance = tabAppearance
-        Haptics.prepare()
-        // Кэш картинок. AsyncImage ходит через общий URLCache, а у него по
-        // умолчанию ~0,5 МБ памяти и 10 МБ диска: фото каталога вытесняли друг
-        // друга, и при прокрутке те же картинки качались заново. API-запросы
-        // этот кэш не используют (.reloadIgnoringLocalCacheData).
-        URLCache.shared = URLCache(memoryCapacity: 50 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024)
+        // Haptics.prepare() на запуске убран: будил Taptic Engine до первого экрана;
+        // генераторы готовятся сами при первом отклике.
+        // Общий URLCache.shared (был 50/200 МБ) оставлен стандартным: картинки идут через
+        // ImagePipeline со своим кэшем (CachedAsyncImage), AsyncImage в приложении не используется,
+        // API-запросы кэш не трогают (.reloadIgnoringLocalCacheData, urlCache = nil).
         // Сбрасываем бейдж на иконке при запуске.
         Self.clearBadge()
         // При запуске окно разрешения не показываем: только обновляем токен, если право уже есть.

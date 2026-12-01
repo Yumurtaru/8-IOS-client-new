@@ -169,10 +169,12 @@ final class FeaturesStore: ObservableObject {
     private func load() async {
         do {
             let (status, data) = try await API.shared.raw("GET", "api/v1/features", json: nil)
-            current = (200..<300).contains(status) ? AppFeatures.parse(data) : .unknown
+            // Присваиваем только при изменении: каждое присвоение будит всех подписчиков.
+            let n: AppFeatures = (200..<300).contains(status) ? AppFeatures.parse(data) : .unknown
+            if n != current { current = n }
             fetchedAt = Date()
         } catch {
-            current = .unknown
+            if current != .unknown { current = .unknown }
             fetchedAt = nil
         }
     }

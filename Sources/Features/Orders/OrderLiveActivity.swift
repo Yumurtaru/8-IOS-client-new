@@ -139,7 +139,7 @@ enum OrderActivityController {
 
     static func refreshAll() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let ids = Activity<OrderActivityAttributes>.activities.map { $0.attributes.orderId }
+        let ids = liveActivities().map { $0.attributes.orderId }
         guard !ids.isEmpty else { return }
         observePushNotifications()
         for id in ids { Task { await refresh(orderId: id) } }
@@ -180,7 +180,17 @@ enum OrderActivityController {
     // MARK: Внутреннее
 
     private static func find(_ orderId: Int) -> Activity<OrderActivityAttributes>? {
-        Activity<OrderActivityAttributes>.activities.first { $0.attributes.orderId == orderId }
+        liveActivities().first { $0.attributes.orderId == orderId }
+    }
+
+    /// Только живые активности: `activities` включает и завершённые (.ended/.dismissed) —
+    /// по ним шли лишние GET orders/track и продлевался показ.
+    private static func liveActivities() -> [Activity<OrderActivityAttributes>] {
+        Activity<OrderActivityAttributes>.activities.filter { a in
+            if a.activityState == .active { return true }
+            if #available(iOS 16.2, *) { return a.activityState == .stale }
+            return false
+        }
     }
 
     /// Когда данные считать устаревшими: ETA + 30 мин, не позже чем через 2 часа.

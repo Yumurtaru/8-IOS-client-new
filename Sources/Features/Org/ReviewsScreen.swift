@@ -113,10 +113,12 @@ struct ReviewsScreen: View {
                     } else {
                         // П-23.4: Lazy — чтобы подвал догрузки срабатывал, только когда виден.
                         LazyVStack(spacing: 10) {
-                            // По позиции, а не по Review.id («автор-дата»): у двух отзывов
+                            // Ключ = Review.id + номер повтора такого же id: у двух отзывов
                             // «Гость» с одной секундой (или без даты) id совпадал, и
                             // SwiftUI показывал одну карточку дважды (у старого сервера id нет).
-                            ForEach(Array(vm.reviews.enumerated()), id: \.offset) { _, r in OrgReviewCard(review: r) }
+                            // Не позиция: при добавлении сверху позиции сдвигались и все карточки
+                            // пересоздавались.
+                            ForEach(keyedReviews(vm.reviews), id: \.key) { item in OrgReviewCard(review: item.review) }
                             if vm.hasMore {
                                 LoadMoreFooter(page: vm.page, failed: vm.moreFailed) { await vm.loadMore() }
                             }
@@ -133,6 +135,20 @@ struct ReviewsScreen: View {
         .navigationTitle("Отзывы")
         .navigationBarTitleDisplayMode(.inline)
         .task { await vm.load() }
+    }
+
+    /// Стабильные уникальные ключи строк: id отзыва + порядковый номер повтора этого id.
+    private func keyedReviews(_ list: [Review]) -> [(key: String, review: Review)] {
+        var seen: [String: Int] = [:]
+        var out: [(key: String, review: Review)] = []
+        out.reserveCapacity(list.count)
+        for r in list {
+            let base = r.id
+            let n = seen[base, default: 0]
+            seen[base] = n + 1
+            out.append((key: "\(base)#\(n)", review: r))
+        }
+        return out
     }
 
     // Сводка: крупный рейтинг · кол-во отзывов.

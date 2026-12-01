@@ -338,9 +338,12 @@ struct WalletView: View {
                         .foregroundStyle(YMColor.muted)
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(Array(txs.enumerated()), id: \.offset) { idx, t in
-                            WalletTxRow(tx: t)
-                            if idx != txs.count - 1 { Divider().overlay(YMColor.hairline) }
+                        // Ключ = stableId + номер повтора (не позиция: при добавлении
+                        // сверху позиции сдвигались и все строки пересоздавались).
+                        let keyed = walletKeyedTxs(txs)
+                        ForEach(keyed, id: \.key) { item in
+                            WalletTxRow(tx: item.tx)
+                            if item.key != keyed.last?.key { Divider().overlay(YMColor.hairline) }
                         }
                     }
                     .padding(.horizontal, YMSpace.md)
@@ -425,6 +428,20 @@ private final class WalletPage: Decodable, PageMetaReceiving {
 }
 
 // MARK: - Строка истории
+
+/// Уникальные стабильные ключи строк истории: stableId + номер повтора такого же id.
+private func walletKeyedTxs(_ list: [WalletTx]) -> [(key: String, tx: WalletTx)] {
+    var seen: [String: Int] = [:]
+    var out: [(key: String, tx: WalletTx)] = []
+    out.reserveCapacity(list.count)
+    for t in list {
+        let base = t.stableId
+        let n = seen[base, default: 0]
+        seen[base] = n + 1
+        out.append((key: "\(base)#\(n)", tx: t))
+    }
+    return out
+}
 
 private struct WalletTxRow: View {
     let tx: WalletTx

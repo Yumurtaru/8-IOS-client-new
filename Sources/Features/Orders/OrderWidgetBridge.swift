@@ -3,8 +3,41 @@ import Foundation
 //  Данные для виджетов рабочего стола (расширение YumurtaWidgets). Пишем снимок
 //  в App Group через YumurtaWidgetStore; без расширения запись никому не видна.
 
+/// Общий запрос первой страницы заказов для Главной («Повторить заказ») и виджетов:
+/// пока он идёт — второй вызов ждёт тот же; ответ 10 секунд считается свежим.
+/// Раньше на холодном старте и при каждом возврате в приложение уходило по 2 одинаковых GET.
+/// Экран «Заказы» им не пользуется: ему нужен всегда свежий список и текст ошибки.
+@MainActor
+enum OrdersFirstPageShared {
+    private static var inFlight: Task<Page<Order>?, Never>?
+    /// Токен, с которым ушёл идущий запрос: после выхода и входа другим аккаунтом к нему не присоединяемся.
+    private static var inFlightToken: String?
+    private static var cachedPage: Page<Order>?
+    private static var cachedAt: Date?
+    private static var cachedToken: String?
+
+    static func load() async -> Page<Order>? {
+        let token = TokenStore.access
+        if let p = cachedPage, let at = cachedAt, cachedToken == token, Date().timeIntervalSince(at) < 10 { return p }
+        if let t = inFlight, inFlightToken == token { return await t.value }
+        let t = Task { () -> Page<Order>? in
+            let p: Page<Order>? = try? await API.shared.page("api/v1/orders")
+            return p
+        }
+        inFlight = t
+        inFlightToken = token
+        let result = await t.value
+        if inFlightToken == token { inFlight = nil; inFlightToken = nil }
+        if let r = result { cachedPage = r; cachedAt = Date(); cachedToken = token }
+        return result
+    }
+}
+
 enum OrderWidgetBridge {
     private static var lastBonusFetch: Date?
+    /// Возврат в приложение: обновляем виджеты и Live Activity не чаще раза в минуту
+    /// (шторка уведомлений, Face ID, переключение приложений дают .active много раз подряд).
+    private static var lastActiveSync: Date?
 
     /// Список заказов загружен: самый свежий незавершённый — «Активный заказ»,
     /// самый свежий вообще — для «Повторить заказ».
@@ -37,8 +70,10 @@ enum OrderWidgetBridge {
     /// Не вошли в аккаунт — ничего не делаем.
     static func syncOnActive() async {
         guard Session.shared.isLoggedIn else { return }
+        if let t = lastActiveSync, Date().timeIntervalSince(t) < 60 { return }
+        lastActiveSync = Date()
         OrderLiveActivity.refreshAll()
-        if let first: Page<Order> = try? await API.shared.page("api/v1/orders") {
+        if let first = await OrdersFirstPageShared.load() {
             update(orders: first.items.filter { $0.isAppointment != true })
         }
         await refreshBonuses()
@@ -59,6 +94,7 @@ enum OrderWidgetBridge {
     /// Выход из аккаунта: виджеты и экран блокировки очищаем.
     static func clear() {
         lastBonusFetch = nil
+        lastActiveSync = nil
         YumurtaWidgetStore.clear()
         OrderLiveActivity.endAll()
     }

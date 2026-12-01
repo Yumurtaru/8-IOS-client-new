@@ -3,7 +3,15 @@ import UIKit
 
 final class Push {
     static let shared = Push()
-    var fcmToken: String?
+    /// FCM-токен: пишет Firebase-делегат, читают задачи регистрации — доступ под замком.
+    private var _fcmToken: String?
+    var fcmToken: String? {
+        get { keyLock.lock(); defer { keyLock.unlock() }; return _fcmToken }
+        set { keyLock.lock(); defer { keyLock.unlock() }; _fcmToken = newValue }
+    }
+    /// Ключ связки, которая отправляется прямо сейчас: второй вызов с тем же ключом
+    /// не шлёт повторный POST push/register (проверка и запись раньше были неатомарны).
+    private var _inFlightKey: String?
     /// Последняя успешно отправленная связка токен + город + вход: повторять нечего.
     private var _lastRegisteredKey: String?
     private let keyLock = NSLock()
@@ -11,6 +19,18 @@ final class Push {
     private var lastRegisteredKey: String? {
         get { keyLock.lock(); defer { keyLock.unlock() }; return _lastRegisteredKey }
         set { keyLock.lock(); defer { keyLock.unlock() }; _lastRegisteredKey = newValue }
+    }
+
+    /// false — эта связка уже отправлена или отправляется; true — помечена «летит».
+    private func beginRegister(_ key: String) -> Bool {
+        keyLock.lock(); defer { keyLock.unlock() }
+        if key == _lastRegisteredKey || key == _inFlightKey { return false }
+        _inFlightKey = key
+        return true
+    }
+    private func endRegister(_ key: String) {
+        keyLock.lock(); defer { keyLock.unlock() }
+        if _inFlightKey == key { _inFlightKey = nil }
     }
 
     /// Запросить разрешение на уведомления (вызывать после входа / в настройках).
@@ -25,7 +45,10 @@ final class Push {
         guard let token = fcmToken, TokenStore.access != nil else { return }
         let city = Session.shared.cityId
         let regKey = "\(token)|\(city ?? 0)|\(TokenStore.access ?? "")"
-        if regKey == lastRegisteredKey { return }
+        // Проверка «уже отправлено / уже летит» и пометка «летит» — одним куском под замком.
+        // (замок — в синхронных помощниках: NSLock.lock() из async-функции — предупреждение/ошибка).
+        if !beginRegister(regKey) { return }
+        defer { endRegister(regKey) }
         // А105: id установки — только когда файлы открыты (не до первой разблокировки):
         // иначе InstallInfo не прочитает id и поле просто не уйдёт.
         let unlocked = await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
