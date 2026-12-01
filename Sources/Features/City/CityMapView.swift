@@ -173,7 +173,8 @@ struct CityMapView: View {
     private func shopPin(_ s: CityMapShop) -> CityMapPin {
         return CityMapPin(id: "shop-\(s.id)", kind: CityMapPinKind.shopKind(s.kind),
                           lat: s.lat, lng: s.lng, closed: !s.openNow, promo: s.promo != nil,
-                          queueLevel: s.queue?.level, queueWait: s.queue?.waitMin)
+                          queueLevel: s.queue?.level, queueWait: s.queue?.waitMin,
+                          logo: s.logo, title: s.name)
     }
 
     private func feedKind(_ topic: String) -> CityMapPinKind {
@@ -291,6 +292,7 @@ struct CityMapView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(Color.black.opacity(0.75), in: Capsule())
             }
+            if selection == nil, let d = data, d.shops.isEmpty { emptyShopsHint }
             HStack {
                 Spacer(minLength: 0)
                 Button { Haptics.light(); locator.request() } label: {
@@ -310,6 +312,15 @@ struct CityMapView: View {
         }
         .padding(.horizontal, YMSpace.lg)
         .padding(.bottom, 44)
+    }
+
+    private var emptyShopsHint: some View {
+        Text("Заведения пока не отмечены на карте — они появятся, когда владельцы укажут адрес")
+            .font(YMFont.caption).foregroundStyle(YMColor.text)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
     }
 
     @ViewBuilder private func card(_ sel: MapSelection) -> some View {
