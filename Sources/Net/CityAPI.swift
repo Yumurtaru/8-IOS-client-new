@@ -119,7 +119,30 @@ enum CityAPI {
         if let c = cityId, c > 0 { q["city_id"] = String(c) }
         if !topic.isEmpty { q["topic"] = topic }
         if let cur = cursor, !cur.isEmpty { q["cursor"] = cur }
-        return page(try await call("GET", "api/v1/feed", query: q))
+        let r = try await call("GET", "api/v1/feed", query: q)
+        // Первая страница — в локальный кэш (чистится при выходе и смене города вместе с OfflineCache).
+        if cursor == nil || cursor?.isEmpty == true {
+            let obj: [String: Any] = ["data": r.data, "meta": r.meta]
+            if let d = try? JSONSerialization.data(withJSONObject: obj) {
+                OfflineCache.shared.storeKeyed(d, key: feedCacheKey(cityId: cityId, tab: tab, topic: topic))
+            }
+        }
+        return page(r)
+    }
+
+    private static func feedCacheKey(cityId: Int?, tab: String, topic: String) -> String {
+        let who = Session.shared.isLoggedIn ? "u" : "g"
+        return "cityfeed|\(who)|\(cityId ?? 0)|\(tab)|\(topic)"
+    }
+
+    /// Сохранённая первая страница ленты (показываем сразу, пока идёт запрос). nil — кэша нет.
+    static func feedCached(cityId: Int?, tab: String, topic: String) -> FeedPage? {
+        guard let hit = OfflineCache.shared.readKeyed(key: feedCacheKey(cityId: cityId, tab: tab, topic: topic)),
+              let root = (try? JSONSerialization.jsonObject(with: hit.data)) as? [String: Any] else { return nil }
+        var r = CityResponse()
+        r.data = CityJSON.dict(root["data"]) ?? [:]
+        r.meta = CityJSON.dict(root["meta"]) ?? [:]
+        return page(r)
     }
 
     static func myPosts(cursor: String?) async throws -> FeedPage {
@@ -290,6 +313,8 @@ enum CityAPI {
     struct FindPage {
         var items: [CityFindItem] = []
         var nextCursor: String?
+        /// meta.groups — в скольких магазинах нашлось (0 — сервер не прислал).
+        var groups = 0
     }
 
     static func find(q: String, cityId: Int?, lat: Double?, lng: Double?, sort: String,
@@ -307,6 +332,7 @@ enum CityAPI {
         var p = FindPage()
         p.items = CityJSON.array(r.data["items"]).map { CityFindItem(json: $0) }.filter { $0.product.id > 0 }
         p.nextCursor = CityJSON.optStr(r.data["next_cursor"])
+        p.groups = max(0, CityJSON.int(r.meta["groups"]))
         return p
     }
 

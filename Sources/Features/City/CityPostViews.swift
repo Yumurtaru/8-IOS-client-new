@@ -55,6 +55,11 @@ struct CityPollView: View {
         }
     }
 
+    private func resultA11y(_ opt: FeedPollOption) -> String {
+        let mine = poll.myVote == opt.id ? ", ваш выбор" : ""
+        return "\(opt.text), \(opt.percent)%\(mine)"
+    }
+
     private var votesText: String {
         let n = poll.totalVotes
         let word = Money.ruPlural(n, "голос", "голоса", "голосов")
@@ -104,6 +109,8 @@ struct CityPollView: View {
                 }
             }
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(resultA11y(opt))
     }
 }
 
@@ -268,7 +275,7 @@ struct CityPostCard: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(YMColor.muted)
-                .frame(width: 36, height: 30)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Ещё")
@@ -317,7 +324,7 @@ struct CityPostCard: View {
                 Spacer(minLength: 0)
                 if features.current.cityMap {
                     NavigationLink {
-                        CityMapView(focus: pl)
+                        CityMapView(focus: pl, postId: post.id)
                     } label: {
                         Text("На карте").font(YMFont.subhead).foregroundStyle(YMColor.accent)
                     }
@@ -342,6 +349,7 @@ struct CityPostCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture { onOpen?() }
+                    .accessibilityAddTraits(onOpen != nil ? .isButton : [])
             }
             if let poll = post.poll {
                 CityPollView(poll: poll, onVote: { optionId in
@@ -365,24 +373,26 @@ struct CityPostCard: View {
                         .foregroundStyle(post.liked ? YMColor.statusCancel : YMColor.muted)
                     Text("\(post.likesCount)").font(YMFont.subhead).foregroundStyle(YMColor.text)
                 }
-                .frame(minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!post.isPublished)
             .accessibilityLabel(post.liked ? "Убрать отметку" : "Нравится")
+            .accessibilityValue("\(post.likesCount)")
 
             Button { onOpen?() } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "bubble.left").foregroundStyle(YMColor.muted)
                     Text("\(post.commentsCount)").font(YMFont.subhead).foregroundStyle(YMColor.text)
                 }
-                .frame(minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(onOpen == nil)
             .accessibilityLabel("Комментарии")
+            .accessibilityValue("\(post.commentsCount)")
             Spacer(minLength: 0)
         }
     }

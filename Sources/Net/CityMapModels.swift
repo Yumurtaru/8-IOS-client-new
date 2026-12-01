@@ -154,18 +154,50 @@ struct CityMapData {
 
 enum CityMapAPI {
     static let defaultStyle = "https://tiles.openfreemap.org/styles/liberty"
+    static let darkStyle = "https://tiles.openfreemap.org/styles/dark"
 
-    static func fetch(cityId: Int?) async throws -> CityMapData {
+    /// layers — список слоёв сервера через запятую (shops, promos, queue, feed, outages); nil — все.
+    /// Выбор места (пикер) просит только «outages»: ему нужен центр города, а не 1900 заведений.
+    static func fetch(cityId: Int?, layers: String? = nil) async throws -> CityMapData {
         var q: [String: String] = [:]
         if let c = cityId, c > 0 { q["city_id"] = String(c) }
+        if let l = layers, !l.isEmpty { q["layers"] = l }
         let r = try await CityAPI.call("GET", "api/v1/city-map", query: q)
+        if layers == nil { CityMapCache.save(cityId: cityId, data: r.data) }
         return CityMapData(data: r.data)
     }
 
-    /// Адрес стиля: нет / пусто / не http(s) — стиль по умолчанию.
-    static func styleURL(_ raw: String?) -> URL {
+    /// Адрес стиля: нет / пусто / не http(s) — стиль по умолчанию (для тёмной темы — тёмный стиль OpenFreeMap).
+    /// Стиль, присланный сервером, используем как есть в любой теме.
+    static func styleURL(_ raw: String?, dark: Bool = false) -> URL {
         if let s = raw?.trimmingCharacters(in: .whitespaces), s.hasPrefix("http"), let u = URL(string: s) { return u }
-        return URL(string: defaultStyle) ?? URL(fileURLWithPath: "/")
+        let d = dark ? darkStyle : defaultStyle
+        return URL(string: d) ?? URL(fileURLWithPath: "/")
+    }
+}
+
+/// Последний ответ /city-map на диске (Caches): карта открывается сразу, свежие данные подтягиваются в фоне.
+enum CityMapCache {
+    private static func fileURL(_ cityId: Int?) -> URL? {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        return dir?.appendingPathComponent("yumurta-citymap-\(cityId ?? 0).json")
+    }
+
+    static func save(cityId: Int?, data: [String: Any]) {
+        guard let url = fileURL(cityId), JSONSerialization.isValidJSONObject(data),
+              let raw = try? JSONSerialization.data(withJSONObject: data) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            try? raw.write(to: url, options: .atomic)
+        }
+    }
+
+    static func load(cityId: Int?) -> CityMapData? {
+        guard let url = fileURL(cityId), let raw = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else { return nil }
+        let d = CityMapData(data: obj)
+        // Пустой ответ без центра как кэш бесполезен.
+        if d.centerLat == nil && d.shops.isEmpty && d.feed.isEmpty { return nil }
+        return d
     }
 }
 
@@ -268,5 +300,32 @@ enum CityMapText {
             if let m = q.waitMin, m > 0 { return "Очередь ≈ \(m) мин (по данным кассы)" }
             return "Очередь обычная (по данным кассы)"
         }
+    }
+}
+
+extension CityMapText {
+    /// Название вида заведения для поиска и подписей.
+    static func kindTitle(_ k: String) -> String {
+        switch k {
+        case "shop": return "Магазин"
+        case "restaurant": return "Ресторан"
+        case "pharmacy": return "Аптека"
+        case "service": return "Услуги"
+        case "lodging": return "Жильё"
+        default: return "Заведение"
+        }
+    }
+
+    /// «350 м» / «1,2 км».
+    static func distance(_ meters: Double) -> String {
+        if meters < 1000 { return "\(Int((meters / 10).rounded()) * 10) м" }
+        let km = (meters / 100).rounded() / 10
+        let s = String(format: "%.1f", km).replacingOccurrences(of: ".", with: ",")
+        return "\(s) км"
+    }
+
+    /// Пешком ≈ 80 м/мин.
+    static func walkMinutes(_ meters: Double) -> Int {
+        max(1, Int((meters / 80).rounded()))
     }
 }

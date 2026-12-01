@@ -13,6 +13,7 @@ struct CityPlacePickerView: View {
     @ObservedObject private var features = FeaturesStore.shared
     @ObservedObject private var session = Session.shared
     @StateObject private var locator = CityLocator()
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var startLat: Double?
     @State private var startLng: Double?
@@ -23,19 +24,28 @@ struct CityPlacePickerView: View {
     @State private var userCoord: CLLocationCoordinate2D?
     @State private var failed = false
     @State private var hint: String?
+    /// Карту двигали пальцем (булавка «поднята» пока идёт движение).
+    @State private var lifted = false
+    @State private var userMoved = false
+    /// Центр — запасная Москва (у города нет координат): «Готово» только после сдвига карты.
+    @State private var startIsFallback = false
+    @State private var explicitLocate = false
+    @State private var addressText: String?
+    @State private var geoTask: Task<Void, Never>?
 
-    private var styleURL: URL { CityMapAPI.styleURL(features.current.cityMapStyle) }
+    private var styleURL: URL {
+        CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark)
+    }
+
+    private var canDone: Bool {
+        !(startIsFallback && !userMoved)
+    }
 
     var body: some View {
         ZStack {
             mapLayer
             if startLat != nil {
-                Image(systemName: "mappin")
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundStyle(YMColor.statusCancel)
-                    .shadow(color: Color.black.opacity(0.3), radius: 3, y: 2)
-                    .offset(y: -18)
-                    .allowsHitTesting(false)
+                pinView
                 controls
             }
         }
@@ -45,8 +55,25 @@ struct CityPlacePickerView: View {
         .task { await prepare() }
         .onChange(of: locator.stamp) { _ in onLocated() }
         .onChange(of: locator.deniedStamp) { _ in
+            explicitLocate = false
             hint = "Нет доступа к геолокации. Разрешите её в Настройках"
         }
+    }
+
+    /// Булавка по центру карты. Контейнер игнорирует нижнюю безопасную зону так же, как карта, —
+    /// иначе острие булавки не совпадает с координатой, которую берём с центра карты.
+    private var pinView: some View {
+        ZStack {
+            Image(systemName: "mappin")
+                .font(.system(size: 36, weight: .bold))
+                .foregroundStyle(YMColor.statusCancel)
+                .shadow(color: Color.black.opacity(0.3), radius: lifted ? 6 : 3, y: lifted ? 6 : 2)
+                .offset(y: lifted ? -26 : -18)
+                .animation(.easeOut(duration: 0.15), value: lifted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder private var mapLayer: some View {
@@ -57,7 +84,11 @@ struct CityPlacePickerView: View {
                 userCoordinate: userCoord,
                 command: command,
                 clustering: false,
-                onCenterChange: { c in center = c }
+                onCenterChange: { c in centerChanged(c) },
+                onUserGesture: { started in
+                    if started { userMoved = true }
+                    lifted = started
+                }
             )
             .ignoresSafeArea(edges: .bottom)
         } else if failed {
@@ -77,9 +108,16 @@ struct CityPlacePickerView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(Color.black.opacity(0.75), in: Capsule())
             }
+            if let a = addressText, !a.isEmpty {
+                Text(a)
+                    .font(YMFont.caption).foregroundStyle(YMColor.text)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(YMColor.surface, in: Capsule())
+                    .shadow(color: Color.black.opacity(0.12), radius: 4, y: 1)
+            }
             HStack {
                 Spacer(minLength: 0)
-                Button { Haptics.light(); locator.request() } label: {
+                Button { Haptics.light(); explicitLocate = true; locator.request() } label: {
                     Image(systemName: "location.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(YMColor.accent)
@@ -92,6 +130,8 @@ struct CityPlacePickerView: View {
             }
             Button { done() } label: { Text("Готово") }
                 .buttonStyle(YMPrimaryButtonStyle())
+                .disabled(!canDone)
+                .opacity(canDone ? 1 : 0.5)
         }
         .padding(.horizontal, YMSpace.lg)
         .padding(.bottom, 44)
@@ -106,8 +146,43 @@ struct CityPlacePickerView: View {
     private func onLocated() {
         guard let la = locator.lat, let lo = locator.lng else { return }
         userCoord = CLLocationCoordinate2D(latitude: la, longitude: lo)
+        // Тихое определение при входе не должно отбирать карту у человека, который её уже двигает.
+        if !explicitLocate && (userMoved || initial != nil) { return }
+        explicitLocate = false
+        userMoved = true
         commandSeq += 1
         command = CityMapCommand(id: commandSeq, lat: la, lng: lo, zoom: 16)
+    }
+
+    private func centerChanged(_ c: CLLocationCoordinate2D) {
+        center = c
+        scheduleAddress(c)
+    }
+
+    /// Адрес под булавкой: запрос после паузы 0,4 с, чтобы не дёргать геокодер на каждом кадре движения.
+    private func scheduleAddress(_ c: CLLocationCoordinate2D) {
+        geoTask?.cancel()
+        let job: Task<Void, Never> = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if Task.isCancelled { return }
+            let text = await addressFor(c)
+            if Task.isCancelled { return }
+            addressText = text
+        }
+        geoTask = job
+    }
+
+    private func addressFor(_ c: CLLocationCoordinate2D) async -> String? {
+        let loc = CLLocation(latitude: c.latitude, longitude: c.longitude)
+        guard let marks = try? await CLGeocoder().reverseGeocodeLocation(loc), let m = marks.first else { return nil }
+        var parts: [String] = []
+        if let s = m.thoroughfare, !s.isEmpty {
+            if let n = m.subThoroughfare, !n.isEmpty { parts.append("\(s), \(n)") } else { parts.append(s) }
+        } else if let n = m.name, !n.isEmpty {
+            parts.append(n)
+        }
+        if let city = m.locality, !city.isEmpty { parts.append(city) }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     private func retry() {
@@ -125,7 +200,8 @@ struct CityPlacePickerView: View {
             return
         }
         do {
-            let d = try await CityMapAPI.fetch(cityId: session.cityId)
+            // Нужен только центр города: слой «outages» (≤100 записей) вместо всех заведений.
+            let d = try await CityMapAPI.fetch(cityId: session.cityId, layers: "outages")
             if let la = d.centerLat, let lo = d.centerLng {
                 startLat = la
                 startLng = lo
@@ -134,10 +210,13 @@ struct CityPlacePickerView: View {
                 startLat = 55.7558
                 startLng = 37.6173
                 startZoom = 10
+                startIsFallback = true
             }
             if let la = startLat, let lo = startLng {
                 center = CLLocationCoordinate2D(latitude: la, longitude: lo)
             }
+            // Разрешение на геолокацию уже есть — сразу ставим карту на человека.
+            locator.startIfAllowed()
         } catch {
             failed = true
         }

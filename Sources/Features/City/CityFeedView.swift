@@ -22,6 +22,11 @@ struct CityFeedView: View {
     @State private var gen = 0
     @State private var openPostId: Int?
     @State private var deleteTarget: FeedPost?
+    /// Ключ и время последней успешной загрузки: «Назад» с экрана поста не должен сбрасывать ленту.
+    @State private var loadedKey = ""
+    @State private var loadedAt: Date?
+    /// Догрузка следующей страницы не удалась — внизу «Повторить».
+    @State private var moreFailed = false
 
     private static let tabs: [FeedTopic] = [
         FeedTopic(code: "all", label: "Все"),
@@ -73,7 +78,7 @@ struct CityFeedView: View {
             }
         }
         .refreshable { await load(reset: true) }
-        .task(id: reloadKey) { await load(reset: true) }
+        .task(id: reloadKey) { await loadIfNeeded() }
         .task(id: session.isLoggedIn) { await actions.loadFollowing() }
         .onAppear { bindActions() }
         .cityActions(actions)
@@ -84,7 +89,8 @@ struct CityFeedView: View {
             if let id = openPostId {
                 CityPostScreen(postId: id, initial: items.first(where: { $0.id == id }),
                                onUpdate: { replace($0) },
-                               onDeleted: { removePost($0) })
+                               onDeleted: { removePost($0) },
+                               onBlocked: { removeAuthor($0) })
             }
         }
         .confirmationDialog("Удалить запись?",
@@ -108,9 +114,9 @@ struct CityFeedView: View {
             if !actions.meta.topics.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        chip("Все темы", selected: topic.isEmpty) { topic = "" }
+                        chip("Все темы", selected: topic.isEmpty) { setTopic("") }
                         ForEach(actions.meta.topics) { t in
-                            chip(t.label, selected: topic == t.code) { topic = t.code }
+                            chip(t.label, selected: topic == t.code) { setTopic(t.code) }
                         }
                     }
                 }
@@ -128,6 +134,7 @@ struct CityFeedView: View {
                 .overlay(Capsule().strokeBorder(YMColor.hairline, lineWidth: selected ? 0 : 1))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func selectTab(_ code: String) {
@@ -135,7 +142,25 @@ struct CityFeedView: View {
             actions.sheet = .login
             return
         }
+        if tab == code { return }
+        resetList()
         tab = code
+    }
+
+    private func setTopic(_ code: String) {
+        if topic == code { return }
+        resetList()
+        topic = code
+    }
+
+    /// Смена вкладки/темы: старые посты другой вкладки не показываем (без сети они остались бы на экране).
+    private func resetList() {
+        gen += 1
+        items = []
+        nextCursor = nil
+        error = nil
+        moreFailed = false
+        loading = true
     }
 
     // MARK: Список
@@ -155,10 +180,17 @@ struct CityFeedView: View {
             ForEach(items) { p in
                 CityPostCard(post: p, actions: actions, onOpen: { openPostId = p.id },
                              apply: { replace($0) }, onDelete: { deleteTarget = $0 })
-                    .onAppear { if p.id == items.last?.id { loadMore() } }
+                    .onAppear { if items.suffix(5).contains(where: { $0.id == p.id }) { loadMore() } }
             }
             if loadingMore {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, YMSpace.lg)
+            } else if moreFailed {
+                Button { retryMore() } label: {
+                    Text("Не удалось загрузить · Повторить")
+                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -201,11 +233,29 @@ struct CityFeedView: View {
 
     // MARK: Загрузка
 
+    /// Появление экрана: грузим, только если список пуст, сменился ключ или данные старше 5 минут.
+    private func loadIfNeeded() async {
+        if loadedKey == reloadKey, !items.isEmpty, let t = loadedAt, Date().timeIntervalSince(t) < 300 { return }
+        await load(reset: true)
+    }
+
+    /// Первая страница из локального кэша — лента видна сразу, пока идёт запрос.
+    private func showCachedFirstPage() {
+        guard !mineOnly, items.isEmpty,
+              let c = CityAPI.feedCached(cityId: session.cityId, tab: tab, topic: topic), !c.items.isEmpty else { return }
+        actions.applyMeta(c.meta)
+        items = CityFeedView.pinnedFirst(c.items)
+        loading = false
+    }
+
     private func load(reset: Bool) async {
+        let keyAtStart = reloadKey
         if reset {
             gen += 1
             error = nil
+            moreFailed = false
             nextCursor = nil
+            showCachedFirstPage()
             loading = items.isEmpty
         }
         let myGen = gen
@@ -231,6 +281,8 @@ struct CityFeedView: View {
             }
             nextCursor = page.nextCursor
             error = nil
+            moreFailed = false
+            if reset { loadedKey = keyAtStart; loadedAt = Date() }
         } catch is CancellationError {
             // Обновление прервано — оставляем прежнее.
         } catch {
@@ -242,6 +294,10 @@ struct CityFeedView: View {
                 return
             }
             self.error = CityAPI.message(error)
+            // Список уже на экране: ошибку не прячем — внизу «Повторить» или короткое сообщение.
+            if !items.isEmpty {
+                if reset { actions.toast = CityAPI.message(error) } else { moreFailed = true }
+            }
         }
         if myGen == gen { loading = false; loadingMore = false }
     }
@@ -259,9 +315,14 @@ struct CityFeedView: View {
     }
 
     private func loadMore() {
-        guard nextCursor != nil, !loadingMore, !loading else { return }
+        guard nextCursor != nil, !loadingMore, !loading, !moreFailed else { return }
         loadingMore = true
         Task { await load(reset: false) }
+    }
+
+    private func retryMore() {
+        moreFailed = false
+        loadMore()
     }
 
     // MARK: Правки списка
@@ -274,17 +335,26 @@ struct CityFeedView: View {
         items.removeAll { $0.id == id }
     }
 
+    private func removeAuthor(_ a: FeedAuthor) {
+        items.removeAll { $0.author.type == a.type && $0.author.id == a.id }
+    }
+
     private func bindActions() {
         actions.onPostSaved = { p in
             if let i = items.firstIndex(where: { $0.id == p.id }) {
                 items[i] = p
-            } else {
+            } else if fitsCurrentList(p) {
                 items.insert(p, at: 0)
             }
         }
-        actions.onBlocked = { a in
-            items.removeAll { $0.author.type == a.type && $0.author.id == a.id }
-        }
+        actions.onBlocked = { a in removeAuthor(a) }
+    }
+
+    /// Новая запись попадает в ленту, только если подходит открытой вкладке и теме.
+    private func fitsCurrentList(_ p: FeedPost) -> Bool {
+        if mineOnly { return true }
+        if tab != "all" { return false }
+        return topic.isEmpty || topic == p.topic
     }
 
     private func confirmDelete() {
@@ -308,6 +378,7 @@ struct CityPostScreen: View {
     var initial: FeedPost? = nil
     var onUpdate: ((FeedPost) -> Void)? = nil
     var onDeleted: ((Int) -> Void)? = nil
+    var onBlocked: ((FeedAuthor) -> Void)? = nil
 
     @StateObject private var actions = CityActions()
     @ObservedObject private var session = Session.shared
@@ -317,6 +388,9 @@ struct CityPostScreen: View {
     @State private var comments: [FeedComment] = []
     @State private var commentsNext: String?
     @State private var replies: [Int: [FeedComment]] = [:]
+    /// Курсор следующей страницы ответов по родителю.
+    @State private var repliesNext: [Int: String] = [:]
+    @State private var loadedAt: Date?
     @State private var loading = true
     @State private var error: String?
     @State private var draft = ""
@@ -346,6 +420,7 @@ struct CityPostScreen: View {
             .padding(.bottom, YMSpace.xxxl)
             .ymReadableWidth()
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(YMColor.bg.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             if let p = post, p.isPublished { composer }
@@ -354,16 +429,20 @@ struct CityPostScreen: View {
         .navigationTitle("Запись")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await load() }
+        .task { await loadIfStale() }
         .task(id: session.isLoggedIn) { await actions.loadFollowing() }
         .onAppear {
             if post == nil { post = initial }
             actions.onPostSaved = { p in setPost(p) }
             actions.onBlocked = { a in
+                onBlocked?(a)
                 if let p = post, p.author.type == a.type, p.author.id == a.id {
                     dismiss()
                 } else {
                     comments.removeAll { $0.author.type == a.type && $0.author.id == a.id }
+                    for key in Array(replies.keys) {
+                        replies[key]?.removeAll { $0.author.type == a.type && $0.author.id == a.id }
+                    }
                 }
             }
         }
@@ -401,9 +480,9 @@ struct CityPostScreen: View {
             ForEach(replies[c.id] ?? []) { r in
                 commentRow(r, reply: true).padding(.leading, 28)
             }
-            if c.repliesCount > (replies[c.id] ?? []).count {
+            if let more = repliesMoreTitle(c) {
                 Button { loadReplies(c) } label: {
-                    Text("Показать ответы (\(c.repliesCount))")
+                    Text(more)
                         .font(YMFont.subhead).foregroundStyle(YMColor.accent)
                 }
                 .padding(.leading, 28)
@@ -413,6 +492,14 @@ struct CityPostScreen: View {
             Button { loadMoreComments() } label: { Text("Показать ещё") }
                 .buttonStyle(YMSecondaryButtonStyle())
         }
+    }
+
+    /// Подпись кнопки ответов: первые («Показать ответы») или следующие («Показать ещё ответы»); nil — кнопка не нужна.
+    private func repliesMoreTitle(_ c: FeedComment) -> String? {
+        if replies[c.id] == nil {
+            return c.repliesCount > 0 ? "Показать ответы (\(c.repliesCount))" : nil
+        }
+        return repliesNext[c.id] != nil ? "Показать ещё ответы" : nil
     }
 
     private var topLevel: [FeedComment] {
@@ -468,7 +555,7 @@ struct CityPostScreen: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(YMColor.muted)
-                .frame(width: 32, height: 28)
+                .frame(width: 44, height: 40)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Ещё")
@@ -537,17 +624,25 @@ struct CityPostScreen: View {
         Task {
             do {
                 let c = try await CityAPI.addComment(postId: postId, text: text, parentId: parent?.id)
+                // Сервер считает в счётчиках только опубликованные (на проверке — не считаются).
+                let counted = c.status == "published"
                 if let pr = parent {
-                    var list = replies[pr.id] ?? []
-                    list.append(c)
-                    replies[pr.id] = list
-                    if let i = comments.firstIndex(where: { $0.id == pr.id }) {
-                        comments[i].repliesCount = max(comments[i].repliesCount, list.count)
+                    if replies[pr.id] != nil {
+                        var list = replies[pr.id] ?? []
+                        list.append(c)
+                        replies[pr.id] = list
+                    }
+                    if let i = comments.firstIndex(where: { $0.id == pr.id }), counted {
+                        comments[i].repliesCount += 1
+                    }
+                    // Ответы родителя ещё не загружены: подтягиваем, чтобы свой ответ был на месте.
+                    if replies[pr.id] == nil, let i = comments.firstIndex(where: { $0.id == pr.id }) {
+                        loadReplies(comments[i])
                     }
                 } else {
                     comments.append(c)
                 }
-                if var p = post {
+                if counted, var p = post {
                     p.commentsCount += 1
                     setPost(p)
                 }
@@ -564,6 +659,12 @@ struct CityPostScreen: View {
 
     // MARK: Загрузка
 
+    /// Возврат на экран (например, с карты или из просмотра фото) не перезагружает пост: только если данные старше минуты.
+    private func loadIfStale() async {
+        if let t = loadedAt, post != nil, Date().timeIntervalSince(t) < 60 { return }
+        await load()
+    }
+
     private func load() async {
         error = nil
         do {
@@ -575,10 +676,22 @@ struct CityPostScreen: View {
             }
             comments = d.comments
             commentsNext = d.nextCursor
+            replies = [:]
+            repliesNext = [:]
+            loadedAt = Date()
         } catch is CancellationError {
             // Обновление прервано.
         } catch {
-            if post == nil { self.error = CityAPI.message(error) }
+            if let c = error as? CityError, c.status == 404 {
+                // Запись удалена: убираем её из ленты и закрываем экран.
+                onDeleted?(postId)
+                dismiss()
+            } else if post == nil {
+                self.error = CityAPI.message(error)
+            } else {
+                // Пост уже показан (из ленты), а комментарии не пришли — сообщаем, не молчим.
+                actions.toast = "Не удалось загрузить комментарии. Потяните вниз, чтобы повторить"
+            }
         }
         loading = false
     }
@@ -599,10 +712,18 @@ struct CityPostScreen: View {
     }
 
     private func loadReplies(_ c: FeedComment) {
+        // Уже есть первая страница — тянем следующую по курсору, иначе первую.
+        let cursor: String? = replies[c.id] != nil ? repliesNext[c.id] : nil
+        if replies[c.id] != nil && cursor == nil { return }
         Task {
             do {
-                let r = try await CityAPI.comments(postId: postId, cursor: nil, parentId: c.id)
-                replies[c.id] = r.items
+                let r = try await CityAPI.comments(postId: postId, cursor: cursor, parentId: c.id)
+                var list = replies[c.id] ?? []
+                var seen = Set<Int>()
+                for x in list { seen.insert(x.id) }
+                for x in r.items where !seen.contains(x.id) { list.append(x) }
+                replies[c.id] = list
+                repliesNext[c.id] = r.next
             } catch {
                 actions.handle(error)
             }
@@ -627,12 +748,24 @@ struct CityPostScreen: View {
         Task {
             do {
                 try await CityAPI.deleteComment(c.id)
+                // Счётчик: минус опубликованный комментарий и (для верхнего уровня) все его опубликованные ответы.
+                var minus = 0
+                if c.status == "published" {
+                    minus = 1
+                    if c.parentId == nil { minus += c.repliesCount }
+                }
                 comments.removeAll { $0.id == c.id }
+                replies[c.id] = nil
+                repliesNext[c.id] = nil
                 for key in Array(replies.keys) {
                     replies[key]?.removeAll { $0.id == c.id }
                 }
-                if var p = post {
-                    p.commentsCount = max(0, p.commentsCount - 1)
+                if let parent = c.parentId, c.status == "published",
+                   let i = comments.firstIndex(where: { $0.id == parent }) {
+                    comments[i].repliesCount = max(0, comments[i].repliesCount - 1)
+                }
+                if minus > 0, var p = post {
+                    p.commentsCount = max(0, p.commentsCount - minus)
                     setPost(p)
                 }
             } catch {

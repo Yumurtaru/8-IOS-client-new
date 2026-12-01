@@ -4,6 +4,13 @@ import PhotosUI
 // «Мой город»: создание и правка записи (тема, текст до 2000 знаков, до 5 фото, опрос «Голос города»).
 // Фото с iPhone приходят в HEIC — перед загрузкой перекодируются в JPEG (ImageUpload.jpeg, сторона ≤ 2048).
 
+/// Фото, которое ещё грузится на сервер или не загрузилось (можно повторить).
+struct CityFeedPendingPhoto: Identifiable {
+    let id = UUID()
+    let data: Data
+    var failed = false
+}
+
 struct CityComposeView: View {
     @ObservedObject var actions: CityActions
     var editing: FeedPost? = nil
@@ -12,13 +19,18 @@ struct CityComposeView: View {
     @State private var text = ""
     @State private var photos: [FeedPhoto] = []
     @State private var picked: [PhotosPickerItem] = []
-    @State private var uploading = false
     @State private var pollOn = false
     @State private var pollOptions: [String] = ["", ""]
     @State private var pollDays = 3
     @State private var busy = false
     @State private var error: String?
     @State private var started = false
+    // Фото в загрузке, черновик, закрытие
+    @State private var pending: [CityFeedPendingPhoto] = []
+    @State private var uploadsRunning = 0
+    @State private var askClose = false
+    @State private var finished = false
+    private static let draftKey = "cityfeed-compose-draft"
     // А5457: место на карте
     @ObservedObject private var features = FeaturesStore.shared
     @StateObject private var locator = CityLocator()
@@ -43,8 +55,23 @@ struct CityComposeView: View {
         pollOptions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
+    private var uploading: Bool { pending.contains(where: { !$0.failed }) }
+    private var hasFailedUpload: Bool { pending.contains(where: { $0.failed }) }
+
+    /// Есть что терять при закрытии: для новой записи — любой ввод, для правки — изменения.
+    private var isDirty: Bool {
+        if let e = editing {
+            let ids = photos.map { $0.id }
+            let oldIds = e.photos.map { $0.id }
+            let oldText = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedText != oldText || ids != oldIds { return true }
+            return topic != e.topic && !topic.isEmpty && !isPollPost
+        }
+        return !trimmedText.isEmpty || !photos.isEmpty || !pending.isEmpty || !filledOptions.isEmpty
+    }
+
     private var canSubmit: Bool {
-        if busy || uploading || trimmedText.isEmpty { return false }
+        if busy || uploading || hasFailedUpload || trimmedText.isEmpty { return false }
         if pollOn && !isEdit && filledOptions.count < 2 { return false }
         if !pollOn && !isPollPost && topic.isEmpty { return false }
         return true
@@ -61,6 +88,10 @@ struct CityComposeView: View {
                     if !pollOn || isEdit { photosBlock }
                     if let e = error {
                         Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
+                    }
+                    if hasFailedUpload {
+                        Text("Не все фото загрузились: нажмите на фото со стрелкой, чтобы повторить, или уберите его")
+                            .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                     }
                     Text("Ссылки и адреса сайтов в записях запрещены. Записи проверяются перед публикацией.")
                         .font(YMFont.caption).foregroundStyle(YMColor.muted)
@@ -80,10 +111,21 @@ struct CityComposeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Закрыть") { actions.sheet = nil }
+                    Button("Закрыть") { closeTapped() }
                 }
             }
+            .interactiveDismissDisabled(isDirty && !busy)
+            .confirmationDialog("Отменить запись?", isPresented: $askClose, titleVisibility: .visible) {
+                if !isEdit {
+                    Button("Сохранить черновик") { finished = false; actions.sheet = nil }
+                    Button("Удалить черновик", role: .destructive) { discardAndClose() }
+                } else {
+                    Button("Отменить изменения", role: .destructive) { discardAndClose() }
+                }
+                Button("Продолжить писать", role: .cancel) {}
+            }
             .onAppear { prepare() }
+            .onDisappear { saveDraftIfNeeded() }
             .onChange(of: locator.stamp) { _ in onDeviceLocated() }
             .navigationDestination(isPresented: $showPicker) {
                 CityPlacePickerView(initial: currentPlace, onDone: { la, lo in setPlace(la, lo) })
@@ -107,8 +149,68 @@ struct CityComposeView: View {
                 placeLng = pl.lng
                 placeLabel = pl.label ?? ""
             }
-        } else if let first = topics.first {
-            topic = first.code
+        } else {
+            restoreDraft()
+            if topic.isEmpty, let first = topics.first { topic = first.code }
+        }
+    }
+
+    // MARK: Закрытие и черновик
+
+    private func closeTapped() {
+        if isDirty && !busy { askClose = true } else { actions.sheet = nil }
+    }
+
+    private func discardAndClose() {
+        finished = true   // черновик не сохраняем
+        OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
+        actions.sheet = nil
+    }
+
+    /// Черновик живёт в папке OfflineCache: чистится при выходе из аккаунта и смене города, срок — 14 дней.
+    private func saveDraftIfNeeded() {
+        if isEdit || finished { return }
+        if !isDirty {
+            OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
+            return
+        }
+        var photoList: [[String: Any]] = []
+        for p in photos {
+            var d: [String: Any] = ["id": p.id]
+            if let v = p.thumb { d["thumb"] = v }
+            if let v = p.card { d["card"] = v }
+            if let v = p.full { d["full"] = v }
+            photoList.append(d)
+        }
+        var obj: [String: Any] = [
+            "topic": topic, "text": text, "photos": photoList,
+            "poll_on": pollOn, "poll_options": pollOptions, "poll_days": pollDays,
+        ]
+        if let la = placeLat, let lo = placeLng {
+            obj["lat"] = la
+            obj["lng"] = lo
+            obj["label"] = placeLabel
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: obj) {
+            OfflineCache.shared.storeKeyed(data, key: CityComposeView.draftKey)
+        }
+    }
+
+    private func restoreDraft() {
+        guard let hit = OfflineCache.shared.readKeyed(key: CityComposeView.draftKey),
+              let d = (try? JSONSerialization.jsonObject(with: hit.data)) as? [String: Any] else { return }
+        let code = CityJSON.str(d["topic"])
+        if topics.contains(where: { $0.code == code }) { topic = code }
+        text = CityJSON.str(d["text"])
+        photos = CityJSON.array(d["photos"]).map { FeedPhoto(json: $0) }.filter { $0.id > 0 }
+        pollOn = CityJSON.bool(d["poll_on"])
+        if let list = d["poll_options"] as? [String], list.count >= 2 { pollOptions = Array(list.prefix(6)) }
+        let days = CityJSON.int(d["poll_days"])
+        if CityComposeView.dayChoices.contains(days) { pollDays = days }
+        if let la = CityJSON.double(d["lat"]), let lo = CityJSON.double(d["lng"]) {
+            placeLat = la
+            placeLng = lo
+            placeLabel = CityJSON.str(d["label"])
         }
     }
 
@@ -301,20 +403,22 @@ struct CityComposeView: View {
     private var photosBlock: some View {
         VStack(alignment: .leading, spacing: YMSpace.sm) {
             Text("Фото").font(YMFont.subhead).foregroundStyle(YMColor.text)
-            if !photos.isEmpty {
+            if !photos.isEmpty || !pending.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(photos) { p in photoThumb(p) }
+                        ForEach(pending) { u in pendingThumb(u) }
                     }
                     .padding(.top, 6)
                 }
             }
-            if photos.count < CityComposeView.maxPhotos {
-                PhotosPicker(selection: $picked, maxSelectionCount: CityComposeView.maxPhotos - photos.count, matching: .images) {
-                    Label(uploading ? "Загружаем…" : "Добавить фото", systemImage: "camera")
+            if photos.count + pending.count < CityComposeView.maxPhotos {
+                PhotosPicker(selection: $picked,
+                             maxSelectionCount: CityComposeView.maxPhotos - photos.count - pending.count,
+                             matching: .images) {
+                    Label("Добавить фото", systemImage: "camera")
                         .font(YMFont.subhead).foregroundStyle(YMColor.accent)
                 }
-                .disabled(uploading)
             }
             Text("До 5 фотографий. Видео добавить нельзя.")
                 .font(YMFont.caption).foregroundStyle(YMColor.muted)
@@ -349,29 +453,90 @@ struct CityComposeView: View {
 
     // MARK: Фото
 
+    private func pendingThumb(_ u: CityFeedPendingPhoto) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button { retryUpload(u.id) } label: {
+                ZStack {
+                    YMUi.photoBg
+                    if u.failed {
+                        VStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("Повторить").font(YMFont.caption2)
+                        }
+                        .foregroundStyle(YMColor.statusCancel)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(width: 84, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!u.failed)
+            Button { pending.removeAll { $0.id == u.id } } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.white, Color.black.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+            .offset(x: 6, y: -6)
+            .accessibilityLabel("Убрать фото")
+        }
+    }
+
+    // MARK: Фото
+
+    /// Каждое фото получает свою заглушку и грузится само (до 3 одновременно); неудача одного не прерывает остальные.
     private func addPhotos(_ items: [PhotosPickerItem]) {
         picked = []
-        guard !uploading else { return }
-        uploading = true
         error = nil
-        Task {
-            var unreadable = 0
-            for item in items {
-                if photos.count >= CityComposeView.maxPhotos { break }
-                guard let raw = try? await item.loadTransferable(type: Data.self) else { unreadable += 1; continue }
-                let data = await Task.detached(priority: .userInitiated) { ImageUpload.jpeg(from: raw) ?? raw }.value
-                do {
-                    let ph = try await CityAPI.uploadPhoto(jpeg: data)
-                    photos.append(ph)
-                } catch {
-                    if let c = error as? CityError, c.needsLogin { actions.sheet = .login; break }
-                    self.error = CityAPI.message(error)
-                    break
-                }
-            }
-            if unreadable > 0 && self.error == nil { self.error = "Не удалось открыть фото: \(unreadable). Выберите другое" }
-            uploading = false
+        Task { await readPicked(items) }
+    }
+
+    private func readPicked(_ items: [PhotosPickerItem]) async {
+        var unreadable = 0
+        for item in items {
+            if photos.count + pending.count >= CityComposeView.maxPhotos { break }
+            guard let raw = try? await item.loadTransferable(type: Data.self) else { unreadable += 1; continue }
+            let data = await Task.detached(priority: .userInitiated) { ImageUpload.jpeg(from: raw) ?? raw }.value
+            let u = CityFeedPendingPhoto(data: data)
+            pending.append(u)
+            startUpload(u.id)
         }
+        if unreadable > 0 && error == nil { error = "Не удалось открыть фото: \(unreadable). Выберите другое" }
+    }
+
+    private func retryUpload(_ id: UUID) {
+        guard let i = pending.firstIndex(where: { $0.id == id }), pending[i].failed else { return }
+        pending[i].failed = false
+        error = nil
+        startUpload(id)
+    }
+
+    private func startUpload(_ id: UUID) {
+        Task { await uploadOne(id) }
+    }
+
+    private func uploadOne(_ id: UUID) async {
+        while uploadsRunning >= 3 { try? await Task.sleep(nanoseconds: 200_000_000) }
+        guard let u = pending.first(where: { $0.id == id }) else { return }   // убрали, пока ждал очередь
+        uploadsRunning += 1
+        do {
+            let ph = try await CityAPI.uploadPhoto(jpeg: u.data)
+            // Если фото убрали во время загрузки — на сервере оно осталось, но к записи не привязываем.
+            if pending.contains(where: { $0.id == id }) {
+                pending.removeAll { $0.id == id }
+                if photos.count < CityComposeView.maxPhotos { photos.append(ph) }
+            }
+        } catch {
+            if let i = pending.firstIndex(where: { $0.id == id }) { pending[i].failed = true }
+            if let c = error as? CityError, c.needsLogin {
+                actions.sheet = .login
+            } else {
+                self.error = CityAPI.message(error)
+            }
+        }
+        uploadsRunning -= 1
     }
 
     // MARK: Отправка
@@ -398,6 +563,8 @@ struct CityComposeView: View {
                     saved = try await CityAPI.createPost(text: body, topic: chosenTopic, cityId: Session.shared.cityId,
                                                          photoIds: usePoll ? [] : ids, poll: poll, place: placeArg)
                 }
+                finished = true
+                OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
                 actions.onPostSaved?(saved)
                 actions.sheet = nil
                 if saved.status == "pending" {

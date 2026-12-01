@@ -4,7 +4,8 @@ import CoreLocation
 
 // «Живая карта города» (А5457): полноэкранная карта заведений, акций, очередей, потеряшек, событий и отключений.
 // Вход: Главная → «Карта города»; «Мой город» → «На карте»; пост с местом → «На карте». Только при features.city_map.
-// Обновление каждые 90 с, пока экран открыт.
+// Обновление каждые 90 с, пока экран открыт (и сразу при возврате из фона). Последний ответ хранится на диске:
+// карта открывается сразу, свежие данные подтягиваются в фоне.
 
 @MainActor
 enum CityMapLinks {
@@ -28,6 +29,33 @@ enum CityMapLinks {
         open(comps?.url)
     }
 
+    // Другие приложения карт: схемы должны быть в LSApplicationQueriesSchemes (project.yml).
+    static var hasYandexMaps: Bool { canOpen("yandexmaps://") }
+    static var hasYandexNavi: Bool { canOpen("yandexnavi://") }
+    static var has2GIS: Bool { canOpen("dgis://") }
+
+    static func openYandexMaps(lat: Double, lng: Double) {
+        open(URL(string: "yandexmaps://maps.yandex.ru/?rtext=~\(lat),\(lng)&rtt=auto"))
+    }
+
+    static func openYandexNavi(lat: Double, lng: Double) {
+        open(URL(string: "yandexnavi://build_route_on_map?lat_to=\(lat)&lon_to=\(lng)"))
+    }
+
+    static func open2GIS(lat: Double, lng: Double) {
+        open(URL(string: "dgis://2gis.ru/routeSearch/rsType/car/to/\(lng),\(lat)"))
+    }
+
+    /// Запасной вариант без установленных приложений — сайт Яндекс Карт.
+    static func openYandexWeb(lat: Double, lng: Double) {
+        open(URL(string: "https://yandex.ru/maps/?rtext=~\(lat),\(lng)&rtt=auto"))
+    }
+
+    private static func canOpen(_ s: String) -> Bool {
+        guard let u = URL(string: s) else { return false }
+        return UIApplication.shared.canOpenURL(u)
+    }
+
     private static func open(_ url: URL?) {
         if let u = url {
             UIApplication.shared.open(u, options: [:], completionHandler: nil)
@@ -39,6 +67,7 @@ private enum MapSelection {
     case shop(CityMapShop)
     case feed(CityMapFeedPoint)
     case outage(CityMapOutage)
+    case place(FeedPlace)
 }
 
 private enum MapRoute {
@@ -46,13 +75,30 @@ private enum MapRoute {
     case post(Int)
 }
 
+private struct CityMapRouteTarget {
+    var lat: Double
+    var lng: Double
+    var name: String
+}
+
+/// Что показывает диалог выбора: приложение для маршрута или список заведений «в этом здании».
+private enum CityMapChoice {
+    case route(CityMapRouteTarget)
+    case group([String])
+}
+
 struct CityMapView: View {
     /// Открыть с центром на месте поста (и маркером).
     var focus: FeedPlace? = nil
+    /// Пост, с которого открыли карту: если он есть среди точек ленты — его карточка открывается сама.
+    var postId: Int? = nil
 
     @ObservedObject private var features = FeaturesStore.shared
     @ObservedObject private var session = Session.shared
     @StateObject private var locator = CityLocator()
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var searchFocused: Bool
 
     @State private var data: CityMapData?
     @State private var loading = true
@@ -61,6 +107,7 @@ struct CityMapView: View {
     @State private var startLat: Double?
     @State private var startLng: Double?
     @State private var startZoom = 12.0
+    @State private var shownCity = -1
 
     @State private var onlyOpen = false
     @State private var onlyPromo = false
@@ -68,7 +115,11 @@ struct CityMapView: View {
     @State private var showLost = true
     @State private var showEvents = true
     @State private var showOutages = true
+    @State private var showPromoBadges = true
+    @State private var showQueueBadges = true
+    @State private var showLayers = false
 
+    @State private var pins: [CityMapPin] = []
     @State private var selection: MapSelection?
     @State private var command: CityMapCommand?
     @State private var commandSeq = 0
@@ -76,10 +127,40 @@ struct CityMapView: View {
     @State private var userCoord: CLLocationCoordinate2D?
     @State private var route: MapRoute?
     @State private var toast: String?
+    @State private var choice: CityMapChoice?
 
-    private var styleURL: URL { CityMapAPI.styleURL(features.current.cityMapStyle) }
+    @State private var mapFailed = false
+    @State private var reloadToken = 0
+    /// Человек уже двигал карту сам — «Где я» в фоне камеру больше не трогает.
+    @State private var userTouched = false
+    /// Камера уже один раз переехала к человеку сама.
+    @State private var autoCentered = false
+    /// «Где я» нажата вручную: камеру двигаем всегда.
+    @State private var explicitLocate = false
+    @State private var openedPost = false
+
+    private var styleURL: URL {
+        CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark)
+    }
 
     var body: some View {
+        baseView
+            .confirmationDialog(choiceTitle, isPresented: Binding(
+                get: { choice != nil },
+                set: { if !$0 { choice = nil } }
+            ), titleVisibility: .visible) {
+                choiceButtons
+            }
+            .sheet(isPresented: $showLayers) { layersSheet }
+            .navigationDestination(isPresented: Binding(
+                get: { route != nil },
+                set: { if !$0 { route = nil } }
+            )) {
+                routeView
+            }
+    }
+
+    private var baseView: some View {
         ZStack(alignment: .top) {
             mapLayer
             if startLat != nil {
@@ -96,13 +177,13 @@ struct CityMapView: View {
         // Общая карта: при уже выданном разрешении сразу показать «я» (как было). У карты поста — нет: камера на посте.
         .onAppear { if focus == nil { locator.startIfAllowed() } }
         .onChange(of: locator.deniedStamp) { _ in
+            explicitLocate = false
             showToast("Нет доступа к геолокации. Разрешите её в Настройках")
         }
-        .navigationDestination(isPresented: Binding(
-            get: { route != nil },
-            set: { if !$0 { route = nil } }
-        )) {
-            routeView
+        .onChange(of: filterKey) { _ in filtersChanged() }
+        .onChange(of: scenePhase) { phase in
+            // Возврат из фона: данные могли устареть — обновляем сразу, не ждём 90 секунд.
+            if phase == .active && data != nil { reload() }
         }
     }
 
@@ -121,12 +202,18 @@ struct CityMapView: View {
             CityMapCanvas(
                 styleURL: styleURL,
                 startLat: la, startLng: lo, startZoom: startZoom,
-                pins: visiblePins,
+                pins: pins,
                 outages: visibleOutages,
                 userCoordinate: userCoord,
                 command: command,
                 onSelectPin: { pinId in selectPin(pinId) },
-                onSelectOutage: { id in selectOutage(id) }
+                onSelectOutage: { id in selectOutage(id) },
+                selectedPinId: selectedPinId,
+                reloadToken: reloadToken,
+                onSelectGroup: { ids in choice = .group(ids) },
+                onTapEmpty: { tappedEmpty() },
+                onUserGesture: { started in if started { userTouched = true } },
+                onLoadFailed: { mapFailed = true }
             )
             .ignoresSafeArea(edges: .bottom)
         } else if disabled {
@@ -145,7 +232,27 @@ struct CityMapView: View {
 
     // MARK: Данные для карты
 
-    private var visiblePins: [CityMapPin] {
+    /// Всё, что меняет набор маркеров на карте: при смене пересчитываем pins один раз, а не в каждом body.
+    private var filterKey: String {
+        "\(onlyOpen)|\(onlyPromo)|\(onlyQueue)|\(showLost)|\(showEvents)|\(showPromoBadges)|\(showQueueBadges)"
+    }
+
+    private var visibleOutages: [CityMapOutage] {
+        guard showOutages, let d = data else { return [] }
+        return d.outages
+    }
+
+    private var selectedPinId: String? {
+        guard let sel = selection else { return nil }
+        switch sel {
+        case .shop(let s): return "shop-\(s.id)"
+        case .feed(let f): return "feed-\(f.postId)"
+        case .place: return "focus"
+        case .outage: return nil
+        }
+    }
+
+    private func recomputePins() {
         var out: [CityMapPin] = []
         if let d = data {
             for s in d.shops {
@@ -162,20 +269,24 @@ struct CityMapView: View {
             }
         }
         if let f = focus {
-            out.append(CityMapPin(id: "focus", kind: .place, lat: f.lat, lng: f.lng))
+            // Пост уже есть среди точек ленты — отдельный маркер места не рисуем (два маркера в одной точке).
+            var feedShown = false
+            if let pid = postId { feedShown = out.contains(where: { $0.id == "feed-\(pid)" }) }
+            if !feedShown { out.append(CityMapPin(id: "focus", kind: .place, lat: f.lat, lng: f.lng)) }
         }
-        return out
+        pins = out
     }
 
-    private var visibleOutages: [CityMapOutage] {
-        guard showOutages, let d = data else { return [] }
-        return d.outages
+    private func filtersChanged() {
+        recomputePins()
+        revalidateSelection()
     }
 
     private func shopPin(_ s: CityMapShop) -> CityMapPin {
         return CityMapPin(id: "shop-\(s.id)", kind: CityMapPinKind.shopKind(s.kind),
-                          lat: s.lat, lng: s.lng, closed: !s.openNow, promo: s.promo != nil,
-                          queueLevel: s.queue?.level, queueWait: s.queue?.waitMin,
+                          lat: s.lat, lng: s.lng, closed: !s.openNow, promo: s.promo != nil && showPromoBadges,
+                          queueLevel: showQueueBadges ? s.queue?.level : nil,
+                          queueWait: showQueueBadges ? s.queue?.waitMin : nil,
                           logo: s.logo, title: s.name)
     }
 
@@ -187,17 +298,65 @@ struct CityMapView: View {
         }
     }
 
+    /// Карточка могла устареть (обновление данных, смена фильтров): берём свежий объект по id или закрываем.
+    private func revalidateSelection() {
+        guard let sel = selection, let d = data else { return }
+        switch sel {
+        case .shop(let s):
+            if let n = d.shops.first(where: { $0.id == s.id }), pins.contains(where: { $0.id == "shop-\(s.id)" }) {
+                selection = .shop(n)
+            } else {
+                selection = nil
+            }
+        case .feed(let f):
+            if let n = d.feed.first(where: { $0.postId == f.postId }), pins.contains(where: { $0.id == "feed-\(f.postId)" }) {
+                selection = .feed(n)
+            } else {
+                selection = nil
+            }
+        case .outage(let o):
+            if showOutages, let n = d.outages.first(where: { $0.postId == o.postId }) {
+                selection = .outage(n)
+            } else {
+                selection = nil
+            }
+        case .place:
+            break
+        }
+    }
+
+    /// Хоть один фильтр включён, а заведений на карте нет — подсказка «Сбросить».
+    private var noShopsForFilters: Bool {
+        guard let d = data, !d.shops.isEmpty, onlyOpen || onlyPromo || onlyQueue else { return false }
+        return !pins.contains(where: { $0.id.hasPrefix("shop-") })
+    }
+
+    private func resetFilters() {
+        onlyOpen = false
+        onlyPromo = false
+        onlyQueue = false
+    }
+
     // MARK: Верх: поиск и слои
 
     private var overlayTop: some View {
         VStack(alignment: .leading, spacing: 8) {
             searchField
-            if !searchResults.isEmpty { resultsList }
+            if !searchResults.isEmpty {
+                resultsList
+            } else if searchQuery.count >= 2 {
+                nothingFound
+            }
             chipsRow
             if failed { staleBanner }
+            if mapFailed { mapFailedBanner }
         }
         .padding(.horizontal, YMSpace.lg)
         .padding(.top, 8)
+    }
+
+    private var searchQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var searchField: some View {
@@ -206,6 +365,7 @@ struct CityMapView: View {
             TextField("Найти заведение", text: $query)
                 .font(YMFont.body)
                 .submitLabel(.search)
+                .focused($searchFocused)
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted)
@@ -219,42 +379,87 @@ struct CityMapView: View {
         .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
     }
 
+    /// Поиск по названию, виду («аптека», «ресторан») и слову «акция».
+    private func matches(_ s: CityMapShop, _ q: String) -> Bool {
+        if s.name.localizedCaseInsensitiveContains(q) { return true }
+        if CityMapText.kindTitle(s.kind).localizedCaseInsensitiveContains(q) { return true }
+        if s.promo != nil && q.lowercased().hasPrefix("акци") { return true }
+        return false
+    }
+
     private var searchResults: [CityMapShop] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = searchQuery
         guard q.count >= 2, let d = data else { return [] }
-        return Array(d.shops.filter { $0.name.localizedCaseInsensitiveContains(q) }.prefix(6))
+        return Array(d.shops.filter { matches($0, q) }.prefix(6))
     }
 
     private var resultsList: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(searchResults) { s in
-                Button { pickShop(s) } label: {
-                    HStack {
-                        Text(s.name).font(YMFont.subhead).foregroundStyle(YMColor.text).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Button { pickShop(s) } label: { resultRow(s) }
+                    .buttonStyle(.plain)
             }
         }
         .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
     }
 
+    private func resultRow(_ s: CityMapShop) -> some View {
+        let kind = CityMapPinKind.shopKind(s.kind)
+        var meta = CityMapText.hours(openNow: s.openNow, openUntil: s.openUntil, opensAt: s.opensAt)
+        if let u = userCoord {
+            let m = CLLocation(latitude: u.latitude, longitude: u.longitude)
+                .distance(from: CLLocation(latitude: s.lat, longitude: s.lng))
+            meta = "\(meta) · \(CityMapText.distance(m))"
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: CityMapPinStyle.symbol(kind))
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.white)
+                .frame(width: 28, height: 28)
+                .background(Color(CityMapPinStyle.color(kind)), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(s.name).font(YMFont.subhead).foregroundStyle(YMColor.text).lineLimit(1)
+                Text(meta).font(YMFont.caption).foregroundStyle(YMColor.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+
+    private var nothingFound: some View {
+        Text("Ничего не найдено")
+            .font(YMFont.subhead).foregroundStyle(YMColor.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
+    }
+
     private var chipsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                layersButton
                 chip("Открыто сейчас", $onlyOpen)
-                chip("Акции", $onlyPromo)
-                chip("Очереди", $onlyQueue)
-                chip("Потеряшки", $showLost)
-                chip("События", $showEvents)
-                chip("Отключения", $showOutages)
+                chip("Только акции", $onlyPromo)
+                chip("Только очереди", $onlyQueue)
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private var layersButton: some View {
+        Button { Haptics.selection(); searchFocused = false; showLayers = true } label: {
+            Image(systemName: "square.3.layers.3d")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(YMColor.text)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(YMColor.surface, in: Capsule())
+                .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Слои карты")
     }
 
     private func chip(_ title: String, _ on: Binding<Bool>) -> some View {
@@ -267,6 +472,7 @@ struct CityMapView: View {
                 .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(on.wrappedValue ? .isSelected : [])
     }
 
     private var staleBanner: some View {
@@ -283,6 +489,107 @@ struct CityMapView: View {
         .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
     }
 
+    private var mapFailedBanner: some View {
+        HStack(spacing: 10) {
+            Text("Карта не загрузилась").font(YMFont.caption).foregroundStyle(YMColor.text)
+            Spacer(minLength: 0)
+            Button { retryMapStyle() } label: {
+                Text("Повторить").font(YMFont.caption).foregroundStyle(YMColor.accent)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
+    }
+
+    private func retryMapStyle() {
+        mapFailed = false
+        reloadToken += 1
+    }
+
+    // MARK: Слои
+
+    private var layersSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Слои карты").font(YMFont.headline).foregroundStyle(YMColor.text)
+                Spacer(minLength: 0)
+                Button { showLayers = false } label: {
+                    Text("Готово").font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, YMSpace.lg).padding(.vertical, 14)
+            List {
+                Section {
+                    Toggle("Потеряшки и находки", isOn: $showLost)
+                    Toggle("События", isOn: $showEvents)
+                    Toggle("Отключения воды, света, газа", isOn: $showOutages)
+                    Toggle("Значки акций", isOn: $showPromoBadges)
+                    Toggle("Значки очередей", isOn: $showQueueBadges)
+                }
+                Section {
+                    Text("Значок-звезда на заведении — идёт акция. Подпись «свободно» или «≈ N мин» — очередь по данным кассы. Цветной круг на карте — зона отключения.")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+        .background(YMColor.bg.ignoresSafeArea())
+        .modifier(CityMapSheetDetents())
+    }
+
+    // MARK: Диалог выбора
+
+    private var choiceTitle: String {
+        guard let c = choice else { return "" }
+        switch c {
+        case .route: return "Как дойти"
+        case .group(let ids): return "В этом здании: \(ids.count)"
+        }
+    }
+
+    @ViewBuilder private var choiceButtons: some View {
+        switch choice {
+        case .route(let t):
+            if CityMapLinks.hasYandexMaps {
+                Button("Яндекс Карты") { CityMapLinks.openYandexMaps(lat: t.lat, lng: t.lng) }
+            }
+            if CityMapLinks.hasYandexNavi {
+                Button("Яндекс Навигатор") { CityMapLinks.openYandexNavi(lat: t.lat, lng: t.lng) }
+            }
+            if CityMapLinks.has2GIS {
+                Button("2ГИС") { CityMapLinks.open2GIS(lat: t.lat, lng: t.lng) }
+            }
+            if !CityMapLinks.hasYandexMaps {
+                Button("Яндекс Карты в браузере") { CityMapLinks.openYandexWeb(lat: t.lat, lng: t.lng) }
+            }
+            Button("Apple Карты") { CityMapLinks.route(lat: t.lat, lng: t.lng, name: t.name) }
+        case .group(let ids):
+            ForEach(ids, id: \.self) { id in
+                Button(pinTitle(id)) { selectPin(id) }
+            }
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func pinTitle(_ pinId: String) -> String {
+        guard let d = data else { return pinId }
+        if pinId.hasPrefix("shop-"), let id = Int(pinId.dropFirst(5)), let s = d.shops.first(where: { $0.id == id }) {
+            return s.name
+        }
+        if pinId.hasPrefix("feed-"), let id = Int(pinId.dropFirst(5)), let f = d.feed.first(where: { $0.postId == id }) {
+            return f.title.isEmpty ? topicTitle(f.topic) : f.title
+        }
+        return "Место на карте"
+    }
+
+    private func askRoute(lat: Double, lng: Double, name: String) {
+        choice = .route(CityMapRouteTarget(lat: lat, lng: lng, name: name))
+    }
+
     // MARK: Низ: «Где я», подсказка, карточка
 
     private var overlayBottom: some View {
@@ -295,9 +602,10 @@ struct CityMapView: View {
                     .background(Color.black.opacity(0.75), in: Capsule())
             }
             if selection == nil, let d = data, d.shops.isEmpty { emptyShopsHint }
+            if selection == nil && noShopsForFilters { noMatchesHint }
             HStack {
                 Spacer(minLength: 0)
-                Button { Haptics.light(); locator.request() } label: {
+                Button { locateMe() } label: {
                     Image(systemName: "location.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(YMColor.accent)
@@ -316,6 +624,12 @@ struct CityMapView: View {
         .padding(.bottom, 44)
     }
 
+    private func locateMe() {
+        Haptics.light()
+        explicitLocate = true
+        locator.request()
+    }
+
     private var emptyShopsHint: some View {
         Text("Заведения пока не отмечены на карте — они появятся, когда владельцы укажут адрес")
             .font(YMFont.caption).foregroundStyle(YMColor.text)
@@ -325,11 +639,25 @@ struct CityMapView: View {
             .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
     }
 
+    private var noMatchesHint: some View {
+        HStack(spacing: 10) {
+            Text("Ничего не подходит под фильтры").font(YMFont.caption).foregroundStyle(YMColor.text)
+            Button { resetFilters() } label: {
+                Text("Сбросить").font(YMFont.caption).foregroundStyle(YMColor.accent)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
+    }
+
     @ViewBuilder private func card(_ sel: MapSelection) -> some View {
         switch sel {
         case .shop(let s): shopCard(s)
         case .feed(let f): feedCard(f)
         case .outage(let o): outageCard(o)
+        case .place(let p): placeCard(p)
         }
     }
 
@@ -339,7 +667,8 @@ struct CityMapView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        // Карточка на токенах темы (в тёмной теме белый фон давал нечитаемый светлый текст).
+        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(color: Color.black.opacity(0.18), radius: 10, y: 3)
         .overlay(alignment: .topTrailing) {
             Button { selection = nil } label: {
@@ -351,6 +680,22 @@ struct CityMapView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Закрыть")
         }
+        // Свайп вниз закрывает карточку.
+        .gesture(
+            DragGesture(minimumDistance: 24).onEnded { v in
+                if v.translation.height > 50 { selection = nil }
+            }
+        )
+    }
+
+    /// «350 м · пешком ≈ 5 мин» от точки «я»; нет точки — nil.
+    private func distanceLine(lat: Double, lng: Double) -> String? {
+        guard let u = userCoord else { return nil }
+        let m = CLLocation(latitude: u.latitude, longitude: u.longitude)
+            .distance(from: CLLocation(latitude: lat, longitude: lng))
+        let d = CityMapText.distance(m)
+        if m > 5000 { return d }
+        return "\(d) · пешком ≈ \(CityMapText.walkMinutes(m)) мин"
     }
 
     private func shopCard(_ s: CityMapShop) -> some View {
@@ -358,10 +703,13 @@ struct CityMapView: View {
             HStack(spacing: 12) {
                 logo(s)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(s.name).font(YMFont.headline).foregroundStyle(Color.black).lineLimit(2)
+                    Text(s.name).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(2)
                     Text(CityMapText.hours(openNow: s.openNow, openUntil: s.openUntil, opensAt: s.opensAt))
                         .font(YMFont.caption)
                         .foregroundStyle(s.openNow ? YMColor.statusDone : YMColor.muted)
+                    if let dl = distanceLine(lat: s.lat, lng: s.lng) {
+                        Text(dl).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    }
                 }
                 Spacer(minLength: 24)
             }
@@ -371,12 +719,12 @@ struct CityMapView: View {
             }
             if let q = s.queue {
                 Label(CityMapText.queue(q), systemImage: "person.2.fill")
-                    .font(YMFont.caption).foregroundStyle(Color.black.opacity(0.7))
+                    .font(YMFont.caption).foregroundStyle(YMColor.text.opacity(0.7))
             }
             HStack(spacing: 10) {
                 Button { openShop(s) } label: { Text("Открыть меню") }
                     .buttonStyle(YMPrimaryButtonStyle())
-                Button { CityMapLinks.route(lat: s.lat, lng: s.lng, name: s.name) } label: { Text("Как дойти") }
+                Button { askRoute(lat: s.lat, lng: s.lng, name: s.name) } label: { Text("Как дойти") }
                     .buttonStyle(YMSecondaryButtonStyle())
             }
         }
@@ -416,7 +764,7 @@ struct CityMapView: View {
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            Text(f.title).font(YMFont.headline).foregroundStyle(Color.black).lineLimit(3)
+            Text(f.title).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(3)
             Button { openPost(f.postId) } label: { Text("Открыть пост") }
                 .buttonStyle(YMPrimaryButtonStyle())
         }
@@ -425,9 +773,22 @@ struct CityMapView: View {
     private func outageCard(_ o: CityMapOutage) -> some View {
         cardShell {
             Text(CityMapText.outageLine(kind: o.kind, to: o.to)).font(YMFont.caption).foregroundStyle(YMColor.muted)
-            Text(o.title).font(YMFont.headline).foregroundStyle(Color.black).lineLimit(3)
+            Text(o.title).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(3)
             Button { openPost(o.postId) } label: { Text("Открыть пост") }
                 .buttonStyle(YMPrimaryButtonStyle())
+        }
+    }
+
+    /// Место из поста, которого нет среди точек ленты (запись скрыта или без широты в city-map).
+    private func placeCard(_ p: FeedPlace) -> some View {
+        cardShell {
+            Text("Место из записи").font(YMFont.caption).foregroundStyle(YMColor.muted)
+            Text(p.caption).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(3)
+            if let dl = distanceLine(lat: p.lat, lng: p.lng) {
+                Text(dl).font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
+            Button { askRoute(lat: p.lat, lng: p.lng, name: p.caption) } label: { Text("Как дойти") }
+                .buttonStyle(YMSecondaryButtonStyle())
         }
     }
 
@@ -443,6 +804,11 @@ struct CityMapView: View {
     // MARK: Действия
 
     private func selectPin(_ pinId: String) {
+        searchFocused = false
+        if pinId == "focus", let f = focus {
+            selection = .place(f)
+            return
+        }
         guard let d = data else { return }
         if pinId.hasPrefix("shop-"), let id = Int(pinId.dropFirst(5)), let s = d.shops.first(where: { $0.id == id }) {
             selection = .shop(s)
@@ -452,12 +818,19 @@ struct CityMapView: View {
     }
 
     private func selectOutage(_ id: Int) {
+        searchFocused = false
         guard let o = data?.outages.first(where: { $0.postId == id }) else { return }
         selection = .outage(o)
     }
 
+    private func tappedEmpty() {
+        searchFocused = false
+        selection = nil
+    }
+
     private func pickShop(_ s: CityMapShop) {
         query = ""
+        searchFocused = false
         selection = .shop(s)
         moveTo(lat: s.lat, lng: s.lng, zoom: 16)
     }
@@ -482,12 +855,26 @@ struct CityMapView: View {
             startLng = f.lng
             startZoom = 16
         }
+        recomputePins()
     }
 
+    /// Пришла точка человека. Кнопка «Где я» — камера едет всегда. Тихое определение при входе — только ставит
+    /// точку «я»; камеру двигает один раз, если карту ещё не трогали и человек в пределах ~30 км от центра города.
     private func onLocated() {
         guard let la = locator.lat, let lo = locator.lng else { return }
         userCoord = CLLocationCoordinate2D(latitude: la, longitude: lo)
-        moveTo(lat: la, lng: lo, zoom: 15)
+        if explicitLocate {
+            explicitLocate = false
+            moveTo(lat: la, lng: lo, zoom: 15)
+            return
+        }
+        if focus != nil || userTouched || autoCentered { return }
+        guard let sLa = startLat, let sLo = startLng else { return }
+        let m = CLLocation(latitude: la, longitude: lo).distance(from: CLLocation(latitude: sLa, longitude: sLo))
+        if m <= 30_000 {
+            autoCentered = true
+            moveTo(lat: la, lng: lo, zoom: 15)
+        }
     }
 
     private func showToast(_ text: String) {
@@ -505,6 +892,16 @@ struct CityMapView: View {
     }
 
     private func refreshLoop() async {
+        // Сначала — последний сохранённый ответ этого города: карта появляется сразу, без ожидания сети.
+        let key = session.cityId ?? 0
+        if shownCity != -1 && shownCity != key {
+            data = nil
+            selection = nil
+            recomputePins()
+        }
+        if data == nil, let cached = CityMapCache.load(cityId: session.cityId) {
+            applyData(cached, cityKey: key)
+        }
         while !Task.isCancelled {
             await load()
             if disabled { return }
@@ -515,27 +912,9 @@ struct CityMapView: View {
     private func load() async {
         do {
             let d = try await CityMapAPI.fetch(cityId: session.cityId)
-            data = d
+            applyData(d, cityKey: session.cityId ?? 0)
             failed = false
             loading = false
-            if startLat == nil, let la = d.centerLat, let lo = d.centerLng {
-                startLat = la
-                startLng = lo
-                startZoom = d.zoom
-            }
-            if startLat == nil {
-                // сервер не прислал центр: берём первое заведение
-                if let s = d.shops.first {
-                    startLat = s.lat
-                    startLng = s.lng
-                    startZoom = 12
-                }
-            }
-            if startLat == nil {
-                startLat = 55.7558
-                startLng = 37.6173
-                startZoom = 10
-            }
         } catch {
             loading = false
             if let c = error as? CityError, c.isFeatureDisabled {
@@ -544,5 +923,50 @@ struct CityMapView: View {
                 failed = true
             }
         }
+    }
+
+    private func applyData(_ d: CityMapData, cityKey: Int) {
+        data = d
+        recomputePins()
+        // Город сменили, пока карта открыта: камера — на центр нового города (карту поста не трогаем).
+        if shownCity != -1 && shownCity != cityKey && focus == nil, let la = d.centerLat, let lo = d.centerLng {
+            moveTo(lat: la, lng: lo, zoom: d.zoom)
+        }
+        shownCity = cityKey
+        if startLat == nil, let la = d.centerLat, let lo = d.centerLng {
+            startLat = la
+            startLng = lo
+            startZoom = d.zoom
+        }
+        if startLat == nil {
+            // сервер не прислал центр: берём первое заведение
+            if let s = d.shops.first {
+                startLat = s.lat
+                startLng = s.lng
+                startZoom = 12
+            }
+        }
+        if startLat == nil {
+            startLat = 55.7558
+            startLng = 37.6173
+            startZoom = 10
+        }
+        revalidateSelection()
+        openPostCardIfNeeded()
+    }
+
+    /// Карта из поста: если пост есть среди точек ленты — сразу его карточка.
+    private func openPostCardIfNeeded() {
+        if openedPost { return }
+        guard let pid = postId, let d = data, let f = d.feed.first(where: { $0.postId == pid }) else { return }
+        openedPost = true
+        selection = .feed(f)
+    }
+}
+
+/// Лист «Слои»: на iOS 16+ — средняя высота (presentationDetents есть с 16.0).
+private struct CityMapSheetDetents: ViewModifier {
+    func body(content: Content) -> some View {
+        content.presentationDetents([.medium, .large])
     }
 }

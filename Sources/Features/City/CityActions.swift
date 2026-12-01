@@ -44,6 +44,15 @@ final class CityActions: ObservableObject {
 
     /// Что выполнить после принятия правил.
     var afterRules: (() -> Void)?
+    /// Действие, которое запускается, когда лист правил уже закрылся (onDismiss), а не по таймеру.
+    var afterSheet: (() -> Void)?
+
+    func sheetDidDismiss() {
+        let go = afterSheet
+        afterSheet = nil
+        afterRules = nil   // лист закрыли смахиванием или кнопкой — отложенное действие не нужно
+        go?()
+    }
     /// Пост создан или изменён (экран обновляет список).
     var onPostSaved: ((FeedPost) -> Void)?
     /// Автор заблокирован (экран убирает его посты и комментарии).
@@ -52,7 +61,8 @@ final class CityActions: ObservableObject {
     var isLoggedIn: Bool { Session.shared.isLoggedIn }
 
     func applyMeta(_ m: FeedMeta) {
-        if !m.topics.isEmpty { meta = m }
+        // Присваиваем только при изменении: иначе каждая загрузка перерисовывала бы все карточки.
+        if !m.topics.isEmpty && m != meta { meta = m }
     }
 
     func requireLogin() -> Bool {
@@ -89,6 +99,11 @@ final class CityActions: ObservableObject {
 
     // MARK: Лайк
 
+    /// Один запрос на пост: быстрые нажатия не гонятся друг с другом, уходит последнее желание.
+    private var likeBusy = Set<Int>()
+    private var likeWant: [Int: Bool] = [:]
+    private var likeShown: [Int: FeedPost] = [:]
+
     func toggleLike(_ post: FeedPost, apply: @escaping (FeedPost) -> Void) {
         guard requireLogin() else { return }
         var next = post
@@ -96,37 +111,94 @@ final class CityActions: ObservableObject {
         next.likesCount = max(0, post.likesCount + (next.liked ? 1 : -1))
         apply(next)
         Haptics.light()
-        let want = next.liked
-        let optimistic = next
-        Task {
+        likeWant[post.id] = next.liked
+        likeShown[post.id] = next
+        if likeBusy.contains(post.id) { return }
+        likeBusy.insert(post.id)
+        Task { await sendLike(base: post, apply: apply) }
+    }
+
+    private func sendLike(base: FeedPost, apply: @escaping (FeedPost) -> Void) async {
+        let id = base.id
+        var confirmed = (liked: base.liked, count: base.likesCount)
+        var rounds = 0
+        while let want = likeWant[id], want != confirmed.liked, rounds < 6 {
+            rounds += 1
             do {
-                let r = try await CityAPI.like(post.id, on: want)
-                var fin = optimistic
-                fin.liked = r.liked
-                fin.likesCount = r.count
-                apply(fin)
+                let r = try await CityAPI.like(id, on: want)
+                confirmed = (liked: r.liked, count: r.count)
             } catch {
-                apply(post)
+                // Откат к последнему подтверждённому состоянию (а не к снимку до первого нажатия).
+                var back = likeShown[id] ?? base
+                back.liked = confirmed.liked
+                back.likesCount = confirmed.count
+                likeWant[id] = nil
+                likeShown[id] = nil
+                likeBusy.remove(id)
+                apply(back)
                 handle(error)
+                return
             }
         }
+        var fin = likeShown[id] ?? base
+        fin.liked = confirmed.liked
+        fin.likesCount = confirmed.count
+        likeWant[id] = nil
+        likeShown[id] = nil
+        likeBusy.remove(id)
+        apply(fin)
     }
 
     // MARK: Голос
 
+    private var votingPosts = Set<Int>()
+
     func vote(_ post: FeedPost, optionId: Int, apply: @escaping (FeedPost) -> Void) {
         guard requireLogin() else { return }
+        guard !votingPosts.contains(post.id), let poll = post.poll, poll.myVote == nil, !poll.closed else { return }
+        votingPosts.insert(post.id)
+        // Сразу показываем выбор и проценты; сервер потом пришлёт точные числа.
+        var shown = post
+        shown.poll = CityActions.pollAfterVote(poll, optionId: optionId)
+        apply(shown)
+        Haptics.light()
         Task {
             do {
-                let poll = try await CityAPI.vote(postId: post.id, optionId: optionId)
-                var fin = post
-                fin.poll = poll
+                let fresh = try await CityAPI.vote(postId: post.id, optionId: optionId)
+                var fin = shown
+                fin.poll = fresh
                 apply(fin)
                 Haptics.success()
             } catch {
+                if let c = error as? CityError, c.code == "already_voted" || c.code == "poll_closed" {
+                    // Голос уже учтён (или опрос закрыт): берём актуальный пост с сервера.
+                    if let d = try? await CityAPI.post(post.id), let p = d.post {
+                        apply(p)
+                    } else {
+                        apply(post)
+                    }
+                } else {
+                    apply(post)
+                }
                 handle(error)
             }
+            votingPosts.remove(post.id)
         }
+    }
+
+    /// Локальный пересчёт опроса после своего голоса (до ответа сервера).
+    private static func pollAfterVote(_ poll: FeedPoll, optionId: Int) -> FeedPoll {
+        var p = poll
+        p.myVote = optionId
+        p.totalVotes = poll.totalVotes + 1
+        for i in 0..<p.options.count where p.options[i].id == optionId {
+            p.options[i].votes += 1
+        }
+        let total = max(1, p.totalVotes)
+        for i in 0..<p.options.count {
+            p.options[i].percent = min(100, (p.options[i].votes * 100 + total / 2) / total)
+        }
+        return p
     }
 
     // MARK: Подписки и блокировки
@@ -176,7 +248,16 @@ final class CityActions: ObservableObject {
         sheet = .photos(photos, start)
     }
 
+    /// Вошедшему, которому писать нельзя (сервер: can_post = false), показываем причину вместо формы.
+    private func cannotPostNotice() -> Bool {
+        guard Session.shared.isLoggedIn, !meta.canPost else { return false }
+        let why = meta.cannotPostReason ?? ""
+        toast = why.isEmpty ? "Сейчас писать в ленту нельзя" : why
+        return true
+    }
+
     func openCompose(editing: FeedPost?) {
+        if cannotPostNotice() { return }
         if !meta.topics.isEmpty {
             requireRules { [weak self] in self?.sheet = .compose(editing) }
             return
@@ -200,6 +281,7 @@ final class CityActions: ObservableObject {
             toast = "Темы пока недоступны. Попробуйте позже"
             return
         }
+        if cannotPostNotice() { return }
         requireRules { [weak self] in self?.sheet = .compose(editing) }
     }
 }
@@ -211,7 +293,7 @@ struct CityActionsHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $actions.sheet) { s in
+            .sheet(item: $actions.sheet, onDismiss: { actions.sheetDidDismiss() }) { s in
                 sheetContent(s)
             }
             .errorToast($actions.toast)
@@ -278,7 +360,7 @@ struct CityRulesSheet: View {
                     if let r = rules {
                         Text(r.title.isEmpty ? "Правила ленты" : r.title)
                             .font(YMFont.title3).foregroundStyle(YMColor.text)
-                        Text(r.text).font(YMFont.body).foregroundStyle(YMColor.text)
+                        rulesText(r.text).font(YMFont.body).foregroundStyle(YMColor.text)
                     } else if let e = error {
                         ErrorRetryView(message: e) { Task { await load() } }
                     } else {
@@ -308,6 +390,13 @@ struct CityRulesSheet: View {
         }
     }
 
+    /// Правила приходят в Markdown (**жирный**): показываем без звёздочек, переносы строк сохраняем.
+    private func rulesText(_ raw: String) -> Text {
+        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        if let a = try? AttributedString(markdown: raw, options: opts) { return Text(a) }
+        return Text(raw)
+    }
+
     private func load() async {
         error = nil
         do { rules = try await CityAPI.rules() } catch { self.error = CityAPI.message(error) }
@@ -324,11 +413,9 @@ struct CityRulesSheet: View {
                 actions.meta = m
                 let next = actions.afterRules
                 actions.afterRules = nil
+                // Следующий лист открываем в onDismiss этого (а не по таймеру).
+                actions.afterSheet = next
                 actions.sheet = nil
-                if let go = next {
-                    // Лист закрывается — следующий открываем после его ухода.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { go() }
-                }
             } catch {
                 actions.toast = CityAPI.message(error)
             }
@@ -430,6 +517,13 @@ struct CityPhotoViewer: View {
                     CachedAsyncImage(url: API.imageURL(pair.element.full ?? pair.element.card), maxPixel: 2000) { phase in
                         if let img = phase.image {
                             img.resizable().scaledToFit()
+                        } else if phase.error != nil {
+                            VStack(spacing: 8) {
+                                Image(systemName: "photo.badge.exclamationmark")
+                                    .font(.system(size: 34)).foregroundStyle(Color.white.opacity(0.7))
+                                Text("Не удалось загрузить фото")
+                                    .font(YMFont.subhead).foregroundStyle(Color.white.opacity(0.7))
+                            }
                         } else {
                             ProgressView().tint(.white)
                         }

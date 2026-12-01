@@ -6,6 +6,7 @@ import MapLibre
 // «Живая карта города» (А5457): обёртка над MapLibre Native (SPM MapLibre 7.0.0, ios-v7.0.0).
 // Только API аннотаций (MLNPointAnnotation + MLNAnnotationView, MLNPolygon): слои стиля не используем.
 // Кластеры — сеткой на клиенте по целому уровню зума, пересчёт в regionDidChange.
+// Аннотации — только в видимой области с запасом (пересчёт при сдвиге за запас): не держим сотни UIKit-видов вне экрана.
 // Атрибуцию © OpenStreetMap и логотип MapLibre не прячем (лицензия).
 
 enum CityMapPinKind: String {
@@ -42,19 +43,33 @@ struct CityMapPin: Identifiable, Hashable {
     /// Название для подписи под маркером (только у заведений).
     var title: String?
 
+    /// Подпись для VoiceOver.
+    var accessibilityName: String {
+        if let t = title, !t.isEmpty { return t }
+        switch kind {
+        case .lost: return "Потеряшка"
+        case .found: return "Нашлось"
+        case .event: return "Событие"
+        case .place: return "Место"
+        case .user: return "Вы здесь"
+        default: return "Заведение"
+        }
+    }
+
     /// Всё, что меняет вид маркера: при изменении маркер пересоздаётся.
     var signature: String {
         "\(id)|\(closed)|\(promo)|\(queueLevel ?? "")|\(queueWait ?? 0)|\(logo ?? "")|\(title ?? "")"
     }
 }
 
-/// Загрузчик логотипов для маркеров: кэш в памяти, уменьшение до ~80 px, один запрос на адрес.
+/// Загрузчик логотипов для маркеров: общий конвейер картинок (раскодирование не на главном потоке),
+/// круг вырезается один раз при загрузке, ошибка помнится 60 секунд (потом можно пробовать снова).
 @MainActor
 final class CityMapLogoLoader {
     static let shared = CityMapLogoLoader()
     private let cache = NSCache<NSString, UIImage>()
     private var waiting: [String: [@MainActor () -> Void]] = [:]
-    private var failed: Set<String> = []
+    private var failedAt: [String: Date] = [:]
 
     func cached(_ key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
@@ -63,46 +78,56 @@ final class CityMapLogoLoader {
     /// Вызывает done на главном потоке, когда картинка легла в кэш. При ошибке done не вызывается.
     func load(_ key: String, done: @escaping @MainActor () -> Void) {
         if cache.object(forKey: key as NSString) != nil { done(); return }
-        if failed.contains(key) { return }
+        if let t = failedAt[key], Date().timeIntervalSince(t) < 60 { return }
         if waiting[key] != nil {
             waiting[key]?.append(done)
             return
         }
         guard let url = API.imageURL(key) else {
-            failed.insert(key)
+            failedAt[key] = Date()
             return
         }
         waiting[key] = [done]
-        Task { @MainActor in
+        let job: Task<Void, Never> = Task { @MainActor [weak self] in
+            guard let self else { return }
             await self.fetch(key, url: url)
         }
+        _ = job
     }
 
     private func fetch(_ key: String, url: URL) async {
         var img: UIImage?
-        if let r = try? await URLSession.shared.data(from: url), let raw = UIImage(data: r.0) {
-            img = CityMapLogoLoader.shrink(raw, maxSide: 80)
+        if let raw = try? await ImagePipeline.load(url, maxPixel: 84) {
+            img = CityMapLogoLoader.circular(raw, side: 84)
         }
         let list = waiting.removeValue(forKey: key) ?? []
         guard let ok = img else {
-            failed.insert(key)
+            failedAt[key] = Date()
             return
         }
+        failedAt.removeValue(forKey: key)
         cache.setObject(ok, forKey: key as NSString)
         for cb in list { cb() }
     }
 
-    private static func shrink(_ img: UIImage, maxSide: CGFloat) -> UIImage {
+    /// Квадрат side×side: белый круг и логотип по центру (aspect fill), вне круга прозрачно.
+    private static func circular(_ img: UIImage, side: CGFloat) -> UIImage {
         let w = img.size.width
         let h = img.size.height
-        let m = max(w, h)
-        if m <= maxSide || m <= 0 { return img }
-        let k = maxSide / m
-        let size = CGSize(width: max(1, (w * k).rounded()), height: max(1, (h * k).rounded()))
+        if w <= 0 || h <= 0 { return img }
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
+        fmt.opaque = false
+        let size = CGSize(width: side, height: side)
         return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
-            img.draw(in: CGRect(origin: .zero, size: size))
+            let oval = UIBezierPath(ovalIn: CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            oval.fill()
+            oval.addClip()
+            let k = max(side / w, side / h)
+            let dw = w * k
+            let dh = h * k
+            img.draw(in: CGRect(x: (side - dw) / 2, y: (side - dh) / 2, width: dw, height: dh))
         }
     }
 }
@@ -119,8 +144,44 @@ final class CityMapPoint: MLNPointAnnotation {
     var itemKey = ""
     var pin: CityMapPin?
     var clusterCount = 0
+    /// Координаты участников кластера (для «приблизить к ним»).
+    var members: [CLLocationCoordinate2D] = []
     /// Показывать подпись с названием (зум ≥ 14 и нет наложения).
     var showLabel = false
+}
+
+/// Вид маркера: нажатие ловится только по кружку (широкая рамка с подписью не перехватывает тапы соседей).
+final class CityMapPinView: MLNAnnotationView {
+    var hitRect: CGRect?
+    // Конструктор init(reuseIdentifier:) унаследован от MLNAnnotationView (своих init нет).
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if let r = hitRect { return r.insetBy(dx: -4, dy: -4).contains(point) }
+        return super.point(inside: point, with: event)
+    }
+}
+
+/// Прямоугольник на карте (широта/долгота) — для отбора маркеров в видимой области.
+struct CityMapBox {
+    var minLat: Double
+    var maxLat: Double
+    var minLng: Double
+    var maxLng: Double
+
+    func contains(lat: Double, lng: Double) -> Bool {
+        lat >= minLat && lat <= maxLat && lng >= minLng && lng <= maxLng
+    }
+
+    func contains(_ o: CityMapBox) -> Bool {
+        o.minLat >= minLat && o.maxLat <= maxLat && o.minLng >= minLng && o.maxLng <= maxLng
+    }
+
+    /// Раздвинуть на k от размера с каждой стороны.
+    func expanded(_ k: Double) -> CityMapBox {
+        let dLat = (maxLat - minLat) * k
+        let dLng = (maxLng - minLng) * k
+        return CityMapBox(minLat: minLat - dLat, maxLat: maxLat + dLat, minLng: minLng - dLng, maxLng: maxLng + dLng)
+    }
 }
 
 // MARK: - Вид маркеров (UIKit)
@@ -208,27 +269,28 @@ enum CityMapPinStyle {
     static func applyLogo(_ v: MLNAnnotationView, image: UIImage) {
         // Повторный вызов для того же вида (два ожидания одной аннотации) не должен ужимать кружок ещё раз.
         guard let iv = v.viewWithTag(logoTag) as? UIImageView, iv.image !== image else { return }
+        // Картинка уже круглая (вырезана в загрузчике) — без clipsToBounds/cornerRadius, чтобы не было offscreen-рендера.
         iv.image = image
         iv.tintColor = nil
-        iv.contentMode = .scaleAspectFill
-        iv.backgroundColor = .white
-        iv.clipsToBounds = true
-        let inset: CGFloat = 4
+        iv.contentMode = .scaleAspectFit
+        iv.backgroundColor = .clear
+        let inset: CGFloat = 3
         iv.frame = iv.frame.insetBy(dx: inset, dy: inset)
-        iv.layer.cornerRadius = iv.frame.width / 2
     }
 
     private static func titleLabel(_ text: String) -> UIView {
         let l = UILabel()
         l.text = text
-        l.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        // Динамический шрифт, но не крупнее 15 pt: подпись не должна закрывать соседей.
+        l.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: UIFont.systemFont(ofSize: 11, weight: .semibold),
+                                                                   maximumPointSize: 15)
         l.textColor = UIColor(red: 0.12, green: 0.13, blue: 0.16, alpha: 1)
         l.textAlignment = .center
         l.numberOfLines = 2
         l.lineBreakMode = .byTruncatingTail
         let sz = l.sizeThatFits(CGSize(width: 102, height: CGFloat.greatestFiniteMagnitude))
         let lw = min(102, ceil(sz.width))
-        let lh = min(30, ceil(sz.height))
+        let lh = min(40, ceil(sz.height))
         l.frame = CGRect(x: 4, y: 1, width: lw, height: lh)
         let box = UIView(frame: CGRect(x: 0, y: 0, width: lw + 8, height: lh + 2))
         box.backgroundColor = UIColor(white: 1, alpha: 0.85)
@@ -237,6 +299,8 @@ enum CityMapPinStyle {
         box.layer.shadowOpacity = 0.15
         box.layer.shadowRadius = 2
         box.layer.shadowOffset = CGSize(width: 0, height: 1)
+        // Явный путь тени — иначе слой тени пересчитывается каждый кадр (offscreen).
+        box.layer.shadowPath = UIBezierPath(roundedRect: box.bounds, cornerRadius: 6).cgPath
         box.isUserInteractionEnabled = false
         box.addSubview(l)
         return box
@@ -244,9 +308,19 @@ enum CityMapPinStyle {
 
     static func configure(_ v: MLNAnnotationView, point: CityMapPoint) {
         for s in v.subviews { s.removeFromSuperview() }
+        v.transform = .identity
         v.backgroundColor = .clear
         v.alpha = 1
         v.centerOffset = CGVector(dx: 0, dy: 0)
+        let pv = v as? CityMapPinView
+        pv?.hitRect = nil
+        v.isAccessibilityElement = true
+        v.accessibilityTraits = .button
+        if point.clusterCount > 1 {
+            v.accessibilityLabel = "\(point.clusterCount) мест рядом"
+        } else {
+            v.accessibilityLabel = point.pin?.accessibilityName ?? ""
+        }
 
         if point.clusterCount > 1 {
             let d: CGFloat = 42
@@ -260,6 +334,7 @@ enum CityMapPinStyle {
             l.font = UIFont.systemFont(ofSize: 14, weight: .heavy)
             l.isUserInteractionEnabled = false
             v.addSubview(l)
+            pv?.hitRect = CGRect(x: 0, y: 0, width: d, height: d)
             return
         }
         guard let pin = point.pin else { return }
@@ -268,6 +343,8 @@ enum CityMapPinStyle {
             let d: CGFloat = 22
             v.frame = CGRect(x: 0, y: 0, width: d, height: d)
             v.addSubview(circle(size: d, color: color(.user), origin: .zero))
+            pv?.hitRect = CGRect(x: 0, y: 0, width: d, height: d)
+            v.isAccessibilityElement = false
             return
         }
 
@@ -288,6 +365,7 @@ enum CityMapPinStyle {
         let cx = (w - d) / 2
         let body = circle(size: d, color: color(pin.kind), origin: CGPoint(x: cx, y: cy))
         v.addSubview(body)
+        pv?.hitRect = body.frame
         let ic = icon(symbol(pin.kind), in: body.frame, point: 15)
         ic.tag = logoTag
         v.addSubview(ic)
@@ -343,6 +421,18 @@ struct CityMapCanvas: UIViewRepresentable {
     var onSelectPin: (String) -> Void = { _ in }
     var onSelectOutage: (Int) -> Void = { _ in }
     var onCenterChange: (CLLocationCoordinate2D) -> Void = { _ in }
+    /// Выбранный маркер (id пина) — рисуется крупнее.
+    var selectedPinId: String?
+    /// Растёт, когда нужно заново загрузить стиль («Повторить» после ошибки).
+    var reloadToken = 0
+    /// Несколько заведений в одной точке (≤10 px): список id вместо одного.
+    var onSelectGroup: ([String]) -> Void = { _ in }
+    /// Тап по пустому месту карты (закрыть карточку).
+    var onTapEmpty: (() -> Void)?
+    /// true — человек начал двигать карту пальцем; false — движение закончилось.
+    var onUserGesture: (Bool) -> Void = { _ in }
+    /// Стиль так и не загрузился (ни серверный, ни запасной).
+    var onLoadFailed: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -353,6 +443,15 @@ struct CityMapCanvas: UIViewRepresentable {
         map.isPitchEnabled = false
         map.setCenter(CLLocationCoordinate2D(latitude: startLat, longitude: startLng), zoomLevel: startZoom, animated: false)
         context.coordinator.lastStyle = styleURL
+        if onTapEmpty != nil {
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
+            tap.delegate = context.coordinator
+            // Двойной тап (приближение) не должен закрывать карточку.
+            for r in map.gestureRecognizers ?? [] {
+                if let t = r as? UITapGestureRecognizer, t.numberOfTapsRequired == 2 { tap.require(toFail: t) }
+            }
+            map.addGestureRecognizer(tap)
+        }
         return map
     }
 
@@ -362,21 +461,25 @@ struct CityMapCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, MLNMapViewDelegate {
+    final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: CityMapCanvas
         var lastStyle: URL?
         private var loaded = false
+        private var styleFallbackUsed = false
+        private var lastReloadToken = 0
         private var lastCommandId = 0
-        private var pinsSig = ""
         private var allPins: [CityMapPin] = []
         private var lastZoomInt = -100
         private var items: [String: CityMapPoint] = [:]
         private var circles: [Int: (sig: String, shape: MLNPolygon)] = [:]
         private var userPoint: CityMapPoint?
-        private var userSig = ""
+        private var lastSelectedId: String?
+        /// Область, с которой строились аннотации (с запасом), и «рубеж» — выйти за него = пересчитать.
+        private var trigger: CityMapBox?
 
         init(_ parent: CityMapCanvas) {
             self.parent = parent
+            self.lastReloadToken = parent.reloadToken
             super.init()
         }
 
@@ -385,6 +488,14 @@ struct CityMapCanvas: UIViewRepresentable {
         func sync(_ map: MLNMapView) {
             if let u = lastStyle, u != parent.styleURL {
                 lastStyle = parent.styleURL
+                loaded = false
+                styleFallbackUsed = false
+                map.styleURL = parent.styleURL
+            }
+            if parent.reloadToken != lastReloadToken {
+                lastReloadToken = parent.reloadToken
+                loaded = false
+                styleFallbackUsed = false
                 map.styleURL = parent.styleURL
             }
             if let c = parent.command, c.id != lastCommandId {
@@ -392,32 +503,49 @@ struct CityMapCanvas: UIViewRepresentable {
                 let target = CLLocationCoordinate2D(latitude: c.lat, longitude: c.lng)
                 map.setCenter(target, zoomLevel: c.zoom ?? map.zoomLevel, animated: loaded)
             }
-            let sig = parent.pins.map { $0.signature }.joined(separator: ";")
-            if sig != pinsSig {
-                pinsSig = sig
+            if parent.pins != allPins {
                 allPins = parent.pins
                 rebuildPins(map)
             }
             syncCircles(map)
             syncUser(map)
+            syncSelected(map)
         }
 
+        /// Точка «я»: двигаем координату существующей аннотации, а не удаляем и добавляем заново.
         private func syncUser(_ map: MLNMapView) {
-            let sig: String
-            if let u = parent.userCoordinate { sig = "\(u.latitude),\(u.longitude)" } else { sig = "" }
-            if sig == userSig { return }
-            userSig = sig
-            if let old = userPoint {
-                map.removeAnnotation(old)
-                userPoint = nil
+            guard let u = parent.userCoordinate else {
+                if let old = userPoint {
+                    map.removeAnnotation(old)
+                    userPoint = nil
+                }
+                return
             }
-            if let u = parent.userCoordinate {
-                let p = CityMapPoint()
-                p.coordinate = u
-                p.itemKey = "user"
-                p.pin = CityMapPin(id: "user", kind: .user, lat: u.latitude, lng: u.longitude)
-                map.addAnnotation(p)
-                userPoint = p
+            if let p = userPoint {
+                if p.coordinate.latitude != u.latitude || p.coordinate.longitude != u.longitude { p.coordinate = u }
+                return
+            }
+            let p = CityMapPoint()
+            p.coordinate = u
+            p.itemKey = "user"
+            p.pin = CityMapPin(id: "user", kind: .user, lat: u.latitude, lng: u.longitude)
+            map.addAnnotation(p)
+            userPoint = p
+        }
+
+        // MARK: Выбранный маркер
+
+        private func applyHighlight(_ v: MLNAnnotationView, _ a: CityMapPoint) {
+            let on = a.clusterCount <= 1 && a.pin != nil && a.pin?.id == parent.selectedPinId
+            v.transform = on ? CGAffineTransform(scaleX: 1.25, y: 1.25) : CGAffineTransform.identity
+        }
+
+        private func syncSelected(_ map: MLNMapView) {
+            let now = parent.selectedPinId
+            if now == lastSelectedId { return }
+            lastSelectedId = now
+            for (_, a) in items {
+                if let v = map.view(for: a) { applyHighlight(v, a) }
             }
         }
 
@@ -465,6 +593,7 @@ struct CityMapCanvas: UIViewRepresentable {
             var pin: CityMapPin?
             var count: Int
             var label = false
+            var members: [CLLocationCoordinate2D] = []
         }
 
         private func cellKey(_ p: CityMapPin, z: Int) -> (Int, Int) {
@@ -475,15 +604,45 @@ struct CityMapCanvas: UIViewRepresentable {
             return (Int(floor(x / 56.0)), Int(floor(y / 56.0)))
         }
 
+        /// Видимая область карты; nil — пока у карты нет размера (ещё не разложена).
+        private func visibleBox(_ map: MLNMapView) -> CityMapBox? {
+            if map.bounds.width < 2 || map.bounds.height < 2 { return nil }
+            let b = map.visibleCoordinateBounds
+            if b.sw.longitude > b.ne.longitude || b.sw.latitude > b.ne.latitude { return nil }
+            return CityMapBox(minLat: b.sw.latitude, maxLat: b.ne.latitude, minLng: b.sw.longitude, maxLng: b.ne.longitude)
+        }
+
+        /// Нужно ли пересобрать аннотации из-за сдвига карты (вышли за «рубеж»).
+        private func needsRegionRebuild(_ map: MLNMapView) -> Bool {
+            guard let vis = visibleBox(map) else { return false }
+            guard let t = trigger else { return true }
+            return !t.contains(vis)
+        }
+
         private func rebuildPins(_ map: MLNMapView) {
             let z = Int(floor(map.zoomLevel))
             lastZoomInt = z
+            // Только маркеры в видимой области с запасом 60% с каждой стороны; «рубеж» — запас 30%.
+            var src = allPins
+            if let vis = visibleBox(map) {
+                let build = vis.expanded(0.6)
+                trigger = vis.expanded(0.3)
+                src = allPins.filter { $0.kind == .place || $0.kind == .user || build.contains(lat: $0.lat, lng: $0.lng) }
+            } else {
+                trigger = nil
+            }
+            // Место поста и «я» не кластеризуем: они не должны растворяться в числе.
+            var fixed: [CityMapPin] = []
+            var regular: [CityMapPin] = []
+            for p in src {
+                if p.kind == .place || p.kind == .user { fixed.append(p) } else { regular.append(p) }
+            }
             var desired: [String: Desired] = [:]
             // Подписи: зум ≥ 14; при зуме < 16 — только если в ячейке сетки один маркер.
             var cellCount: [String: Int] = [:]
             var cellOf: [String: String] = [:]
             if z < 16 {
-                for p in allPins {
+                for p in regular {
                     let c = cellKey(p, z: z)
                     let k = "\(c.0):\(c.1)"
                     cellOf[p.signature] = k
@@ -495,9 +654,9 @@ struct CityMapCanvas: UIViewRepresentable {
                 if z >= 16 { return true }
                 return cellCount[cellOf[p.signature] ?? ""] == 1
             }
-            if parent.clustering && z < 16 && allPins.count > 1 {
+            if parent.clustering && z < 16 && regular.count > 1 {
                 var groups: [String: [CityMapPin]] = [:]
-                for p in allPins {
+                for p in regular {
                     let c = cellKey(p, z: z)
                     groups["\(c.0):\(c.1)", default: []].append(p)
                 }
@@ -507,17 +666,27 @@ struct CityMapCanvas: UIViewRepresentable {
                     } else {
                         var la = 0.0
                         var lo = 0.0
-                        for p in list { la += p.lat; lo += p.lng }
+                        var mem: [CLLocationCoordinate2D] = []
+                        for p in list {
+                            la += p.lat
+                            lo += p.lng
+                            mem.append(CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng))
+                        }
                         let n = Double(list.count)
                         let key = "c:\(cell):\(z):\(list.count)"
-                        desired[key] = Desired(key: key, lat: la / n, lng: lo / n, pin: nil, count: list.count)
+                        desired[key] = Desired(key: key, lat: la / n, lng: lo / n, pin: nil, count: list.count, members: mem)
                     }
                 }
             } else {
-                for p in allPins {
+                for p in regular {
                     desired[p.signature] = Desired(key: p.signature, lat: p.lat, lng: p.lng, pin: p, count: 1, label: labelOn(p))
                 }
             }
+            for p in fixed {
+                desired[p.signature] = Desired(key: p.signature, lat: p.lat, lng: p.lng, pin: p, count: 1, label: false)
+            }
+            resolveLabelOverlaps(map, &desired)
+
             var gone: [MLNAnnotation] = []
             for (k, a) in items where desired[k] == nil {
                 gone.append(a)
@@ -535,6 +704,7 @@ struct CityMapCanvas: UIViewRepresentable {
                     let base = CGPoint(x: v.center.x - off.dx, y: v.center.y - off.dy)
                     CityMapPinStyle.configure(v, point: a)
                     v.center = base
+                    applyHighlight(v, a)
                 }
             }
             var fresh: [MLNAnnotation] = []
@@ -545,24 +715,101 @@ struct CityMapCanvas: UIViewRepresentable {
                 a.itemKey = k
                 a.pin = d.pin
                 a.clusterCount = d.count
+                a.members = d.members
                 items[k] = a
                 fresh.append(a)
             }
             if !fresh.isEmpty { map.addAnnotations(fresh) }
         }
 
+        /// Подписи, которые налезают на другую подпись или на чужой маркер, выключаем (проверка в экранных координатах).
+        private func resolveLabelOverlaps(_ map: MLNMapView, _ desired: inout [String: Desired]) {
+            if map.bounds.width < 2 || map.bounds.height < 2 { return }
+            var bodies: [String: CGRect] = [:]
+            for (k, d) in desired {
+                let pt = map.convert(CLLocationCoordinate2D(latitude: d.lat, longitude: d.lng), toPointTo: map)
+                bodies[k] = CGRect(x: pt.x - 20, y: pt.y - 20, width: 40, height: 40)
+            }
+            var taken: [CGRect] = []
+            for k in desired.keys.sorted() {
+                guard let d = desired[k], d.label, let body = bodies[k] else { continue }
+                let r = CGRect(x: body.midX - 52, y: body.midY + 18, width: 104, height: 32)
+                var clash = false
+                for t in taken where t.intersects(r) { clash = true; break }
+                if !clash {
+                    for (ok, b) in bodies where ok != k && b.intersects(r) { clash = true; break }
+                }
+                if clash {
+                    desired[k]?.label = false
+                } else {
+                    taken.append(r)
+                }
+            }
+        }
+
+        // MARK: Жесты
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        /// Тап по пустому месту: не по маркеру и не по кругу отключения.
+        @objc func handleMapTap(_ g: UITapGestureRecognizer) {
+            guard g.state == .ended, let map = g.view as? MLNMapView else { return }
+            let pt = g.location(in: map)
+            for (_, a) in items {
+                guard let v = map.view(for: a) else { continue }
+                let local = v.convert(pt, from: map)
+                if v.point(inside: local, with: nil) { return }
+            }
+            let c = map.convert(pt, toCoordinateFrom: map)
+            let here = CLLocation(latitude: c.latitude, longitude: c.longitude)
+            for o in parent.outages {
+                let center = CLLocation(latitude: o.lat, longitude: o.lng)
+                if center.distance(from: here) <= Double(o.radiusM) { return }
+            }
+            parent.onTapEmpty?()
+        }
+
         // MARK: MLNMapViewDelegate
 
         func mapViewDidFinishLoadingMap(_ mapView: MLNMapView) {
             loaded = true
+            // Если разложить карту успели позже, чем собрали маркеры — пересобираем по видимой области.
+            if needsRegionRebuild(mapView) { rebuildPins(mapView) }
+        }
+
+        func mapViewDidFailLoadingMap(_ mapView: MLNMapView, withError error: Error) {
+            // Единичная ошибка тайла после успешной загрузки стиля — не повод показывать плашку.
+            if loaded { return }
+            let def = CityMapAPI.defaultStyle
+            if !styleFallbackUsed && parent.styleURL.absoluteString != def {
+                // Серверный стиль не открылся — пробуем стиль по умолчанию.
+                styleFallbackUsed = true
+                if let u = URL(string: def) { mapView.styleURL = u }
+                return
+            }
+            let cb = parent.onLoadFailed
+            Task { @MainActor in cb() }
+        }
+
+        func mapView(_ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason, animated: Bool) {
+            if reason.contains(.programmatic) || reason.isEmpty { return }
+            let cb = parent.onUserGesture
+            Task { @MainActor in cb(true) }
         }
 
         func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
             let z = Int(floor(mapView.zoomLevel))
-            if z != lastZoomInt { rebuildPins(mapView) }
+            if z != lastZoomInt || needsRegionRebuild(mapView) { rebuildPins(mapView) }
             let c = mapView.centerCoordinate
             let cb = parent.onCenterChange
-            Task { @MainActor in cb(c) }
+            let gesture = parent.onUserGesture
+            Task { @MainActor in
+                cb(c)
+                gesture(false)
+            }
         }
 
         func mapView(_ mapView: MLNMapView, viewFor annotation: MLNAnnotation) -> MLNAnnotationView? {
@@ -572,9 +819,10 @@ struct CityMapCanvas: UIViewRepresentable {
             if let r = mapView.dequeueReusableAnnotationView(withIdentifier: reuse) {
                 v = r
             } else {
-                v = MLNAnnotationView(reuseIdentifier: reuse)
+                v = CityMapPinView(reuseIdentifier: reuse)
             }
             CityMapPinStyle.configure(v, point: p)
+            applyHighlight(v, p)
             if let key = p.pin?.logo, !key.isEmpty, CityMapLogoLoader.shared.cached(key) == nil {
                 CityMapLogoLoader.shared.load(key) { [weak mapView, weak p] in
                     guard let m = mapView, let pt = p, let img = CityMapLogoLoader.shared.cached(key),
@@ -589,14 +837,63 @@ struct CityMapCanvas: UIViewRepresentable {
             false
         }
 
+        /// Приблизить карту так, чтобы участники кластера влезли в экран; зум не больше 17.
+        private func zoomToCluster(_ map: MLNMapView, _ p: CityMapPoint) {
+            let cur = map.zoomLevel
+            var minLa = 90.0
+            var maxLa = -90.0
+            var minLo = 180.0
+            var maxLo = -180.0
+            for m in p.members {
+                minLa = min(minLa, m.latitude)
+                maxLa = max(maxLa, m.latitude)
+                minLo = min(minLo, m.longitude)
+                maxLo = max(maxLo, m.longitude)
+            }
+            if p.members.isEmpty {
+                map.setCenter(p.coordinate, zoomLevel: min(cur + 2, 17), animated: true)
+                return
+            }
+            func merc(_ lat: Double) -> Double {
+                let r = max(-85.0, min(85.0, lat)) * Double.pi / 180
+                return (1.0 - log(tan(r) + 1.0 / cos(r)) / Double.pi) / 2.0
+            }
+            let fx = (maxLo - minLo) / 360.0
+            let fy = abs(merc(minLa) - merc(maxLa))
+            let w = Double(max(1, map.bounds.width - 100))
+            let h = Double(max(1, map.bounds.height - 280))
+            var z = 17.0
+            if fx > 1e-9 { z = min(z, log2(w / (512.0 * fx))) }
+            if fy > 1e-9 { z = min(z, log2(h / (512.0 * fy))) }
+            z = min(17.0, max(z, cur + 1))
+            let center = CLLocationCoordinate2D(latitude: (minLa + maxLa) / 2, longitude: (minLo + maxLo) / 2)
+            map.setCenter(center, zoomLevel: z, animated: true)
+        }
+
+        /// Заведения почти в одной точке экрана (≤10 px), включая нажатое.
+        private func nearbyPins(_ map: MLNMapView, _ p: CityMapPoint) -> [String] {
+            let here = map.convert(p.coordinate, toPointTo: map)
+            var ids: [String] = []
+            for (_, a) in items {
+                guard a.clusterCount <= 1, let pin = a.pin, pin.kind != .user else { continue }
+                let q = map.convert(a.coordinate, toPointTo: map)
+                if hypot(q.x - here.x, q.y - here.y) <= 10 { ids.append(pin.id) }
+            }
+            return ids.sorted()
+        }
+
         func mapView(_ mapView: MLNMapView, didSelect annotation: MLNAnnotation) {
             mapView.deselectAnnotation(annotation, animated: false)
             if let p = annotation as? CityMapPoint {
                 if p.clusterCount > 1 {
-                    let target = min(mapView.zoomLevel + 2, 18)
-                    mapView.setCenter(p.coordinate, zoomLevel: target, animated: true)
+                    zoomToCluster(mapView, p)
                 } else if let pin = p.pin, pin.kind != .user {
-                    parent.onSelectPin(pin.id)
+                    let near = nearbyPins(mapView, p)
+                    if near.count > 1 {
+                        parent.onSelectGroup(near)
+                    } else {
+                        parent.onSelectPin(pin.id)
+                    }
                 }
                 return
             }

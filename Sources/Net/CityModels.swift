@@ -95,6 +95,17 @@ enum CityJSON {
         return f.string(from: d)
     }
 
+    /// «16:40» по часам телефона: сервер отдаёт время в своём поясе (Москва), человек ждёт своё местное.
+    /// Не разобралось как дата — запасной путь clock().
+    static func localClock(_ iso: String?) -> String {
+        guard let d = date(iso) else { return clock(iso) }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "HH:mm"
+        return f.string(from: d)
+    }
+
     /// «5 мин назад», «2 ч назад», «вчера», иначе «01.12.2026».
     static func ago(_ iso: String?) -> String {
         guard let d = date(iso) else { return "" }
@@ -103,11 +114,16 @@ enum CityJSON {
         if sec < 3600 { return "\(sec / 60) мин назад" }
         if sec < 86400 { return "\(sec / 3600) ч назад" }
         if sec < 172800 { return "вчера" }
+        return agoDateFormatter.string(from: d)
+    }
+
+    /// Один общий формат даты: создавать DateFormatter на каждую карточку при прокрутке дорого.
+    private static let agoDateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "dd.MM.yyyy"
-        return f.string(from: d)
-    }
+        return f
+    }()
 
     /// «12», «0,5», «1,25» — без «.0» у целых.
     static func qtyText(_ q: Double) -> String {
@@ -280,7 +296,7 @@ struct FeedTopic: Hashable, Identifiable {
     var id: String { code }
 }
 
-struct FeedMeta {
+struct FeedMeta: Equatable {
     var topics: [FeedTopic] = []
     var rulesVersion = 1
     var rulesAccepted = false
