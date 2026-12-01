@@ -56,8 +56,26 @@ struct CityPlacePickerView: View {
         .onChange(of: locator.stamp) { _ in onLocated() }
         .onChange(of: locator.deniedStamp) { _ in
             explicitLocate = false
-            hint = "Нет доступа к геолокации. Разрешите её в Настройках"
+            showHint("Нет доступа к геолокации. Разрешите её в Настройках")
         }
+        .onChange(of: locator.failStamp) { _ in locateFailed() }
+    }
+
+    /// «Где я» не смогла определить место: флаг сбрасываем (иначе позже карта сама уедет) и подсказываем.
+    /// Тихое определение при входе молчит.
+    private func locateFailed() {
+        if !explicitLocate { return }
+        explicitLocate = false
+        showHint("Не удалось определить место")
+    }
+
+    private func showHint(_ text: String) {
+        hint = text
+        let job: Task<Void, Never> = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if hint == text { hint = nil }
+        }
+        _ = job
     }
 
     /// Булавка по центру карты. Контейнер игнорирует нижнюю безопасную зону так же, как карта, —
@@ -117,7 +135,7 @@ struct CityPlacePickerView: View {
             }
             HStack {
                 Spacer(minLength: 0)
-                Button { Haptics.light(); explicitLocate = true; locator.request() } label: {
+                Button { Haptics.light(); explicitLocate = true; locator.requestNear() } label: {
                     Image(systemName: "location.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(YMColor.accent)
@@ -199,9 +217,24 @@ struct CityPlacePickerView: View {
             center = p.coordinate
             return
         }
+        // Центр и зум города — из сохранённого ответа карты (разбор не на главном потоке): сеть только без кэша.
+        let cid = session.cityId
+        let cached: CityMapData? = await Task.detached(priority: .userInitiated) { () -> CityMapData? in
+            CityMapCache.load(cityId: cid)
+        }.value
+        if startLat != nil { return }
+        if let c = cached, let la = c.centerLat, let lo = c.centerLng {
+            startLat = la
+            startLng = lo
+            startZoom = c.zoom
+            center = CLLocationCoordinate2D(latitude: la, longitude: lo)
+            locator.startIfAllowed()
+            return
+        }
         do {
             // Нужен только центр города: слой «outages» (≤100 записей) вместо всех заведений.
-            let d = try await CityMapAPI.fetch(cityId: session.cityId, layers: "outages")
+            let d = try await CityMapAPI.fetch(cityId: cid, layers: "outages")
+            if startLat != nil { return }
             if let la = d.centerLat, let lo = d.centerLng {
                 startLat = la
                 startLng = lo

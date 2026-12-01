@@ -168,9 +168,15 @@ enum CityMapAPI {
     }
 
     /// Адрес стиля: нет / пусто / не http(s) — стиль по умолчанию (для тёмной темы — тёмный стиль OpenFreeMap).
-    /// Стиль, присланный сервером, используем как есть в любой теме.
+    /// Сервер всегда присылает стиль (при пустой настройке — liberty): если он равен стилю по умолчанию,
+    /// в тёмной теме берём тёмный; чужой стиль используем как есть.
     static func styleURL(_ raw: String?, dark: Bool = false) -> URL {
-        if let s = raw?.trimmingCharacters(in: .whitespaces), s.hasPrefix("http"), let u = URL(string: s) { return u }
+        if let s = raw?.trimmingCharacters(in: .whitespaces), s.hasPrefix("http"), let u = URL(string: s) {
+            var plain = s
+            while plain.hasSuffix("/") { plain.removeLast() }
+            if dark && plain == defaultStyle, let du = URL(string: darkStyle) { return du }
+            return u
+        }
         let d = dark ? darkStyle : defaultStyle
         return URL(string: d) ?? URL(fileURLWithPath: "/")
     }

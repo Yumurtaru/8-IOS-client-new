@@ -138,6 +138,9 @@ struct CityMapView: View {
     /// «Где я» нажата вручную: камеру двигаем всегда.
     @State private var explicitLocate = false
     @State private var openedPost = false
+    /// Когда данные карты успешно загружены в последний раз (обновление при возврате из фона — не чаще 30 с).
+    @State private var lastLoadAt = Date.distantPast
+    @State private var wentBackground = false
 
     private var styleURL: URL {
         CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark)
@@ -163,7 +166,7 @@ struct CityMapView: View {
     private var baseView: some View {
         ZStack(alignment: .top) {
             mapLayer
-            if startLat != nil {
+            if startLat != nil && !disabled {
                 overlayTop
                 overlayBottom
             }
@@ -181,9 +184,27 @@ struct CityMapView: View {
             showToast("Нет доступа к геолокации. Разрешите её в Настройках")
         }
         .onChange(of: filterKey) { _ in filtersChanged() }
-        .onChange(of: scenePhase) { phase in
-            // Возврат из фона: данные могли устареть — обновляем сразу, не ждём 90 секунд.
-            if phase == .active && data != nil { reload() }
+        .onChange(of: locator.failStamp) { _ in locateFailed() }
+        .onChange(of: scenePhase) { phase in scenePhaseChanged(phase) }
+    }
+
+    /// «Где я» не смогла определить место: сбрасываем флаг (иначе позже камера сама уедет) и говорим об этом.
+    /// Тихое определение при входе (explicitLocate = false) молчит.
+    private func locateFailed() {
+        if !explicitLocate { return }
+        explicitLocate = false
+        showToast("Не удалось определить место")
+    }
+
+    /// Возврат из ФОНА (не из «неактивно» — шторка, вызов): данные могли устареть — обновляем, но не чаще раза в 30 с.
+    private func scenePhaseChanged(_ phase: ScenePhase) {
+        if phase == .background {
+            wentBackground = true
+            return
+        }
+        if phase == .active && wentBackground {
+            wentBackground = false
+            if data != nil && !disabled && Date().timeIntervalSince(lastLoadAt) > 30 { reload() }
         }
     }
 
@@ -198,7 +219,14 @@ struct CityMapView: View {
     // MARK: Карта
 
     @ViewBuilder private var mapLayer: some View {
-        if let la = startLat, let lo = startLng {
+        if disabled {
+            // Раздел выключен: кэшированную карту не показываем.
+            VStack(spacing: YMSpace.md) {
+                Text("🗺️").ymFont(44)
+                Text("Раздел временно недоступен").font(YMFont.headline).foregroundStyle(YMColor.text)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let la = startLat, let lo = startLng {
             CityMapCanvas(
                 styleURL: styleURL,
                 startLat: la, startLng: lo, startZoom: startZoom,
@@ -216,12 +244,6 @@ struct CityMapView: View {
                 onLoadFailed: { mapFailed = true }
             )
             .ignoresSafeArea(edges: .bottom)
-        } else if disabled {
-            VStack(spacing: YMSpace.md) {
-                Text("🗺️").ymFont(44)
-                Text("Раздел временно недоступен").font(YMFont.headline).foregroundStyle(YMColor.text)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if failed {
             ErrorRetryView(message: "Не удалось загрузить карту") { reload() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -234,7 +256,7 @@ struct CityMapView: View {
 
     /// Всё, что меняет набор маркеров на карте: при смене пересчитываем pins один раз, а не в каждом body.
     private var filterKey: String {
-        "\(onlyOpen)|\(onlyPromo)|\(onlyQueue)|\(showLost)|\(showEvents)|\(showPromoBadges)|\(showQueueBadges)"
+        "\(onlyOpen)|\(onlyPromo)|\(onlyQueue)|\(showLost)|\(showEvents)|\(showOutages)|\(showPromoBadges)|\(showQueueBadges)"
     }
 
     private var visibleOutages: [CityMapOutage] {
@@ -627,7 +649,8 @@ struct CityMapView: View {
     private func locateMe() {
         Haptics.light()
         explicitLocate = true
-        locator.request()
+        // Свежая точка (< 2 мин) отдаётся сразу, без нового запроса к GPS.
+        locator.requestNear()
     }
 
     private var emptyShopsHint: some View {
@@ -899,21 +922,33 @@ struct CityMapView: View {
             selection = nil
             recomputePins()
         }
-        if data == nil, let cached = CityMapCache.load(cityId: session.cityId) {
-            applyData(cached, cityKey: key)
+        if data == nil {
+            // Разбор JSON кэша — не на главном потоке; на главный приходит готовая модель.
+            let cid = session.cityId
+            let cached: CityMapData? = await Task.detached(priority: .userInitiated) { () -> CityMapData? in
+                CityMapCache.load(cityId: cid)
+            }.value
+            if data == nil, !disabled, session.cityId == cid, let c = cached {
+                applyData(c, cityKey: key)
+            }
         }
         while !Task.isCancelled {
             await load()
-            if disabled { return }
-            try? await Task.sleep(nanoseconds: 90_000_000_000)
+            // Раздел выключен — не выходим навсегда, а редко перепроверяем: включат — карта вернётся сама.
+            try? await Task.sleep(nanoseconds: disabled ? 300_000_000_000 : 90_000_000_000)
         }
     }
 
     private func load() async {
+        // Город запоминаем до запроса: пока ответ шёл, его могли сменить — ответ чужого города отбрасываем.
+        let requestedCity = session.cityId
         do {
-            let d = try await CityMapAPI.fetch(cityId: session.cityId)
-            applyData(d, cityKey: session.cityId ?? 0)
+            let d = try await CityMapAPI.fetch(cityId: requestedCity)
+            if session.cityId != requestedCity { return }
+            applyData(d, cityKey: requestedCity ?? 0)
+            lastLoadAt = Date()
             failed = false
+            disabled = false
             loading = false
         } catch {
             loading = false

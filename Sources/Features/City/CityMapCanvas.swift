@@ -58,7 +58,7 @@ struct CityMapPin: Identifiable, Hashable {
 
     /// Всё, что меняет вид маркера: при изменении маркер пересоздаётся.
     var signature: String {
-        "\(id)|\(closed)|\(promo)|\(queueLevel ?? "")|\(queueWait ?? 0)|\(logo ?? "")|\(title ?? "")"
+        "\(id)|\(kind.rawValue)|\(lat)|\(lng)|\(closed)|\(promo)|\(queueLevel ?? "")|\(queueWait ?? 0)|\(logo ?? "")|\(title ?? "")"
     }
 }
 
@@ -158,6 +158,19 @@ final class CityMapPinView: MLNAnnotationView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         if let r = hitRect { return r.insetBy(dx: -4, dy: -4).contains(point) }
         return super.point(inside: point, with: event)
+    }
+
+    /// VoiceOver: двойной тап шлёт касание в эту точку — берём центр кружка (hitRect), а не центр рамки.
+    override var accessibilityActivationPoint: CGPoint {
+        get {
+            guard let r = hitRect else { return super.accessibilityActivationPoint }
+            let local = CGPoint(x: r.midX, y: r.midY)
+            if let w = window {
+                return w.screen.coordinateSpace.convert(convert(local, to: w), from: w)
+            }
+            return super.accessibilityActivationPoint
+        }
+        set { super.accessibilityActivationPoint = newValue }
     }
 }
 
@@ -284,7 +297,12 @@ enum CityMapPinStyle {
         // Динамический шрифт, но не крупнее 15 pt: подпись не должна закрывать соседей.
         l.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: UIFont.systemFont(ofSize: 11, weight: .semibold),
                                                                    maximumPointSize: 15)
-        l.textColor = UIColor(red: 0.12, green: 0.13, blue: 0.16, alpha: 1)
+        // Цвета по теме: на тёмной карте светлая плашка с тёмным текстом слепит, делаем тёмную с светлым текстом.
+        l.textColor = UIColor { t in
+            t.userInterfaceStyle == .dark
+                ? UIColor(white: 0.95, alpha: 1)
+                : UIColor(red: 0.12, green: 0.13, blue: 0.16, alpha: 1)
+        }
         l.textAlignment = .center
         l.numberOfLines = 2
         l.lineBreakMode = .byTruncatingTail
@@ -293,7 +311,9 @@ enum CityMapPinStyle {
         let lh = min(40, ceil(sz.height))
         l.frame = CGRect(x: 4, y: 1, width: lw, height: lh)
         let box = UIView(frame: CGRect(x: 0, y: 0, width: lw + 8, height: lh + 2))
-        box.backgroundColor = UIColor(white: 1, alpha: 0.85)
+        box.backgroundColor = UIColor { t in
+            t.userInterfaceStyle == .dark ? UIColor(white: 0.14, alpha: 0.88) : UIColor(white: 1, alpha: 0.85)
+        }
         box.layer.cornerRadius = 6
         box.layer.shadowColor = UIColor.black.cgColor
         box.layer.shadowOpacity = 0.15
@@ -311,6 +331,8 @@ enum CityMapPinStyle {
         v.transform = .identity
         v.backgroundColor = .clear
         v.alpha = 1
+        // Выбор по тапу — в одном месте (Coordinator.handleMapTap): собственный выбор MapLibre отключаем.
+        v.isEnabled = false
         v.centerOffset = CGVector(dx: 0, dy: 0)
         let pv = v as? CityMapPinView
         pv?.hitRect = nil
@@ -325,8 +347,13 @@ enum CityMapPinStyle {
         if point.clusterCount > 1 {
             let d: CGFloat = 42
             v.frame = CGRect(x: 0, y: 0, width: d, height: d)
-            v.addSubview(circle(size: d - 4, color: UIColor(red: 0.20, green: 0.22, blue: 0.28, alpha: 0.92),
-                                origin: CGPoint(x: 2, y: 2)))
+            // Кластер: на тёмной карте тёмно-синий терялся — в тёмной теме светлее.
+            let clusterColor = UIColor { t in
+                t.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.34, green: 0.38, blue: 0.52, alpha: 0.95)
+                    : UIColor(red: 0.20, green: 0.22, blue: 0.28, alpha: 0.92)
+            }
+            v.addSubview(circle(size: d - 4, color: clusterColor, origin: CGPoint(x: 2, y: 2)))
             let l = UILabel(frame: CGRect(x: 0, y: 0, width: d, height: d))
             l.text = "\(point.clusterCount)"
             l.textAlignment = .center
@@ -443,15 +470,17 @@ struct CityMapCanvas: UIViewRepresentable {
         map.isPitchEnabled = false
         map.setCenter(CLLocationCoordinate2D(latitude: startLat, longitude: startLng), zoomLevel: startZoom, animated: false)
         context.coordinator.lastStyle = styleURL
-        if onTapEmpty != nil {
-            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
-            tap.delegate = context.coordinator
-            // Двойной тап (приближение) не должен закрывать карточку.
-            for r in map.gestureRecognizers ?? [] {
-                if let t = r as? UITapGestureRecognizer, t.numberOfTapsRequired == 2 { tap.require(toFail: t) }
-            }
-            map.addGestureRecognizer(tap)
+        // Единственная точка решения «что под пальцем»: маркер, круг отключения или пустое место.
+        // Ставим всегда (не только при onTapEmpty): иначе без неё маркеры не выбирались бы вовсе.
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
+        tap.delegate = context.coordinator
+        // Двойной тап (приближение) не должен выбирать маркер и закрывать карточку.
+        for r in map.gestureRecognizers ?? [] {
+            if let t = r as? UITapGestureRecognizer, t.numberOfTapsRequired == 2 { tap.require(toFail: t) }
+            // «Быстрый зум» MapLibre (тап + протяжка) — long-press с одним тапом: как и у родного singleTap, ждём его отказа.
+            if let lp = r as? UILongPressGestureRecognizer, lp.numberOfTapsRequired == 1 { tap.require(toFail: lp) }
         }
+        map.addGestureRecognizer(tap)
         return map
     }
 
@@ -476,6 +505,9 @@ struct CityMapCanvas: UIViewRepresentable {
         private var lastSelectedId: String?
         /// Область, с которой строились аннотации (с запасом), и «рубеж» — выйти за него = пересчитать.
         private var trigger: CityMapBox?
+        /// Когда последний раз выбрали маркер/круг (защита от двойного срабатывания и ложного «пустого» тапа).
+        private var lastPickAt = Date.distantPast
+        private var lastChangingAt = Date.distantPast
 
         init(_ parent: CityMapCanvas) {
             self.parent = parent
@@ -754,22 +786,78 @@ struct CityMapCanvas: UIViewRepresentable {
             true
         }
 
-        /// Тап по пустому месту: не по маркеру и не по кругу отключения.
+        /// Тап: маркер (ближайший к пальцу) важнее круга отключения; иначе — пустое место.
+        /// Собственный выбор MapLibre выключен (isEnabled у видов, shapeAnnotationIsEnabled = false),
+        /// поэтому порядка «кто успел первым» больше нет.
         @objc func handleMapTap(_ g: UITapGestureRecognizer) {
             guard g.state == .ended, let map = g.view as? MLNMapView else { return }
             let pt = g.location(in: map)
-            for (_, a) in items {
-                guard let v = map.view(for: a) else { continue }
-                let local = v.convert(pt, from: map)
-                if v.point(inside: local, with: nil) { return }
+            if pickMarker(map, at: pt) { return }
+            if pickOutage(map, at: pt) { return }
+            // Запасная защита: если выбор MapLibre всё же сработал рядом по времени — пустой тап пропускаем.
+            let cb = parent.onTapEmpty
+            let task: Task<Void, Never> = Task { @MainActor [weak self] in
+                guard let self else { return }
+                if Date().timeIntervalSince(self.lastPickAt) < 0.35 { return }
+                cb?()
             }
+            _ = task
+        }
+
+        /// Маркер под пальцем: из всех, чей кружок задет (с запасом 6 pt), берём ближайший по центру кружка.
+        private func pickMarker(_ map: MLNMapView, at pt: CGPoint) -> Bool {
+            var best: CityMapPoint?
+            var bestD = CGFloat.greatestFiniteMagnitude
+            for (_, a) in items {
+                guard let v = map.view(for: a) as? CityMapPinView, let r = v.hitRect else { continue }
+                let local = v.convert(pt, from: map)
+                if !r.insetBy(dx: -6, dy: -6).contains(local) { continue }
+                let d = hypot(local.x - r.midX, local.y - r.midY)
+                if d < bestD {
+                    bestD = d
+                    best = a
+                }
+            }
+            guard let hit = best else { return false }
+            pickPoint(map, hit)
+            return true
+        }
+
+        /// Круг отключения под пальцем: расстояние до центра ≤ радиуса (минимум ~20 pt, чтобы мелкий круг можно было нажать).
+        /// Из нескольких — с самым малым радиусом (он лежит поверх большого).
+        private func pickOutage(_ map: MLNMapView, at pt: CGPoint) -> Bool {
             let c = map.convert(pt, toCoordinateFrom: map)
             let here = CLLocation(latitude: c.latitude, longitude: c.longitude)
+            let mpp = map.metersPerPoint(atLatitude: c.latitude)
+            var bestId: Int?
+            var bestR = Double.greatestFiniteMagnitude
             for o in parent.outages {
                 let center = CLLocation(latitude: o.lat, longitude: o.lng)
-                if center.distance(from: here) <= Double(o.radiusM) { return }
+                let reach = max(Double(o.radiusM), 20 * mpp)
+                if center.distance(from: here) <= reach && Double(o.radiusM) < bestR {
+                    bestR = Double(o.radiusM)
+                    bestId = o.postId
+                }
             }
-            parent.onTapEmpty?()
+            guard let id = bestId else { return false }
+            lastPickAt = Date()
+            parent.onSelectOutage(id)
+            return true
+        }
+
+        /// Действие по выбранному маркеру: кластер — приблизить, несколько в одной точке — список, иначе — карточка.
+        private func pickPoint(_ map: MLNMapView, _ p: CityMapPoint) {
+            lastPickAt = Date()
+            if p.clusterCount > 1 {
+                zoomToCluster(map, p)
+            } else if let pin = p.pin, pin.kind != .user {
+                let near = nearbyPins(map, p)
+                if near.count > 1 {
+                    parent.onSelectGroup(near)
+                } else {
+                    parent.onSelectPin(pin.id)
+                }
+            }
         }
 
         // MARK: MLNMapViewDelegate
@@ -883,26 +971,25 @@ struct CityMapCanvas: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MLNMapView, didSelect annotation: MLNAnnotation) {
+            // Обычно сюда не попадаем (выбор — в handleMapTap); если MapLibre всё же выбрал — не дублируем недавний выбор.
             mapView.deselectAnnotation(annotation, animated: false)
+            if Date().timeIntervalSince(lastPickAt) < 0.35 { return }
             if let p = annotation as? CityMapPoint {
-                if p.clusterCount > 1 {
-                    zoomToCluster(mapView, p)
-                } else if let pin = p.pin, pin.kind != .user {
-                    let near = nearbyPins(mapView, p)
-                    if near.count > 1 {
-                        parent.onSelectGroup(near)
-                    } else {
-                        parent.onSelectPin(pin.id)
-                    }
-                }
-                return
+                pickPoint(mapView, p)
             }
-            if let s = annotation as? MLNPolygon, let t = s.title {
-                let parts = t.components(separatedBy: ":")
-                if parts.count >= 2, parts[0] == "outage", let id = Int(parts[1]) {
-                    parent.onSelectOutage(id)
-                }
-            }
+        }
+
+        /// Круги отключений MapLibre сам не выбирает: их выбирает handleMapTap по расстоянию до центра.
+        func mapView(_ mapView: MLNMapView, shapeAnnotationIsEnabled annotation: MLNShape) -> Bool {
+            false
+        }
+
+        /// Во время движения: если вышли за «рубеж» — пересобрать маркеры, не дожидаясь конца жеста (не чаще раза в 150 мс).
+        func mapViewRegionIsChanging(_ mapView: MLNMapView) {
+            let now = Date()
+            if now.timeIntervalSince(lastChangingAt) < 0.15 { return }
+            lastChangingAt = now
+            if needsRegionRebuild(mapView) { rebuildPins(mapView) }
         }
 
         private func outageKind(_ s: MLNShape) -> String {
