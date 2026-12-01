@@ -124,7 +124,7 @@ struct GiftsListView: View {
 
     private func card(_ g: GiftItem) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            PhotoPlaceholder(url: API.imageURL(g.productPhoto), label: "ФОТО", radius: 14, tone: g.id, fit: true)
+            PhotoPlaceholder(url: API.thumbURL(g.productPhotoThumb, g.productPhoto), label: "ФОТО", radius: 14, tone: g.id, fit: true)
                 .frame(width: 72, height: 72)
             VStack(alignment: .leading, spacing: 3) {
                 Text(g.productName).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(2)

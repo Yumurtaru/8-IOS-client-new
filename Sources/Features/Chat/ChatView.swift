@@ -212,7 +212,7 @@ private struct ChatListRow: View {
 
     var body: some View {
         HStack(spacing: YMSpace.md) {
-            LogoBadge(url: API.imageURL(dialog.shopLogo),
+            LogoBadge(url: API.thumbURL(dialog.shopLogoThumb, dialog.shopLogo),
                       letter: (dialog.shopName ?? "?").prefix(1).uppercased(),
                       size: 52)
             VStack(alignment: .leading, spacing: 3) {

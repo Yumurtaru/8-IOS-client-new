@@ -609,7 +609,7 @@ private struct OrderCard: View {
                 }
                 // ── Верх: лого (миниатюра заведения; фото состава в списке не приходят) + название/№ + сумма ──
                 HStack(spacing: YMSpace.md) {
-                    LogoBadge(url: API.imageURL(order.shopLogo),
+                    LogoBadge(url: API.thumbURL(order.shopLogoThumb, order.shopLogo),
                               letter: (order.shopName ?? "?").prefix(1).uppercased(),
                               size: 46)
                     VStack(alignment: .leading, spacing: 3) {

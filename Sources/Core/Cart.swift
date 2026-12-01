@@ -12,6 +12,8 @@ struct CartLine: Codable, Identifiable {
     let modifierIds: [Int]
     let modsLabel: String
     var photo: String?
+    /// П-91: превью 200 px для маленьких слотов корзины (nil — берём photo).
+    var photoThumb: String? = nil
     var unit: String? = nil
     var qtyFractional: Bool? = nil
     var qtyPresets: String? = nil
@@ -61,7 +63,7 @@ struct CartLine: Codable, Identifiable {
 /// так что корзина после обновления не теряется.
 extension CartLine {
     enum CodingKeys: String, CodingKey {
-        case key, productId, name, unitPrice, qty, modifierIds, modsLabel, photo, unit,
+        case key, productId, name, unitPrice, qty, modifierIds, modsLabel, photo, photoThumb, unit,
              qtyFractional, qtyPresets, qtyStep, priceTiers, retailBase, retailUnit, serverWholesale
     }
 
@@ -84,6 +86,7 @@ extension CartLine {
         self.modifierIds = (try? c.decodeIfPresent([Int].self, forKey: .modifierIds)) ?? []
         self.modsLabel = (try? c.decodeIfPresent(String.self, forKey: .modsLabel)) ?? ""
         self.photo = try? c.decodeIfPresent(String.self, forKey: .photo)
+        self.photoThumb = try? c.decodeIfPresent(String.self, forKey: .photoThumb)
         self.unit = try? c.decodeIfPresent(String.self, forKey: .unit)
         self.qtyFractional = try? c.decodeIfPresent(Bool.self, forKey: .qtyFractional)
         self.qtyPresets = try? c.decodeIfPresent(String.self, forKey: .qtyPresets)
@@ -104,6 +107,7 @@ extension CartLine {
         try c.encode(modifierIds, forKey: .modifierIds)
         try c.encode(modsLabel, forKey: .modsLabel)
         try c.encodeIfPresent(photo, forKey: .photo)
+        try c.encodeIfPresent(photoThumb, forKey: .photoThumb)
         try c.encodeIfPresent(unit, forKey: .unit)
         try c.encodeIfPresent(qtyFractional, forKey: .qtyFractional)
         try c.encodeIfPresent(qtyPresets, forKey: .qtyPresets)
@@ -364,11 +368,13 @@ final class Cart: ObservableObject {
 
     /// false — не добавлено: корзина заблокирована неотвеченным оформлением.
     @discardableResult
-    func add(product: ProductDetail, modifierIds: [Int], options: [ModifierOption], shopId: Int, shopName: String?, qty: Double = 1) -> Bool {
+    func add(product: ProductDetail, modifierIds: [Int], options: [ModifierOption], shopId: Int, shopName: String?, qty: Double = 1, seed: Product? = nil) -> Bool {
         if checkLocked() { return false }
         if self.shopId != nil && self.shopId != shopId { lines = [] } // корзина из одного заведения
         self.shopId = shopId; self.shopName = shopName; self.shopSlug = product.shopSlug
         let chosen = options.filter { modifierIds.contains($0.id) }
+        // П-91: превью берём у списочного товара, только если это то же фото, что первое в карточке.
+        let thumb: String? = (seed?.photo != nil && seed?.photo == product.photos?.first?.pathWebp) ? seed?.imageThumb : nil
         let modPrice: Decimal = chosen.reduce(Decimal(0)) { $0 + ($1.price ?? 0) }
         let key = "\(product.id)-\(modifierIds.sorted().map(String.init).joined(separator: ","))"
         if let idx = lines.firstIndex(where: { $0.key == key }) {
@@ -384,6 +390,7 @@ final class Cart: ObservableObject {
             line.qty = newQty
             if let n = product.name { line.name = n }
             line.photo = product.photos?.first?.pathWebp ?? old.photo
+            line.photoThumb = thumb ?? (line.photo == old.photo ? old.photoThumb : nil)
             line.serverWholesale = nil
             line.priceTiers = product.priceTiers
             line.retailBase = product.price
@@ -393,7 +400,7 @@ final class Cart: ObservableObject {
             lines.append(CartLine(key: key, productId: product.id, name: product.name ?? "",
                 unitPrice: (product.price ?? 0) + modPrice, qty: qty, modifierIds: modifierIds,
                 modsLabel: chosen.compactMap { $0.name }.joined(separator: ", "),
-                photo: product.photos?.first?.pathWebp,
+                photo: product.photos?.first?.pathWebp, photoThumb: thumb,
                 unit: product.unit, qtyFractional: (product.qtyFractional ?? 0) == 1, qtyPresets: product.qtyPresets,
                 qtyStep: product.qtyStep,
                 priceTiers: product.priceTiers, retailBase: product.price,

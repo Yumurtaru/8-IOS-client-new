@@ -12,6 +12,7 @@ struct GiftItem: Identifiable, Hashable {
     var productId = 0
     var productName = ""
     var productPhoto: String?
+    var productPhotoThumb: String?
     var qtyTotal: Double = 1
     var qtyLeft: Double = 1
     var greeting: String?
@@ -30,6 +31,7 @@ struct GiftItem: Identifiable, Hashable {
         productId = CityJSON.int(p["id"])
         productName = CityJSON.str(p["name"])
         productPhoto = CityJSON.optStr(p["photo"])
+        productPhotoThumb = CityJSON.optStr(p["image_thumb"])
         qtyTotal = CityJSON.double(d["qty_total"]) ?? 1
         qtyLeft = CityJSON.double(d["qty_left"]) ?? qtyTotal
         greeting = CityJSON.optStr(d["greeting"])

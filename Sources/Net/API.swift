@@ -237,6 +237,12 @@ final class API {
         return url(base + "/assets/uploads/" + p)
     }
 
+    /// П-91 «Скорость»: адрес превью (200 px) для маленьких слотов; нет превью (null / старый сервер) — исходник.
+    static func thumbURL(_ thumb: String?, _ full: String?) -> URL? {
+        if let t = thumb, !t.isEmpty, let u = imageURL(t) { return u }
+        return imageURL(full)
+    }
+
     private func makeRequest(_ method: String, _ path: String, query: [String: String] = [:], body: Encodable? = nil) throws -> URLRequest {
         // Без «!»: путь может содержать данные извне (слаг из ссылки), и кривой
         // адрес должен давать ошибку запроса, а не падение приложения.

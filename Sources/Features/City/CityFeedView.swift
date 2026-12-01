@@ -31,6 +31,9 @@ struct CityFeedView: View {
     @State private var shownScope = ""
     /// Тихое обновление не удалось, а на экране записи с диска: «Сохранённые записи от HH:mm».
     @State private var staleNote: String?
+    /// П-91: сколько новых записей появилось, пока лента открыта (GET /feed?since_id → new_count).
+    @State private var newCount = 0
+    @State private var newCapped = false
 
     private static let tabs: [FeedTopic] = [
         FeedTopic(code: "all", label: "Все"),
@@ -46,6 +49,12 @@ struct CityFeedView: View {
     private var scopeKey: String { "\(session.accountEpoch)|\(session.cityId ?? 0)" }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            feedScroll(proxy)
+        }
+    }
+
+    private func feedScroll(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 if disabled {
@@ -58,6 +67,7 @@ struct CityFeedView: View {
                     listContent
                 }
             }
+            .id("feedTop")
             .padding(.horizontal, YMSpace.xl)
             .padding(.top, YMSpace.sm)
             .padding(.bottom, YMSpace.xxxl)
@@ -87,8 +97,10 @@ struct CityFeedView: View {
                 }
             }
         }
+        .overlay(alignment: .top) { newEntriesBanner(proxy) }
         .refreshable { await load(reset: true) }
         .task(id: reloadKey) { await loadIfNeeded() }
+        .task(id: pollKey) { await pollNewEntries() }
         .task(id: session.accountEpoch) { await actions.loadFollowing() }
         .onAppear { bindActions() }
         .cityActions(actions)
@@ -109,6 +121,59 @@ struct CityFeedView: View {
                             titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { confirmDelete() }
             Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    // MARK: Новые записи (П-91)
+
+    private var pollKey: String {
+        let t = loadedAt.map { String(Int($0.timeIntervalSince1970)) } ?? ""
+        return "\(reloadKey)|\(t)"
+    }
+
+    @ViewBuilder private func newEntriesBanner(_ proxy: ScrollViewProxy) -> some View {
+        if newCount > 0 && !disabled {
+            Button { showNewEntries(proxy) } label: {
+                Text(newEntriesTitle)
+                    .font(YMFont.subhead)
+                    .foregroundStyle(YMPalette.goldInk)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(YMUi.accentFill, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityLabel(newEntriesTitle)
+        }
+    }
+
+    private var newEntriesTitle: String {
+        let n = newCapped ? "\(newCount)+" : "\(newCount)"
+        return "Новые записи ↑ \(n)"
+    }
+
+    private func showNewEntries(_ proxy: ScrollViewProxy) {
+        newCount = 0
+        newCapped = false
+        withAnimation { proxy.scrollTo("feedTop", anchor: .top) }
+        Task { await load(reset: true) }
+    }
+
+    /// Раз в минуту, пока лента на экране: сколько записей новее самой свежей из показанных.
+    /// Старый сервер поля new_count не присылает — плашки нет, лента как раньше.
+    private func pollNewEntries() async {
+        guard !mineOnly, tab != "popular" else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            if Task.isCancelled { return }
+            guard !loading, !disabled, let sinceId = items.filter({ !$0.pinned }).map({ $0.id }).max() else { continue }
+            let key = reloadKey
+            let r = await CityAPI.feedNewCount(cityId: session.cityId, tab: tab, topic: topic, sinceId: sinceId)
+            if Task.isCancelled || key != reloadKey { return }
+            if let r = r {
+                newCount = r.count
+                newCapped = r.capped
+            }
         }
     }
 
@@ -319,7 +384,7 @@ struct CityFeedView: View {
             }
             error = nil
             moreFailed = false
-            if reset { loadedKey = keyAtStart; loadedAt = Date(); staleNote = nil }
+            if reset { loadedKey = keyAtStart; loadedAt = Date(); staleNote = nil; newCount = 0; newCapped = false }
         } catch is CancellationError {
             // Обновление прервано — оставляем прежнее.
         } catch {
@@ -456,6 +521,9 @@ struct CityPostScreen: View {
     @State private var draft = ""
     @State private var replyTo: FeedComment?
     @State private var sending = false
+    /// П-91: client_id попытки отправки комментария (тот же при повторе).
+    @State private var commentCid = ""
+    @State private var commentFp = ""
     @State private var askDeletePost = false
     @State private var deleteComment: FeedComment?
     /// Комментарии не загрузились (пост при этом уже показан из ленты).
@@ -725,9 +793,16 @@ struct CityPostScreen: View {
         sending = true
         let parent = replyTo
         let startedAt = Date()
+        // П-91: тот же client_id при повторе той же отправки — сервер отдаст прежний комментарий, а не дубль.
+        let fp = "\(text)|\(parent?.id ?? 0)"
+        if commentCid.isEmpty || commentFp != fp {
+            commentCid = UUID().uuidString
+            commentFp = fp
+        }
+        let cid = commentCid
         Task {
             do {
-                let c = try await CityAPI.addComment(postId: postId, text: text, parentId: parent?.id)
+                let c = try await CityAPI.addComment(postId: postId, text: text, parentId: parent?.id, clientId: cid)
                 applyNewComment(c, parent: parent)
             } catch {
                 if let c = await recoverSentComment(error, text: text, parent: parent, since: startedAt) {
@@ -742,7 +817,7 @@ struct CityPostScreen: View {
     }
 
     /// После обрыва/таймаута/429/5xx: перечитываем комментарии (до 3 страниц) и ищем свой с тем же текстом,
-    /// созданный после начала отправки (сервер пока без client_id — заявка П-91).
+    /// созданный после начала отправки (запасной путь: у сервера с П-91 повтор по client_id и так не даёт дубль).
     private func recoverSentComment(_ error: Error, text: String, parent: FeedComment?, since: Date) async -> FeedComment? {
         let ce = error as? CityError
         if ce?.needsLogin == true || ce?.isRulesNotAccepted == true { return nil }
@@ -797,6 +872,8 @@ struct CityPostScreen: View {
         }
         draft = ""
         replyTo = nil
+        commentCid = ""
+        commentFp = ""
         inputFocused = false
         Haptics.success()
     }

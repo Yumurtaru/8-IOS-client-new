@@ -482,7 +482,7 @@ struct ProfileView: View {
             if !recentOrders.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(recentOrders) { o in
-                        LogoBadge(url: API.imageURL(o.shopLogo),
+                        LogoBadge(url: API.thumbURL(o.shopLogoThumb, o.shopLogo),
                                   letter: (o.shopName ?? "?").prefix(1).uppercased(), size: 44)
                     }
                     Spacer(minLength: 0)

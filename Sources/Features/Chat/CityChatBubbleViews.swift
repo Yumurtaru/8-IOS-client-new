@@ -82,6 +82,42 @@ enum CityChatRow: Identifiable {
     }
 }
 
+// MARK: - Упоминания в тексте
+
+enum CityChatMentionText {
+    /// Текст с выделенными «@Имя» упомянутых жителей. Нет упоминаний / ни одно не нашлось в тексте — nil
+    /// (тогда рисуем обычный Text). Строим сегментами по String-индексам: индексы AttributedString не нужны.
+    static func attributed(_ text: String, mentions: [CityChatMention], color: Color?) -> AttributedString? {
+        let needles = mentions.map { "@\($0.name)" }.filter { $0.count > 1 }
+        guard !needles.isEmpty, text.contains("@") else { return nil }
+        var out = AttributedString()
+        var rest = Substring(text)
+        var found = false
+        while !rest.isEmpty {
+            var best: Range<Substring.Index>?
+            for n in needles {
+                guard let r = rest.range(of: n) else { continue }
+                if let b = best {
+                    if r.lowerBound < b.lowerBound { best = r }
+                } else {
+                    best = r
+                }
+            }
+            guard let r = best else { break }
+            found = true
+            if r.lowerBound > rest.startIndex { out.append(AttributedString(String(rest[rest.startIndex..<r.lowerBound]))) }
+            var seg = AttributedString(String(rest[r]))
+            seg.inlinePresentationIntent = .stronglyEmphasized
+            if let c = color { seg.foregroundColor = c }
+            out.append(seg)
+            rest = rest[r.upperBound...]
+        }
+        guard found else { return nil }
+        if !rest.isEmpty { out.append(AttributedString(String(rest))) }
+        return out
+    }
+}
+
 // MARK: - Разделитель даты
 
 struct CityChatDateChip: View {
@@ -115,7 +151,8 @@ struct CityChatAvatar: View {
                 Text(String(author.name.prefix(1)).uppercased())
                     .font(.system(size: size * 0.42, weight: .heavy))
                     .foregroundStyle(YMPalette.goldInk)
-                if let url = API.imageURL(author.avatar) {
+                // П-90: превью 200 px, если сервер прислал; иначе исходная картинка.
+                if let url = API.imageURL(author.avatarThumb ?? author.avatar) {
                     CachedAsyncImage(url: url, maxPixel: 96) { phase in
                         if let img = phase.image {
                             img.resizable().scaledToFill()
@@ -220,9 +257,7 @@ struct CityChatBubble: View, Equatable {
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let r = m.replyTo { quote(r) }
-            Text(m.text ?? "")
-                .font(YMFont.body).foregroundStyle(textColor)
-                .fixedSize(horizontal: false, vertical: true)
+            messageText
             footer
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -230,13 +265,27 @@ struct CityChatBubble: View, Equatable {
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(YMColor.accent, lineWidth: info.highlighted ? 2 : 0)
+                .strokeBorder(YMColor.accent, lineWidth: info.highlighted ? 2 : (m.mentionsMe && !m.mine ? 1 : 0))
         )
         .animation(.easeOut(duration: 0.3), value: info.highlighted)
         .onTapGesture(count: 2) { doubleTap() }
         // Подсветка меню по форме пузыря, а не по прямоугольнику с отступами.
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu { menu }
+    }
+
+    /// Текст сообщения; «@Имя» упомянутых жителей (П-90) выделены, без упоминаний — обычный Text.
+    @ViewBuilder
+    private var messageText: some View {
+        if let a = CityChatMentionText.attributed(m.text ?? "", mentions: m.mentions, color: m.mine ? nil : YMColor.accent) {
+            Text(a)
+                .font(YMFont.body).foregroundStyle(textColor)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(m.text ?? "")
+                .font(YMFont.body).foregroundStyle(textColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func quote(_ r: ChatReplyRef) -> some View {
@@ -359,6 +408,7 @@ struct CityChatBubble: View, Equatable {
         var s = "\(who): \(m.text ?? ""), \(CityChatDates.clock(m.timeLabel))"
         if let r = m.replyTo { s = "\(who), ответ на \(r.authorName): \(m.text ?? ""), \(CityChatDates.clock(m.timeLabel))" }
         if m.isPending { s += ", на проверке" }
+        if m.mentionsMe && !m.mine { s += ", упоминание вас" }
         if m.editedAt != nil { s += ", изменено" }
         return s
     }
@@ -413,6 +463,7 @@ struct CityChatComposerView: View {
             if let e = composer.editing {
                 contextBar(title: "Изменение", subtitle: e.text ?? "", busy: composer.savingEdit) { model.cancelEdit() }
             }
+            if !composer.mentionHits.isEmpty { mentionList }
             inputRow
             footer
         }
@@ -423,7 +474,33 @@ struct CityChatComposerView: View {
         .onChange(of: composer.draft) { v in
             model.noteActivity()
             draftChanged(v)
+            model.draftChangedForMentions(v)
         }
+    }
+
+    /// П-90: подсказка «@» — жители комнаты по началу имени; тап вставляет «@Имя » и запоминает id для mention_ids.
+    private var mentionList: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(composer.mentionHits) { p in
+                    mentionChip(p)
+                }
+            }
+        }
+    }
+
+    private func mentionChip(_ p: CityChatPerson) -> some View {
+        Button { Haptics.selection(); model.pickMention(p) } label: {
+            HStack(spacing: 6) {
+                CityChatAvatar(author: p.author, size: 24)
+                Text(p.name).font(YMFont.subhead).foregroundStyle(YMColor.text).lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(YMColor.bg, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Упомянуть \(p.name)")
     }
 
     /// Многострочный ввод поднимает поле и сжимает ленту: если были внизу — остаёмся внизу.
@@ -494,7 +571,7 @@ struct CityChatComposerView: View {
         let free = composer.editing != nil || composer.cooldown == 0
         // Больше 15 строк сервер отвечает 422: кнопка гаснет вместе с красным предупреждением под полем.
         return !t.isEmpty && free && !composer.savingEdit && ChatLogic.textLength(t) <= textMax
-            && CityChatComposerModel.lineCount(t) <= CityChatComposerModel.maxLines
+            && CityChatComposerModel.lineCount(t) <= composer.maxLinesLimit
     }
 
     /// Строк после схлопывания пустых (см. CityChatComposerModel.lineCount); пусто — 0.
@@ -511,8 +588,8 @@ struct CityChatComposerView: View {
             Text("Подождите \(composer.cooldown) с, чтобы отправить снова")
                 .font(YMFont.caption).foregroundStyle(YMColor.muted)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-        } else if lines > 15 {
-            Text("Слишком много строк: \(lines) из 15")
+        } else if lines > composer.maxLinesLimit {
+            Text("Слишком много строк: \(lines) из \(composer.maxLinesLimit)")
                 .font(YMFont.caption).foregroundStyle(Color.red)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else if ChatLogic.showCounter(count: count, max: textMax) {

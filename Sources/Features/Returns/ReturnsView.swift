@@ -690,9 +690,14 @@ struct ReturnCreateView: View {
         // покупателя более старый, но ещё возвращаемый заказ был недоступен.
         // А сбой сети выглядел как «нет выполненных заказов» без повтора.
         var all: [Order] = []
+        // П-91 №18: orders?returnable=1 — сервер сам отдаёт только заказы, которые можно вернуть, одной страницей.
+        // Старый сервер параметр не знает и вернёт ВСЕ заказы (есть не «выполнен» или hasMore) — тогда прежний путь.
+        let quick = await loadReturnableOnePage()
+        let quickDone = quick != nil
+        if let q = quick { all = q }
         do {
             var page = 1
-            while page <= 5 {
+            while page <= 5 && !quickDone {
                 let p: Page<Order> = try await API.shared.page("api/v1/orders", query: ["page": String(page)])
                 all += p.items
                 if !p.hasMore || p.items.isEmpty { break }
@@ -712,6 +717,15 @@ struct ReturnCreateView: View {
             await checkEligibility(id)
             await lines
         }
+    }
+
+    /// nil — сервер не поддерживает returnable (или ошибка): грузим как раньше.
+    private func loadReturnableOnePage() async -> [Order]? {
+        let res: Page<Order>? = try? await API.shared.page("api/v1/orders", query: ["page": "1", "returnable": "1"])
+        guard let p = res else { return nil }
+        if p.hasMore { return nil }
+        if !p.items.allSatisfy({ OrderFlow.isDone($0.status) }) { return nil }
+        return p.items
     }
 
     /// А111: позиции заказа для «сколько вернуть». Подарки (цена 0) не показываем;

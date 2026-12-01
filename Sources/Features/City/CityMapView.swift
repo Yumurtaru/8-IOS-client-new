@@ -80,6 +80,8 @@ private struct CityMapRouteTarget {
     var lat: Double
     var lng: Double
     var name: String
+    /// П-91: адрес заведения (если сервер прислал) — показываем в диалоге «Как дойти».
+    var address: String? = nil
 }
 
 /// Что показывает диалог выбора: приложение для маршрута или список заведений «в этом здании».
@@ -146,9 +148,14 @@ struct CityMapView: View {
     @State private var wentBackground = false
     /// Когда получены показанные данные карты (ответ сервера или время файла кэша) — для «данные от …».
     @State private var dataAt: Date?
+    /// П-91: когда последний раз приходил ПОЛНЫЙ ответ; между ними — лёгкое обновление part=live.
+    @State private var lastFullAt = Date.distantPast
+    /// П-91: сервер не знает part=live (вернул полный ответ) — дальше только полные запросы.
+    @State private var liveUnsupported = false
 
     private var styleURL: URL {
-        CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark)
+        CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark,
+                            darkRaw: features.current.cityMapStyleDark)
     }
 
     var body: some View {
@@ -158,6 +165,8 @@ struct CityMapView: View {
                 set: { if !$0 { choice = nil } }
             ), titleVisibility: .visible) {
                 choiceButtons
+            } message: {
+                if let m = choiceMessage { Text(m) }
             }
             .sheet(isPresented: $showLayers) { layersSheet }
             .navigationDestination(isPresented: Binding(
@@ -318,7 +327,7 @@ struct CityMapView: View {
                           lat: s.lat, lng: s.lng, closed: !s.openNow, promo: s.promo != nil && showPromoBadges,
                           queueLevel: showQueueBadges ? s.queue?.level : nil,
                           queueWait: showQueueBadges ? s.queue?.waitMin : nil,
-                          logo: s.logo, title: s.name)
+                          logo: s.logoForPin, title: s.name)
     }
 
     private func feedKind(_ topic: String) -> CityMapPinKind {
@@ -413,6 +422,7 @@ struct CityMapView: View {
     /// Поиск по названию, виду («аптека», «ресторан») и слову «акция».
     private func matches(_ s: CityMapShop, _ q: String) -> Bool {
         if s.name.localizedCaseInsensitiveContains(q) { return true }
+        if let a = s.address, a.localizedCaseInsensitiveContains(q) { return true }
         if CityMapText.kindTitle(s.kind).localizedCaseInsensitiveContains(q) { return true }
         if s.promo != nil && q.lowercased().hasPrefix("акци") { return true }
         return false
@@ -594,6 +604,11 @@ struct CityMapView: View {
         }
     }
 
+    private var choiceMessage: String? {
+        if case .route(let t)? = choice, let a = t.address, !a.isEmpty { return a }
+        return nil
+    }
+
     @ViewBuilder private var choiceButtons: some View {
         switch choice {
         case .route(let t):
@@ -630,8 +645,8 @@ struct CityMapView: View {
         return "Место на карте"
     }
 
-    private func askRoute(lat: Double, lng: Double, name: String) {
-        choice = .route(CityMapRouteTarget(lat: lat, lng: lng, name: name))
+    private func askRoute(lat: Double, lng: Double, name: String, address: String? = nil) {
+        choice = .route(CityMapRouteTarget(lat: lat, lng: lng, name: name, address: address))
     }
 
     // MARK: Низ: «Где я», подсказка, карточка
@@ -754,6 +769,9 @@ struct CityMapView: View {
                     Text(CityMapText.hours(openNow: s.openNow, openUntil: s.openUntil, opensAt: s.opensAt))
                         .font(YMFont.caption)
                         .foregroundStyle(s.openNow ? YMColor.statusDone : YMColor.muted)
+                    if let ad = s.address, !ad.isEmpty {
+                        Text(ad).font(YMFont.caption).foregroundStyle(YMColor.muted).lineLimit(2)
+                    }
                     if let dl = distanceLine(lat: s.lat, lng: s.lng) {
                         Text(dl).font(YMFont.caption).foregroundStyle(YMColor.muted)
                     }
@@ -771,7 +789,7 @@ struct CityMapView: View {
             HStack(spacing: 10) {
                 Button { openShop(s) } label: { Text("Открыть меню") }
                     .buttonStyle(YMPrimaryButtonStyle())
-                Button { askRoute(lat: s.lat, lng: s.lng, name: s.name) } label: { Text("Как дойти") }
+                Button { askRoute(lat: s.lat, lng: s.lng, name: s.name, address: s.address) } label: { Text("Как дойти") }
                     .buttonStyle(YMSecondaryButtonStyle())
             }
         }
@@ -782,7 +800,7 @@ struct CityMapView: View {
             Circle().fill(YMUi.accentFill)
             Text(String(s.name.prefix(1)).uppercased())
                 .font(.system(size: 20, weight: .heavy)).foregroundStyle(YMPalette.goldInk)
-            if let url = API.imageURL(s.logo) {
+            if let url = API.imageURL(s.logoForPin) {
                 CachedAsyncImage(url: url, maxPixel: 200) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()
@@ -917,11 +935,18 @@ struct CityMapView: View {
         }
         if focus != nil || userTouched || autoCentered { return }
         guard let sLa = startLat, let sLo = startLng else { return }
-        let m = CLLocation(latitude: la, longitude: lo).distance(from: CLLocation(latitude: sLa, longitude: sLo))
-        if m <= 30_000 {
+        if isInCity(lat: la, lng: lo, centerLat: sLa, centerLng: sLo) {
             autoCentered = true
             moveTo(lat: la, lng: lo, zoom: 15)
         }
+    }
+
+    /// П-91: «человек в городе» — по границам bbox, иначе по radius_km от центра; сервер ничего не прислал — прежние 30 км.
+    private func isInCity(lat: Double, lng: Double, centerLat: Double, centerLng: Double) -> Bool {
+        if let b = data?.bbox { return b.contains(lat: lat, lng: lng) }
+        let m = CLLocation(latitude: lat, longitude: lng).distance(from: CLLocation(latitude: centerLat, longitude: centerLng))
+        let km = data?.radiusKm ?? 30
+        return m <= km * 1000
     }
 
     private func showToast(_ text: String) {
@@ -943,6 +968,7 @@ struct CityMapView: View {
         let key = session.cityId ?? 0
         if shownCity != -1 && shownCity != key {
             data = nil
+            lastFullAt = .distantPast   // другой город: сначала полный ответ, а не part=live поверх его дискового кэша
             selection = nil
             recomputePins()
         }
@@ -968,14 +994,26 @@ struct CityMapView: View {
         // Город запоминаем до запроса: пока ответ шёл, его могли сменить — ответ чужого города отбрасываем.
         let requestedCity = session.cityId
         do {
+            // П-91: между полными загрузками (раз в 10 минут) — лёгкое part=live (часы, акции, очереди).
+            if data != nil, !liveUnsupported, !disabled, Date().timeIntervalSince(lastFullAt) < 600 {
+                let live = try await CityMapAPI.fetchLive(cityId: requestedCity)
+                if session.cityId != requestedCity { return }
+                if let full = live.full {
+                    liveUnsupported = true
+                    applyData(full, cityKey: requestedCity ?? 0)
+                    lastFullAt = Date()
+                } else if !live.items.isEmpty, var cur = data {
+                    cur.merge(live: live.items)
+                    applyData(cur, cityKey: requestedCity ?? 0)
+                }
+                finishLoad()
+                return
+            }
             let d = try await CityMapAPI.fetch(cityId: requestedCity)
             if session.cityId != requestedCity { return }
             applyData(d, cityKey: requestedCity ?? 0)
-            lastLoadAt = Date()
-            dataAt = lastLoadAt
-            failed = false
-            disabled = false
-            loading = false
+            lastFullAt = Date()
+            finishLoad()
         } catch {
             loading = false
             if let c = error as? CityError, c.isFeatureDisabled {
@@ -984,6 +1022,14 @@ struct CityMapView: View {
                 failed = true
             }
         }
+    }
+
+    private func finishLoad() {
+        lastLoadAt = Date()
+        dataAt = lastLoadAt
+        failed = false
+        disabled = false
+        loading = false
     }
 
     /// Время файла кэша карты (имя файла как в CityMapCache.fileURL).

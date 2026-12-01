@@ -558,7 +558,7 @@ struct HomeView: View {
                                 title: item.name ?? "—",
                                 tag: item.category ?? item.shopName,
                                 rating: nil,
-                                photoURL: API.imageURL(item.photo),
+                                photoURL: API.thumbURL(item.imageThumb, item.photo),
                                 tone: idx,
                                 // Паритет с Android: цена в карточке подборки.
                                 priceText: Money.format(Money.dec(item.price)),
@@ -585,7 +585,7 @@ struct HomeView: View {
                                 title: item.name ?? "—",
                                 tag: item.category ?? item.shopName,
                                 rating: nil,
-                                photoURL: API.imageURL(item.photo),
+                                photoURL: API.thumbURL(item.imageThumb, item.photo),
                                 tone: idx,
                                 // Паритет с Android: цена в карточке подборки.
                                 priceText: Money.format(Money.dec(item.price)),
@@ -1097,7 +1097,7 @@ private struct OrderedAgainCard: View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(spacing: 4) {
                 Group {
-                    if let url = API.imageURL(shop.logo) {
+                    if let url = API.thumbURL(shop.logoThumb, shop.logo) {
                         PhotoPlaceholder(url: url, label: "", radius: 28, tone: shop.id, fit: false)
                     } else {
                         ZStack {

@@ -113,6 +113,7 @@ enum ListsLogic {
                                 unitPrice: displayPrice(l),
                                 qty: (l.qty ?? 0) > 0 ? (l.qty ?? 1) : 1,
                                 modifierIds: mods, modsLabel: label, photo: l.photo)
+            line.photoThumb = l.imageThumb
             line.unit = l.unit
             line.qtyFractional = l.qtyFractional
             // Дробное количество без флага (0,5 кг) — строка дробная, как в общем заказе (GroupCartView):
@@ -209,7 +210,7 @@ struct BuyAgainShelf: View {
             Haptics.light(); onOpen(pid)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                PhotoPlaceholder(url: API.imageURL(item.photo), label: "ФОТО", radius: YMForm.cardRadius, tone: pid, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.thumbURL(item.imageThumb, item.photo), label: "ФОТО", radius: YMForm.cardRadius, tone: pid, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 146, height: 104)
                     .overlay(alignment: .bottomTrailing) {
                         Button {
@@ -751,7 +752,7 @@ struct ShoppingListView: View {
             Button {
                 if pid > 0 { productSheet = ListProductRef(id: pid) }
             } label: {
-                PhotoPlaceholder(url: API.imageURL(it.photo), label: "ФОТО", radius: 12, tone: pid, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.thumbURL(it.imageThumb, it.photo), label: "ФОТО", radius: 12, tone: pid, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 64, height: 64)
             }
             .buttonStyle(.plain)

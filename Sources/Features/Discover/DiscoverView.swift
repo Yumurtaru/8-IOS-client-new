@@ -584,7 +584,7 @@ private struct SearchSection: View {
     private func productResultCard(_ p: Product, tone: Int) -> some View {
         Button { go(.product(p.id)) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.thumbURL(p.imageThumb, p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 150, height: 96)
                     .overlay(alignment: .bottomLeading) {
                         if (p.isPromoted ?? 0) == 1 {
@@ -624,7 +624,7 @@ private struct SearchSection: View {
     private func orgResultRow(_ s: Shop, tone: Int) -> some View {
         Button { go(.shop(s)) } label: {
             HStack(spacing: YMSpace.md) {
-                PhotoPlaceholder(url: API.imageURL(s.logo ?? s.cover), label: "ЛОГО", radius: 12, tone: tone)
+                PhotoPlaceholder(url: API.thumbURL(s.logoThumb, s.logo ?? s.cover), label: "ЛОГО", radius: 12, tone: tone)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.name ?? "—").ymFont(14, weight: .bold).foregroundStyle(YMColor.text).lineLimit(1)
@@ -1426,7 +1426,7 @@ private struct FavProductCard: View {
     var body: some View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
-                PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО", radius: 0, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo), label: "ФОТО", radius: 0, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(height: 120).frame(maxWidth: .infinity).clipped()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(product.name ?? "—")

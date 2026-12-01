@@ -18,6 +18,9 @@ extension CityError {
 
     /// details.until — ISO-строка.
     var mutedUntil: String? { CityJSON.optStr(details["until"]) }
+
+    /// П-90: details.hint при 422 ai_rejected («Перепишите мягче — и отправьте ещё раз.»).
+    var aiHint: String? { CityJSON.optStr(details["hint"]) }
 }
 
 enum ChatAPI {
@@ -36,27 +39,70 @@ enum ChatAPI {
         return ChatOverview(json: r.data)
     }
 
-    static func history(roomId: Int, cityId: Int?, beforeId: Int, limit: Int = 50) async throws -> ChatHistory {
+    /// afterId > 0 (П-90): сообщения ПОСЛЕ id по возрастанию + has_more_after; has_more тогда — «есть старше».
+    /// Старый сервер параметр игнорирует и отдаёт последнюю страницу — вызывающий это проверяет по id.
+    static func history(roomId: Int, cityId: Int?, beforeId: Int, limit: Int = 50, afterId: Int = 0) async throws -> ChatHistory {
         var q = cityQuery(cityId)
         q["limit"] = String(max(1, min(50, limit)))
-        if beforeId > 0 { q["before_id"] = String(beforeId) }
+        if afterId > 0 {
+            q["after_id"] = String(afterId)
+        } else if beforeId > 0 {
+            q["before_id"] = String(beforeId)
+        }
         let r = try await CityAPI.call("GET", "api/v1/chat/rooms/\(roomId)/messages", query: q)
         return ChatHistory(json: r.data)
     }
 
-    static func updates(roomId: Int, cityId: Int?, cursor: Int) async throws -> ChatUpdates {
+    /// background (П-90): bg=1 — фоновый опрос, присутствие «в чате» не обновляется.
+    static func updates(roomId: Int, cityId: Int?, cursor: Int, background: Bool = false) async throws -> ChatUpdates {
         var q = cityQuery(cityId)
         q["cursor"] = String(max(0, cursor))
+        if background { q["bg"] = "1" }
         let r = try await CityAPI.call("GET", "api/v1/chat/rooms/\(roomId)/updates", query: q)
         return ChatUpdates(json: r.data)
     }
 
+    /// Жители комнаты для подсказки «@» (до 20, по началу имени).
+    static func members(roomId: Int, cityId: Int?, query: String) async throws -> [CityChatPerson] {
+        var q = cityQuery(cityId)
+        if !query.isEmpty { q["q"] = query }
+        let r = try await CityAPI.call("GET", "api/v1/chat/rooms/\(roomId)/members", query: q)
+        return CityJSON.array(r.data["members"]).map { CityChatPerson(json: $0) }.filter { $0.id > 0 }
+    }
+
+    /// Уровень уведомлений комнаты: "all" | "mentions" | "none". Возвращает level, который принял сервер.
+    static func setNotify(roomId: Int, cityId: Int?, level: String) async throws -> String {
+        var b = cityBody(cityId)
+        b["level"] = level
+        let r = try await CityAPI.call("POST", "api/v1/chat/rooms/\(roomId)/notify", body: b)
+        let got = CityJSON.str(r.data["level"])
+        return ChatRoom.notifyLevels.contains(got) ? got : level
+    }
+
+    /// Скрытые мной жители.
+    static func blocked() async throws -> [CityChatPerson] {
+        let r = try await CityAPI.call("GET", "api/v1/chat/blocked")
+        return CityJSON.array(r.data["users"]).map { CityChatPerson(json: $0) }.filter { $0.id > 0 }
+    }
+
+    /// Поиск по комнате (q 2-64 знака, новые сверху, 30 на страницу); дальше — beforeId = самый старый из результата.
+    static func search(roomId: Int, cityId: Int?, query: String, beforeId: Int) async throws -> CityChatSearchPage {
+        var q = cityQuery(cityId)
+        q["q"] = query
+        if beforeId > 0 { q["before_id"] = String(beforeId) }
+        let r = try await CityAPI.call("GET", "api/v1/chat/rooms/\(roomId)/search", query: q)
+        return CityChatSearchPage(json: r.data)
+    }
+
     /// 201 (создано) и 200 (повтор того же client_id) — одинаково: возвращаем сообщение.
-    static func send(roomId: Int, cityId: Int?, text: String, replyToId: Int?, clientId: String) async throws -> CityChatMessage {
+    /// mentionIds (П-90): до 5 упомянутых; пусто — поле не шлём.
+    static func send(roomId: Int, cityId: Int?, text: String, replyToId: Int?, clientId: String,
+                     mentionIds: [Int] = []) async throws -> CityChatMessage {
         var b = cityBody(cityId)
         b["text"] = text
         b["client_id"] = clientId
         if let r = replyToId, r > 0 { b["reply_to_id"] = r }
+        if !mentionIds.isEmpty { b["mention_ids"] = Array(mentionIds.prefix(5)) }
         let r = try await CityAPI.call("POST", "api/v1/chat/rooms/\(roomId)/messages", body: b)
         return try message(r)
     }

@@ -19,6 +19,12 @@ final class CityChatComposerModel: ObservableObject {
 
     /// Сервер не принимает больше 15 строк (после схлопывания пустых).
     nonisolated static let maxLines = 15
+    /// П-90: лимит строк с сервера (limits.max_lines); до overview — прежние 15.
+    var maxLinesLimit = CityChatComposerModel.maxLines
+    /// П-90: подсказка «@» — жители по началу имени; пусто — не показываем.
+    @Published var mentionHits: [CityChatPerson] = []
+    /// П-90: выбранные из подсказки жители (уйдут в mention_ids, пока «@Имя» остаётся в тексте).
+    var pickedMentions: [CityChatMention] = []
 
     /// Строк после схлопывания пустых (3+ переносов подряд сервер сводит к двум); пусто — 0.
     nonisolated static func lineCount(_ draft: String) -> Int {
@@ -69,6 +75,8 @@ final class CityChatComposerModel: ObservableObject {
         pendingReplyId = 0
         savingEdit = false
         cooldown = 0
+        mentionHits = []
+        pickedMentions = []
         configure(roomId: roomId, cityKey: cityKey)
     }
 

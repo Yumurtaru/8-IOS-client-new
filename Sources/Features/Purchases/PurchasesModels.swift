@@ -37,6 +37,7 @@ struct PurchaseShop: Codable, Hashable {
     var name: String?
     var slug: String?
     var logo: String?
+    var logoThumb: String?
 }
 
 struct PurchaseItem: Codable, Hashable {

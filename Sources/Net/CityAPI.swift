@@ -219,12 +219,33 @@ enum CityAPI {
         return FeedPhoto(json: p)
     }
 
+    /// П-91: убрать неприкреплённое фото (освобождает лимит 20 в сутки). Любая ошибка (409 attached, 404, сеть,
+    /// старый сервер) — молча: фото само удалится сервером по сроку.
+    static func deletePhoto(_ id: Int) async {
+        guard id > 0 else { return }
+        _ = try? await call("DELETE", "api/v1/feed/photos/\(id)")
+    }
+
+    /// П-91: сколько записей новее sinceId. nil — сервер не прислал поле (старый) или ошибка: плашку не показываем.
+    static func feedNewCount(cityId: Int?, tab: String, topic: String, sinceId: Int) async -> (count: Int, capped: Bool)? {
+        guard sinceId > 0 else { return nil }
+        var q: [String: String] = ["tab": tab, "limit": "1", "since_id": String(sinceId)]
+        if let c = cityId, c > 0 { q["city_id"] = String(c) }
+        if !topic.isEmpty { q["topic"] = topic }
+        guard let r = try? await call("GET", "api/v1/feed", query: q), r.data["new_count"] != nil else { return nil }
+        let n = max(0, CityJSON.int(r.data["new_count"]))
+        return (n, CityJSON.bool(r.data["new_count_capped"]) || n >= 100)
+    }
+
     /// poll: (варианты, срок в днях) — у опроса text — это вопрос.
     static func createPost(text: String, topic: String, cityId: Int?, photoIds: [Int],
                            poll: (options: [String], days: Int)?,
-                           place: FeedPlaceChange = .unchanged) async throws -> FeedPost {
+                           place: FeedPlaceChange = .unchanged,
+                           clientId: String? = nil) async throws -> FeedPost {
         var b: [String: Any] = ["text": text, "topic": topic, "photo_ids": photoIds]
         if let c = cityId, c > 0 { b["city_id"] = c }
+        // П-91: повтор с тем же client_id отдаёт тот же пост (без дубля). Старый сервер лишний ключ игнорирует.
+        if let cid = clientId, !cid.isEmpty { b["client_id"] = String(cid.prefix(64)) }
         applyPlace(place, to: &b)
         if let p = poll { b["poll"] = ["options": p.options, "closes_in_days": p.days] as [String: Any] }
         let r = try await call("POST", "api/v1/feed/posts", body: b)
@@ -272,9 +293,10 @@ enum CityAPI {
         return FeedPoll(json: p)
     }
 
-    static func addComment(postId: Int, text: String, parentId: Int?) async throws -> FeedComment {
+    static func addComment(postId: Int, text: String, parentId: Int?, clientId: String? = nil) async throws -> FeedComment {
         var b: [String: Any] = ["text": text]
         if let p = parentId, p > 0 { b["parent_id"] = p }
+        if let cid = clientId, !cid.isEmpty { b["client_id"] = String(cid.prefix(64)) }
         let r = try await call("POST", "api/v1/feed/posts/\(postId)/comments", body: b)
         guard let c = CityJSON.dict(r.data["comment"]) else { throw CityError(message: "Не удалось отправить") }
         return FeedComment(json: c)
@@ -322,7 +344,7 @@ enum CityAPI {
     }
 
     static func find(q: String, cityId: Int?, lat: Double?, lng: Double?, sort: String,
-                     openNow: Bool, cursor: String?) async throws -> FindPage {
+                     openNow: Bool, cursor: String?, inStock: Bool = false, reservable: Bool = false) async throws -> FindPage {
         var query: [String: String] = ["q": q, "limit": "20"]
         if let c = cityId, c > 0 { query["city_id"] = String(c) }
         if let la = lat, let lo = lng {
@@ -331,6 +353,8 @@ enum CityAPI {
         }
         if !sort.isEmpty { query["sort"] = sort }
         if openNow { query["open_now"] = "1" }
+        if inStock { query["in_stock"] = "1" }
+        if reservable { query["reservable"] = "1" }
         if let cur = cursor, !cur.isEmpty { query["cursor"] = cur }
         let r = try await call("GET", "api/v1/city-find", query: query)
         var p = FindPage()
@@ -338,6 +362,22 @@ enum CityAPI {
         p.nextCursor = CityJSON.optStr(r.data["next_cursor"])
         p.groups = max(0, CityJSON.int(r.meta["groups"]))
         return p
+    }
+
+    /// П-91: подсказки с видом (product / category) для значка.
+    static func suggestions(q: String, cityId: Int?) async throws -> [CityFindSuggestion] {
+        var query: [String: String] = ["q": q]
+        if let c = cityId, c > 0 { query["city_id"] = String(c) }
+        let r = try await call("GET", "api/v1/city-find/suggest", query: query)
+        return CityJSON.array(r.data["items"]).compactMap { CityFindSuggestion(json: $0) }
+    }
+
+    /// П-91: «Часто ищут» (GET /city-find/popular). Старый сервер (404) — ошибка, экран просто не показывает блок.
+    static func popular(cityId: Int?) async throws -> [CityFindPopular] {
+        var query: [String: String] = ["limit": "8"]
+        if let c = cityId, c > 0 { query["city_id"] = String(c) }
+        let r = try await call("GET", "api/v1/city-find/popular", query: query)
+        return CityJSON.array(r.data["items"]).compactMap { CityFindPopular(json: $0) }
     }
 
     static func suggest(q: String, cityId: Int?) async throws -> [String] {

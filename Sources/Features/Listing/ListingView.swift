@@ -691,7 +691,7 @@ struct ProductGridCard: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .topLeading) {
-                    PhotoPlaceholder(url: API.imageURL(product.photo),
+                    PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo),
                                      label: "ФОТО", radius: YMRadius.card, tone: product.id, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                         .frame(height: 120)
                         .frame(maxWidth: .infinity)

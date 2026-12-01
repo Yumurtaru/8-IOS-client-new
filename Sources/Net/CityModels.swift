@@ -354,6 +354,8 @@ struct CityShopCard: Hashable {
     var openUntil: String?
     var opensAt: String?
     var phone: String?
+    /// П-91: на сколько часов держится бронь (1–24). Нет поля (старый сервер) — nil.
+    var reserveHours: Int?
 
     init(json d: [String: Any]) {
         id = CityJSON.int(d["id"])
@@ -367,6 +369,50 @@ struct CityShopCard: Hashable {
         openUntil = CityJSON.optStr(d["open_until"])
         opensAt = CityJSON.optStr(d["opens_at"])
         phone = CityJSON.optStr(d["phone"])
+        if let h = CityJSON.optInt(d["reserve_hours"]), h >= 1, h <= 24 { reserveHours = h }
+    }
+}
+
+/// П-91: подсказка поиска {text, kind, type}; kind: product / category. Старый сервер — только text.
+struct CityFindSuggestion: Identifiable, Hashable {
+    var text = ""
+    var kind = ""
+    var id: String { text }
+
+    init(text: String, kind: String) {
+        self.text = text
+        self.kind = kind
+    }
+
+    init?(json d: [String: Any]) {
+        let t = CityJSON.str(d["text"])
+        if t.isEmpty { return nil }
+        text = t
+        var k = CityJSON.str(d["kind"])
+        if k.isEmpty { k = CityJSON.str(d["type"]) }
+        kind = k
+    }
+
+    var symbol: String {
+        switch kind {
+        case "category": return "square.grid.2x2"
+        case "product", "dish": return "bag"
+        default: return "magnifyingglass"
+        }
+    }
+}
+
+/// П-91: «Часто ищут» — запрос города за 7 суток.
+struct CityFindPopular: Identifiable, Hashable {
+    var text = ""
+    var count = 0
+    var id: String { text }
+
+    init?(json d: [String: Any]) {
+        let t = CityJSON.str(d["text"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.count < 2 { return nil }
+        text = t
+        count = CityJSON.int(d["count"])
     }
 }
 
@@ -381,6 +427,10 @@ struct CityFindItem: Identifiable {
     var distanceM: Int?
     var canReserve = false
     var canDeliver = false
+    /// П-91: дробное количество (кг, л) по данным сервера. Нет поля — nil: считаем по единице (запасной путь).
+    var qtyFractional: Bool?
+    /// П-91: потолок одной брони от сервера (строка «3» / «1.25»). Нет поля / usually — nil: считаем формулой.
+    var reserveMax: Double?
 
     var id: String { "\(shop.id)-\(product.id)" }
 
@@ -396,6 +446,8 @@ struct CityFindItem: Identifiable {
         distanceM = CityJSON.optInt(d["distance_m"])
         canReserve = CityJSON.bool(d["can_reserve"])
         canDeliver = CityJSON.bool(d["can_deliver"])
+        if d["qty_fractional"] != nil { qtyFractional = CityJSON.bool(d["qty_fractional"]) }
+        if let m = CityJSON.double(d["reserve_max"]), m > 0 { reserveMax = m }
     }
 }
 
@@ -408,6 +460,8 @@ struct CityReservation: Identifiable {
     var price: Decimal?
     var total: Decimal?
     var holdUntil: String?
+    /// П-91: «ЧЧ:ММ» по часам города магазина. Нет поля — nil (берём время из hold_until).
+    var holdUntilHm: String?
     var status = "reserved"
     var pickupCode = ""
 
@@ -420,9 +474,16 @@ struct CityReservation: Identifiable {
         price = CityJSON.decimal(d["price"])
         total = CityJSON.decimal(d["total"])
         holdUntil = CityJSON.optStr(d["hold_until"])
+        holdUntilHm = CityJSON.optStr(d["hold_until_hm"])
         let s = CityJSON.str(d["status"])
         status = s.isEmpty ? "reserved" : s
         pickupCode = CityJSON.str(d["pickup_code"])
+    }
+
+    /// «ЧЧ:ММ» срока брони: сначала hold_until_hm сервера, иначе время из hold_until.
+    var holdClock: String {
+        if let h = holdUntilHm, h.count == 5, h.dropFirst(2).hasPrefix(":") { return h }
+        return CityJSON.localClock(holdUntil)
     }
 
     var statusLabel: String {

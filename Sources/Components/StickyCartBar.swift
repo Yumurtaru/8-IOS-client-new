@@ -103,7 +103,7 @@ struct StickyCartBar: View {
         let width = thumb + CGFloat(max(0, items.count - 1)) * (thumb - overlap)
         return ZStack(alignment: .leading) {
             ForEach(Array(items.enumerated()), id: \.element.id) { i, line in
-                PhotoPlaceholder(url: API.imageURL(line.photo), label: "",
+                PhotoPlaceholder(url: API.thumbURL(line.photoThumb, line.photo), label: "",
                                  radius: thumb / 2, tone: line.productId, fit: true)
                     .frame(width: thumb, height: thumb)
                     .background(YMUi.photoBg)

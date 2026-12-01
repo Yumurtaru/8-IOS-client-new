@@ -47,6 +47,8 @@ struct ChatOutgoing: Identifiable, Hashable {
     var replyToId: Int?
     var replyAuthor: String?
     var state: Phase = .sending
+    /// П-90: упомянутые жители (уйдут в mention_ids).
+    var mentions: [CityChatMention] = []
     var id: String { clientId }
 }
 
@@ -61,11 +63,15 @@ struct ChatScroll: Equatable {
 enum ChatRoomSheet: Identifiable {
     case rules
     case report(Int)
+    case search      // П-90: поиск по комнате
+    case blocked     // П-90: «Скрытые жители»
 
     var id: String {
         switch self {
         case .rules: return "rules"
         case .report(let mid): return "report\(mid)"
+        case .search: return "search"
+        case .blocked: return "blocked"
         }
     }
 }
@@ -147,6 +153,20 @@ final class ChatRoomModel: ObservableObject {
     /// Первый опрос после долгого фона: чужие новые — под разделитель, без автопрокрутки.
     private var resumeFresh = false
 
+    // П-90.
+    /// last_read_id при входе (для «К первому непрочитанному»); 0 — не знаем (вход из кэша).
+    private var entryLastReadId = 0
+    @Published private(set) var firstUnreadUsed = false
+    /// Последний updates упёрся в лимит (has_more) — следующий опрос сразу.
+    private var updatesHasMore = false
+    private var lastCountersAt = Date.distantPast
+    private var countersPending = false
+    private var lastRoomStateRefreshAt = Date.distantPast
+    private var mentionTask: Task<Void, Never>?
+    private var jumping = false
+    /// Черновик сразу после выбора в подсказке «@»: подсказку по нему не показываем.
+    private var suppressMentionFor: String?
+
     // Адаптивный опрос.
     private var emptyStreak = 0
     private var errorStreak = 0
@@ -186,6 +206,7 @@ final class ChatRoomModel: ObservableObject {
         if let o = overview { pollMs = o.activePollMs; overviewAt = overviewFetchedAt ?? Date.distantPast } else { overviewAt = Date.distantPast }
         epoch = Session.shared.accountEpoch
         composer.configure(roomId: roomId, cityKey: cacheCityKey)
+        if let o = overview { composer.maxLinesLimit = o.limits.maxLines }
         composer.objectWillChange
             .sink { [weak self] _ in
                 guard let self else { return }
@@ -261,6 +282,12 @@ final class ChatRoomModel: ObservableObject {
         backgroundedAt = nil
         resumeFresh = false
         overviewAt = Date.distantPast
+        entryLastReadId = 0
+        firstUnreadUsed = false
+        updatesHasMore = false
+        countersPending = false
+        mentionTask?.cancel(); mentionTask = nil
+        jumping = false
         composer.resetForAccount(roomId: roomId, cityKey: cacheCityKey)
         return true
     }
@@ -346,10 +373,23 @@ final class ChatRoomModel: ObservableObject {
     }
 
     private func realtimeEvent(_ ev: CityChatEvent) {
-        guard ev.roomId == roomId else { return }
+        guard ev.roomId == roomId else {
+            // П-90: другая комната города — пересчитать счётчики (overview), не чаще раза в 10 с.
+            countersPending = true
+            flushCountersIfDue()
+            return
+        }
         // seq — id последнего сообщения комнаты; не больше курсора — уже всё видели.
         if ev.seq > 0 && ev.seq <= cursor { return }
         rtWake = true
+    }
+
+    /// Отложенный пересчёт счётчиков по событию чужой комнаты: не чаще раза в 10 с (остаток уйдёт на следующем круге).
+    private func flushCountersIfDue() {
+        guard countersPending, Date().timeIntervalSince(lastCountersAt) >= 10 else { return }
+        countersPending = false
+        lastCountersAt = Date()
+        spawnOverviewRefresh()
     }
 
     private func setOnline(_ v: Int) {
@@ -393,6 +433,7 @@ final class ChatRoomModel: ObservableObject {
         if overview == nil,
            let o = CityChatCache.shared.overview(for: cityId ?? Session.shared.cityId, maxAge: 600) {
             overview = o
+            composer.maxLinesLimit = o.limits.maxLines
             if o.cityId > 0 { cityId = o.cityId }
             if o.activePollMs > 0 { pollMs = o.activePollMs }
         } else if let o = overview {
@@ -414,15 +455,24 @@ final class ChatRoomModel: ObservableObject {
         if o.cityId > 0 && cityId != o.cityId { cityId = o.cityId }
         // Интервал из updates точнее; из overview берём, пока updates ещё не отвечал.
         if !pollFromServer && o.activePollMs > 0 { pollMs = o.activePollMs }
+        composer.maxLinesLimit = o.limits.maxLines
         if let r = o.rooms.first(where: { $0.id == roomId }) {
             setRoom(r)
             setOnline(r.online)
+            // П-90: медленный режим уже идёт (вышли и вернулись) — пауза в поле продолжается.
+            if fresh { applySlowLeft(r.slowModeLeftSec) }
         }
         if fresh {
             overviewAt = Date()
             if ownsSession { CityChatCache.shared.putOverview(o) }
         }
         if ChatLive.roomId == roomId, o.cityId > 0 { ChatLive.cityId = o.cityId }
+    }
+
+    /// П-90: сервер говорит, сколько секунд ещё ждать (slow_mode_left_sec): поднять паузу, но не укорачивать нашу.
+    private func applySlowLeft(_ left: Int) {
+        guard left > 0, !isAdmin, composer.cooldown < left else { return }
+        startCooldown(min(left, 3600))
     }
 
     /// Первая загрузка. Есть свежий кэш — показываем сразу и делаем один updates с кэш-курсора.
@@ -478,6 +528,7 @@ final class ChatRoomModel: ObservableObject {
         cursor = h.cursor
         if hasMore != h.hasMore { hasMore = h.hasMore }
         lastReadSent = h.lastReadId
+        entryLastReadId = h.lastReadId
         dividerId = ChatLogic.firstNewId(messages, lastReadId: h.lastReadId)
         needFirstDelay = true   // сразу после истории updates не нужен — первый круг с паузой
         started = true
@@ -493,7 +544,7 @@ final class ChatRoomModel: ObservableObject {
         // Один updates с кэш-курсора; если накопилось ≥200 — сразу ещё.
         for _ in 0..<5 {
             let o = await pollStep()
-            guard case .data(let n) = o, n >= 200 else { break }
+            guard case .data(let n) = o, n >= 200 || updatesHasMore else { break }
         }
         needFirstDelay = true
     }
@@ -611,12 +662,19 @@ final class ChatRoomModel: ObservableObject {
     /// история не грузится): остаёмся на месте и не прыгаем вниз; вниз — только если сообщение новее
     /// загруженного (push обогнал опрос) или вход из push (bottomIfMissing).
     @discardableResult
-    func focus(_ id: Int, bottomIfMissing: Bool = false) async -> Bool {
+    func focus(_ id: Int, bottomIfMissing: Bool = false, direct: Bool = false) async -> Bool {
         guard id > 0 else { return false }
         await waitOlderIdle()   // идущая подгрузка: loadOlder при ней сразу выходит
         var n = 0
+        // Близко — две страницы истории; дальше (П-90) — одним запросом after_id, потом прежний постраничный путь
+        // (старый сервер after_id не знает).
+        var jumpTried = false
         while !messages.contains(where: { $0.id == id }) && hasMore && n < 6 && (messages.first?.id ?? 0) > id {
             if Task.isCancelled { return false }
+            if (direct || n >= 2) && !jumpTried {
+                jumpTried = true
+                if await loadWindow(afterId: id - 1, mustContain: id) { break }
+            }
             await loadOlder()
             await waitOlderIdle()
             if olderFailed { break }
@@ -630,6 +688,76 @@ final class ChatRoomModel: ObservableObject {
             requestScroll("bottom", anchor: .bottom, animated: false, delay: 0.1)
         }
         return false
+    }
+
+    /// П-90: заменить окно сообщений страницей «после afterId» (одним запросом) и догнать до свежих
+    /// (has_more_after) — не больше 8 страниц. mustContain — id, который обязан оказаться в странице (0 — любой).
+    /// false — не вышло (старый сервер не знает after_id, сеть, слишком далеко): список не тронут.
+    private func loadWindow(afterId: Int, mustContain: Int) async -> Bool {
+        guard started, !jumping, afterId > 0 else { return false }
+        jumping = true
+        let ep = epoch
+        defer { jumping = false }
+        do {
+            let page = try await ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: 0, afterId: afterId)
+            guard ep == epoch else { return false }
+            // Старый сервер after_id игнорирует и отдаёт последнюю страницу: id не больше afterId — не наш случай.
+            guard page.afterMode, let firstId = page.messages.first?.id, firstId > afterId else { return false }
+            var all = page.messages
+            var more = page.hasMoreAfter
+            var pages = 1
+            while more && pages < 8 {
+                guard let last = all.last?.id else { break }
+                let next = try await ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: 0, afterId: last)
+                guard ep == epoch else { return false }
+                guard let nf = next.messages.first?.id, nf > last else { break }
+                all.append(contentsOf: next.messages)
+                more = next.hasMoreAfter
+                pages += 1
+            }
+            if more { return false }   // до свежих не дотянулись — между окном и «сейчас» дыра, не берём
+            if mustContain > 0 && !all.contains(where: { $0.id == mustContain }) { return false }
+            // Пришедшее опросом, пока шли запросы, и новее страницы — не теряем.
+            let tail = all.last?.id ?? 0
+            let newer = messages.filter { $0.id > tail }
+            messages = ChatLogic.upsert(ChatLogic.upsert([], all), newer)
+            if hasMore != page.hasMore { hasMore = page.hasMore }
+            if olderFailed { olderFailed = false }
+            saveCache()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// П-90: при входе непрочитанные старше загруженной страницы — показать «К первому непрочитанному».
+    var showFirstUnread: Bool {
+        !firstUnreadUsed && entryLastReadId > 0 && hasMore && room.unread > 0
+            && (messages.first?.id ?? 0) > entryLastReadId
+    }
+
+    /// «К первому непрочитанному»: одним запросом after_id = last_read_id; старый сервер — страницами истории.
+    func jumpToFirstUnread() {
+        guard showFirstUnread else { return }
+        let from = entryLastReadId
+        firstUnreadUsed = true
+        Task {
+            await waitOlderIdle()
+            let jumped = await loadWindow(afterId: from, mustContain: 0)
+            if !jumped {
+                var n = 0
+                while hasMore && (messages.first?.id ?? 0) > from && n < 6 {
+                    await loadOlder()
+                    await waitOlderIdle()
+                    if olderFailed { break }
+                    n += 1
+                }
+            }
+            if let t = messages.first(where: { $0.id > from && !$0.mine && !$0.isRejectedMine }) {
+                dividerId = t.id
+                requestScroll("m\(t.id)", anchor: .top, animated: false, delay: 0.1)
+            }
+        }
     }
 
     /// Обновить правила/лимиты. Без force — не чаще раза в 120 с и НЕ ждём ответа (возврат на экран
@@ -722,7 +850,8 @@ final class ChatRoomModel: ObservableObject {
             switch outcome {
             case .data(let n):
                 emptyStreak = 0
-                again = n >= 200 && burst < 10   // сервер отдаёт максимум 200 за раз — забрать остальное сразу
+                // Сервер отдаёт максимум 200 за раз — забрать остальное сразу (has_more; старый сервер — по счёту).
+                again = (n >= 200 || updatesHasMore) && burst < 10
                 retryOlderAfterPoll()
             case .empty:
                 emptyStreak = min(emptyStreak + 1, 10)
@@ -755,11 +884,14 @@ final class ChatRoomModel: ObservableObject {
         let ep = epoch
         defer { polling = false }
         do {
-            let u = try await ChatAPI.updates(roomId: roomId, cityId: cityId, cursor: cursor)
+            // П-90: экран есть, но не виден (поверх другой / фон) — bg=1, присутствие «в чате» не обновляется.
+            let u = try await ChatAPI.updates(roomId: roomId, cityId: cityId, cursor: cursor, background: !visible)
             guard ep == epoch else { return .skipped }   // ответ прежнего аккаунта
             cursor = max(cursor, u.cursor)
             if u.pollMs > 0 { pollMs = u.pollMs; pollFromServer = true }
             setOnline(u.online)
+            updatesHasMore = u.hasMore
+            if let st = u.room { applyRoomState(st) }
             errorStreak = 0
             if offline { offline = false }
             merge(u.messages)
@@ -780,6 +912,41 @@ final class ChatRoomModel: ObservableObject {
             noteFailure(retryAfter: 0)
             return .failed
         }
+    }
+
+    /// П-90: updates.room — закреп, «только объявления», медленный режим, право писать, mute: без перезахода.
+    private func applyRoomState(_ s: CityChatRoomState) {
+        let wasCanWrite = room.canWrite
+        var r = room
+        if let ro = s.readOnly { r.readOnly = ro }
+        if let sm = s.slowModeSec { r.slowModeSec = sm }
+        if let cw = s.canWrite { r.canWrite = cw }
+        r.slowModeLeftSec = s.slowModeLeftSec
+        setRoom(r)
+        applySlowLeft(s.slowModeLeftSec)
+        if s.pinnedKnown {
+            if let pid = s.pinnedMessageId {
+                if room.pinned?.id != pid {
+                    if let m = messages.first(where: { $0.id == pid && !$0.isGone }) {
+                        room.pinned = m
+                    } else {
+                        refreshOverviewThrottled()   // текст закрепа в загруженном не нашёлся — он есть в overview
+                    }
+                }
+            } else if room.pinned != nil {
+                room.pinned = nil
+            }
+        }
+        // Право писать / mute изменились — правила записи живут в overview.me: перечитать (не чаще раза в 10 с).
+        let canChanged = s.canWrite != nil && s.canWrite != wasCanWrite
+        let muteChanged = s.mutedKnown && CityJSON.date(s.mutedUntil) != CityJSON.date(me.mutedUntil)
+        if canChanged || muteChanged { refreshOverviewThrottled() }
+    }
+
+    private func refreshOverviewThrottled() {
+        guard Date().timeIntervalSince(lastRoomStateRefreshAt) >= 10 else { return }
+        lastRoomStateRefreshAt = Date()
+        spawnOverviewRefresh()
     }
 
     private func noteFailure(retryAfter: Int) {
@@ -817,6 +984,7 @@ final class ChatRoomModel: ObservableObject {
             let step = min(rtLive ? 100 : 250, left)
             do { try await Task.sleep(nanoseconds: UInt64(step) * 1_000_000) } catch { return false }
             left -= step
+            if countersPending { flushCountersIfDue() }
             if wakeRequested && Date().timeIntervalSince(lastPollAt) >= 1.5 { break }
             // Событие сокета: не чаще раза в ~300 мс (пачки событий схлопываются в один опрос).
             if rtWake && Date().timeIntervalSince(lastPollAt) >= 0.3 { rtWake = false; break }
@@ -846,11 +1014,12 @@ final class ChatRoomModel: ObservableObject {
     /// Спрятанное не теряем (hiddenEchoes): упала отправка, а сервер сообщение принял - эхо вольём обратно
     /// (failOrConfirm / discard / ответ POST). Текст сравниваем как сервер (cleanText).
     private func hideOwnEchoes(_ list: [CityChatMessage], known: Set<Int>) -> [CityChatMessage] {
-        let sending = outbox.filter { $0.state == .sending }.map { ChatLogic.normalizeText($0.text) }
+        // П-90: сравнение по client_id (точно); у сообщения без client_id — по тексту, как раньше (ChatLogic.isEcho).
+        let sending = outbox.filter { $0.state == .sending }
         guard !sending.isEmpty else { return list }
         var kept: [CityChatMessage] = []
         for m in list {
-            if m.mine, !known.contains(m.id), let t = m.text, sending.contains(ChatLogic.normalizeText(t)) {
+            if m.mine, !known.contains(m.id), m.text != nil, sending.contains(where: { ChatLogic.isEcho(m, of: $0) }) {
                 if !hiddenEchoes.contains(where: { $0.id == m.id }) { hiddenEchoes.append(m) }
             } else {
                 kept.append(m)
@@ -860,14 +1029,17 @@ final class ChatRoomModel: ObservableObject {
     }
 
     /// Спрятанные эхо с этим текстом (кроме sentId - оно уже пришло ответом POST) вернуть в ленту.
-    private func flushEchoes(forText text: String, except sentId: Int? = nil) {
+    private func flushEchoes(forText text: String, clientId: String? = nil, except sentId: Int? = nil) {
         guard !hiddenEchoes.isEmpty else { return }
         let key = ChatLogic.normalizeText(text)
         var rest: [CityChatMessage] = []
         var back: [CityChatMessage] = []
         for e in hiddenEchoes {
             if let sid = sentId, e.id == sid { continue }
-            if let t = e.text, ChatLogic.normalizeText(t) == key { back.append(e) } else { rest.append(e) }
+            // П-90: у эха есть client_id и известен наш — точное совпадение; иначе по тексту.
+            let same: Bool
+            if let c = e.clientId, let mine = clientId { same = (c == mine) } else { same = e.text.map { ChatLogic.normalizeText($0) == key } ?? false }
+            if same { back.append(e) } else { rest.append(e) }
         }
         hiddenEchoes = rest
         if !back.isEmpty { messages = ChatLogic.upsert(messages, back) }
@@ -877,9 +1049,8 @@ final class ChatRoomModel: ObservableObject {
     private func dropConfirmedStubs(_ list: [CityChatMessage], known: Set<Int>) {
         guard outbox.contains(where: { $0.state == .failed }) else { return }
         for m in list where m.mine && !known.contains(m.id) {
-            guard let t = m.text else { continue }
-            let k = ChatLogic.normalizeText(t)
-            outbox.removeAll { $0.state == .failed && ChatLogic.normalizeText($0.text) == k }
+            guard m.text != nil else { continue }
+            outbox.removeAll { $0.state == .failed && ChatLogic.isEcho(m, of: $0) }
         }
     }
 
@@ -989,15 +1160,20 @@ final class ChatRoomModel: ObservableObject {
         // Проверка cooldown — только для новых сообщений, не для правки.
         let isEdit = editing != nil
         guard !t.isEmpty, isEdit || cooldown == 0, ChatLogic.textLength(t) <= limits.textMax,
-              CityChatComposerModel.lineCount(t) <= CityChatComposerModel.maxLines else { return }
+              CityChatComposerModel.lineCount(t) <= composer.maxLinesLimit else { return }
         noteActivity()
         if let e = editing {
             commitEdit(e, text: t)
             return
         }
-        var o = ChatOutgoing(clientId: UUID().uuidString, text: t, replyToId: replyTo?.id, replyAuthor: replyTo?.author.name)
+        // П-90: упоминания, которые остались в тексте, уходят как mention_ids (до 5).
+        let picked = ChatLogic.activeMentions(composer.pickedMentions, in: t)
+        var o = ChatOutgoing(clientId: UUID().uuidString, text: t, replyToId: replyTo?.id, replyAuthor: replyTo?.author.name,
+                             mentions: picked)
         draft = ""
         replyTo = nil
+        composer.pickedMentions = []
+        composer.mentionHits = []
         if let ov = overview, !ov.rulesAccepted {
             o.state = .waitingRules
             outbox.append(o)
@@ -1023,7 +1199,7 @@ final class ChatRoomModel: ObservableObject {
     func discard(_ clientId: String) {
         guard let o = outbox.first(where: { $0.clientId == clientId }) else { return }
         outbox.removeAll { $0.clientId == clientId }
-        flushEchoes(forText: o.text)
+        flushEchoes(forText: o.text, clientId: o.clientId)
         restoreToComposer(o)
         syncOutboxStore()
     }
@@ -1051,6 +1227,10 @@ final class ChatRoomModel: ObservableObject {
     private func restoreToComposer(_ o: ChatOutgoing) {
         var reply: CityChatMessage?
         if let rid = o.replyToId { reply = messages.first(where: { $0.id == rid && !$0.isGone }) }
+        // П-90: упоминания возвращаются вместе с текстом — иначе «@Имя» без id сервер примет за чужой «@ник».
+        for m in o.mentions where !composer.pickedMentions.contains(where: { $0.id == m.id }) {
+            composer.pickedMentions.append(m)
+        }
         if composer.editing != nil {
             composer.savedDraft = ChatRoomModel.joinDraft(composer.savedDraft ?? "", o.text)
             if composer.savedReply == nil { composer.savedReply = reply }
@@ -1066,7 +1246,7 @@ final class ChatRoomModel: ObservableObject {
         guard !parked.isEmpty else { return }
         outbox.removeAll { $0.state == .failed || $0.state == .waitingRules }
         for o in parked {
-            flushEchoes(forText: o.text)
+            flushEchoes(forText: o.text, clientId: o.clientId)
             if visible {
                 restoreToComposer(o)
             } else {
@@ -1113,6 +1293,7 @@ final class ChatRoomModel: ObservableObject {
             var d: [String: Any] = ["c": o.clientId, "t": o.text]
             if let r = o.replyToId { d["r"] = r }
             if let a = o.replyAuthor { d["a"] = a }
+            if !o.mentions.isEmpty { d["m"] = o.mentions.map { ["i": $0.id, "n": $0.name] as [String: Any] } }
             arr.append(d)
         }
         UserDefaults.standard.set(arr, forKey: outboxStoreKey)
@@ -1128,6 +1309,12 @@ final class ChatRoomModel: ObservableObject {
             guard let c = d["c"] as? String, let t = d["t"] as? String, !t.isEmpty,
                   !outbox.contains(where: { $0.clientId == c }) else { continue }
             var o = ChatOutgoing(clientId: c, text: t, replyToId: d["r"] as? Int, replyAuthor: d["a"] as? String)
+            if let ms = d["m"] as? [[String: Any]] {
+                o.mentions = ms.compactMap { x in
+                    guard let i = x["i"] as? Int, let n = x["n"] as? String, i > 0 else { return nil }
+                    return CityChatMention(id: i, name: n)
+                }
+            }
             o.state = .failed
             outbox.append(o)
         }
@@ -1181,11 +1368,12 @@ final class ChatRoomModel: ObservableObject {
         guard let o = outbox.first(where: { $0.clientId == clientId }) else { return .rejected }
         let ep = epoch
         do {
-            let m = try await ChatAPI.send(roomId: roomId, cityId: cityId, text: o.text, replyToId: o.replyToId, clientId: clientId)
+            let m = try await ChatAPI.send(roomId: roomId, cityId: cityId, text: o.text, replyToId: o.replyToId, clientId: clientId,
+                                         mentionIds: o.mentions.map { $0.id })
             guard ep == epoch else { return .rejected }   // аккаунт сменился: чужое сообщение в новую ленту не кладём
             outbox.removeAll { $0.clientId == clientId }
             hiddenEchoes.removeAll { $0.id == m.id }
-            flushEchoes(forText: o.text, except: m.id)
+            flushEchoes(forText: o.text, clientId: o.clientId, except: m.id)
             messages = ChatLogic.upsert(messages, [m])
             scrollToBottom()
             // Медленный режим: пауза начинается сразу после успешной отправки, а не после отказа сервера.
@@ -1202,10 +1390,9 @@ final class ChatRoomModel: ObservableObject {
 
     /// Не дошло, но эхо сообщения уже пришло опросом (сервер принял) — это успех: эхо в ленту, заглушку убрать.
     private func failOrConfirm(_ o: ChatOutgoing) -> SendResult {
-        let key = ChatLogic.normalizeText(o.text)
-        if hiddenEchoes.contains(where: { ChatLogic.normalizeText($0.text ?? "") == key }) {
+        if hiddenEchoes.contains(where: { ChatLogic.isEcho($0, of: o) }) {
             outbox.removeAll { $0.clientId == o.clientId }
-            flushEchoes(forText: o.text)
+            flushEchoes(forText: o.text, clientId: o.clientId)
             scrollToBottom()
             if !isAdmin && room.slowModeSec > 0 { startCooldown(room.slowModeSec) }
             return .sent
@@ -1227,9 +1414,14 @@ final class ChatRoomModel: ObservableObject {
         }
         // Остальные отказы — сообщение не создано: вернуть текст (и ответ) в поле, показать причину сервера.
         outbox.removeAll { $0.clientId == o.clientId }
-        flushEchoes(forText: o.text)
+        flushEchoes(forText: o.text, clientId: o.clientId)
         restoreToComposer(o)
-        toast = e.message
+        // П-90: отклонено проверкой — к тексту сервера добавляем подсказку, как переписать.
+        if e.code == "ai_rejected", let hint = e.aiHint {
+            toast = "\(e.message) \(hint)"
+        } else {
+            toast = e.message
+        }
         if e.isSlowOrRate { startCooldown(max(1, e.retryAfter)) }
         if e.isMuted { Task { await reloadOverview(force: true) } }
         return .rejected
@@ -1284,10 +1476,8 @@ final class ChatRoomModel: ObservableObject {
 
     /// Можно ли ещё править: сервер разрешил (can_edit) и окно правки (минус 10 с запаса) не вышло.
     func canEditNow(_ m: CityChatMessage) -> Bool {
-        guard m.canEdit else { return false }
-        let w = limits.editWindowSec
-        guard w > 0, let d = CityJSON.date(m.createdAt) else { return true }
-        return Date().timeIntervalSince(d) < Double(w - 10)
+        // П-90: срок правки — edit_until от сервера (ChatLogic.canEdit); без него — окно от created_at, как раньше.
+        ChatLogic.canEdit(m, windowSec: limits.editWindowSec)
     }
 
     /// false — править нельзя (писать нельзя / окно правки вышло, тогда toast): экран ничего не меняет.
@@ -1384,9 +1574,15 @@ final class ChatRoomModel: ObservableObject {
         let key = "\(mid)|\(emoji)"
         guard !reactionBusy.contains(key),
               let idx = messages.firstIndex(where: { $0.id == mid }) else { return }
-        reactionBusy.insert(key)
         let before = messages[idx].reactions
         let on = !(before.first(where: { $0.emoji == emoji })?.mine ?? false)
+        // П-90: больше reactions_per_user_max своих реакций на сообщение сервер не примет — не гоняем запрос.
+        let cap = limits.reactionsPerUserMax
+        if on, cap > 0, before.filter({ $0.mine }).count >= cap {
+            toast = "Можно поставить не больше \(cap) реакций"
+            return
+        }
+        reactionBusy.insert(key)
         messages[idx].reactions = ChatLogic.toggled(before, emoji: emoji, on: on)
         Task {
             defer { reactionBusy.remove(key) }
@@ -1432,6 +1628,89 @@ final class ChatRoomModel: ObservableObject {
         cursor = max(cursor, h.cursor)
         if hasMore != h.hasMore { hasMore = h.hasMore }
         saveCache()
+    }
+
+    // MARK: П-90: упоминания, свои отклонённые, уведомления комнаты
+
+    /// Подпись уровня уведомлений комнаты.
+    static func notifyTitle(_ level: String) -> String {
+        switch level {
+        case "all": return "Все сообщения"
+        case "none": return "Не уведомлять"
+        default: return "Ответы и упоминания"
+        }
+    }
+
+    /// Подсказка «@»: вызывать при каждом изменении черновика. Запрос с паузой 250 мс; нет «@запрос» в конце — подсказка прячется.
+    func draftChangedForMentions(_ draft: String) {
+        guard composer.editing == nil, composerBlockText == nil, draft != suppressMentionFor,
+              let q = ChatLogic.mentionQuery(draft) else {
+            mentionTask?.cancel()
+            mentionTask = nil
+            if !composer.mentionHits.isEmpty { composer.mentionHits = [] }
+            return
+        }
+        mentionTask?.cancel()
+        let rid = roomId
+        let cid = cityId
+        let t: Task<Void, Never> = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            let got = try? await ChatAPI.members(roomId: rid, cityId: cid, query: q)
+            guard let self, !Task.isCancelled, let list = got else { return }
+            // Пока шёл запрос, человек дописал / стёр — ответ устарел.
+            guard ChatLogic.mentionQuery(self.composer.draft) == q else { return }
+            self.composer.mentionHits = list
+        }
+        mentionTask = t
+    }
+
+    /// Выбрали жителя в подсказке: «@Имя » вместо набранного, id уйдёт в mention_ids.
+    func pickMention(_ p: CityChatPerson) {
+        let newDraft = ChatLogic.insertMention(composer.draft, name: p.name)
+        suppressMentionFor = newDraft
+        composer.draft = newDraft
+        if !composer.pickedMentions.contains(where: { $0.id == p.id }) {
+            composer.pickedMentions.append(CityChatMention(id: p.id, name: p.name))
+        }
+        composer.mentionHits = []
+    }
+
+    /// «Изменить и отправить снова»: draft_text своего скрытого сообщения — в поле ввода, серую плашку убираем.
+    /// false — писать сейчас нельзя / текста нет.
+    @discardableResult
+    func reuseRejected(_ m: CityChatMessage) -> Bool {
+        guard let t = m.draftText, !t.isEmpty, composerBlockText == nil, !committingEdit else { return false }
+        restoreToComposer(ChatOutgoing(clientId: "restore", text: t, replyToId: nil, replyAuthor: nil, mentions: m.mentions))
+        dropLocal(m)
+        composer.persistDraftNow()
+        return true
+    }
+
+    /// Уведомления комнаты: сразу на экране, ошибка — откат.
+    func setNotifyLevel(_ level: String) {
+        guard ChatRoom.notifyLevels.contains(level), level != room.notifyLevel else { return }
+        let before = room.notifyLevel
+        room.notifyLevel = level
+        let ep = epoch
+        Task {
+            do {
+                let got = try await ChatAPI.setNotify(roomId: roomId, cityId: cityId, level: level)
+                guard ep == epoch else { return }
+                room.notifyLevel = got
+                if let i = overview?.rooms.firstIndex(where: { $0.id == roomId }) { overview?.rooms[i].notifyLevel = got }
+                if let o = overview, ownsSession { CityChatCache.shared.putOverview(o) }
+                toast = "Уведомления: \(ChatRoomModel.notifyTitle(got))"
+            } catch {
+                guard ep == epoch else { return }
+                room.notifyLevel = before
+                toast = CityAPI.message(error)
+            }
+        }
+    }
+
+    /// Закрыли «Скрытые жители»: кого-то вернули — перечитать ленту (updates старые сообщения не пришлёт).
+    func blockedListChanged() {
+        Task { await reloadFromServer() }
     }
 
     func submitReport(messageId: Int, reason: String, comment: String) async -> Bool {

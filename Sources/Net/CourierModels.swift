@@ -81,6 +81,8 @@ struct AppFeatures: Equatable {
     /// А5457: «Живая карта города» и адрес стиля MapLibre. Нет ключа (старый сервер) — false / nil.
     var cityMap: Bool = false
     var cityMapStyle: String?
+    /// П-91: тёмный стиль карты с сервера. Нет ключа — nil (прежняя подмена liberty на dark).
+    var cityMapStyleDark: String?
     /// А5459: «Чат города». Нет ключа (старый сервер) — false.
     var cityChat: Bool = false
 
@@ -107,6 +109,7 @@ struct AppFeatures: Equatable {
                            gifts: JSONLenient.bool(d["gifts"]) ?? false,
                            cityMap: JSONLenient.bool(d["city_map"]) ?? false,
                            cityMapStyle: CityJSON.optStr(d["city_map_style"]),
+                           cityMapStyleDark: CityJSON.optStr(d["city_map_style_dark"]),
                            cityChat: JSONLenient.bool(d["city_chat"]) ?? false)
     }
 }

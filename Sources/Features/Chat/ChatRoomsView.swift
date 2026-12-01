@@ -200,11 +200,19 @@ struct ChatRoomsView: View {
                 Text("Комнат пока нет").font(YMFont.body).foregroundStyle(YMColor.muted)
                     .frame(maxWidth: .infinity).padding(.top, YMSpace.xxl)
             }
+            if o.unreadTotal > 0 {
+                Text("Непрочитанных: \(unreadTotalText(o.unreadTotal))")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
             ForEach(o.rooms) { r in
                 Button { Haptics.light(); openRoom = r } label: { roomCard(r) }
                     .buttonStyle(.plain)
             }
         }
+    }
+
+    private func unreadTotalText(_ n: Int) -> String {
+        n >= 999 ? "999+" : String(n)
     }
 
     private func roomCard(_ r: ChatRoom) -> some View {
@@ -227,6 +235,10 @@ struct ChatRoomsView: View {
                 Text("сейчас в чате: \(r.online)").font(YMFont.caption2).foregroundStyle(YMColor.muted)
             }
             Spacer(minLength: 0)
+            if r.notifyLevel == "none" {
+                Image(systemName: "bell.slash").font(.system(size: 12)).foregroundStyle(YMColor.muted)
+                    .accessibilityLabel("Уведомления выключены")
+            }
             if r.unread > 0 {
                 Text(r.unread >= 999 ? "999+" : "\(r.unread)")
                     .font(YMFont.caption2).foregroundStyle(YMPalette.goldInk)

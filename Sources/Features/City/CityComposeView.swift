@@ -61,6 +61,9 @@ struct CityComposeView: View {
     // Время загрузки фото (id → секунды с 1970): сервер удаляет неприкреплённые фото старше суток.
     @State private var photoTimes: [Int: Double] = [:]
     @State private var draftHint: String?
+    /// П-91: client_id попытки публикации. Тот же при повторе (обрыв сети), новый — если содержимое изменили.
+    @State private var attemptId = ""
+    @State private var attemptFp = ""
     // Круг 3: эпоха аккаунта и uid владельца черновика (смена аккаунта не должна переносить чужой текст).
     @State private var startEpoch = -1
     @State private var ownerUid = 0
@@ -295,7 +298,12 @@ struct CityComposeView: View {
             let ph = FeedPhoto(json: raw)
             if ph.id <= 0 { continue }
             if let ts = CityJSON.double(raw["uploaded_at"]) {
-                if now - ts > CityComposeView.photoMaxAge { dropped += 1; continue }
+                if now - ts > CityComposeView.photoMaxAge {
+                    dropped += 1
+                    let oldId = ph.id
+                    Task { await CityAPI.deletePhoto(oldId) }   // П-91: старое фото черновика убираем и на сервере
+                    continue
+                }
                 photoTimes[ph.id] = ts
             }
             kept.append(ph)
@@ -550,6 +558,21 @@ struct CityComposeView: View {
 
     private func removePhoto(_ id: Int) {
         photos.removeAll { $0.id == id }
+        // П-91: убранное новое фото удаляем на сервере (освобождает дневной лимит). При правке записи
+        // фото, уже прикреплённые к ней, не трогаем: у них нет метки загрузки в этой сессии.
+        if !isEdit || photoTimes[id] != nil {
+            photoTimes[id] = nil
+            Task { await CityAPI.deletePhoto(id) }
+        }
+    }
+
+    /// client_id для этой публикации: пока текст, тема, фото и опрос те же — прежний (повтор не плодит дубль).
+    private func clientIdFor(_ fingerprint: String) -> String {
+        if attemptId.isEmpty || attemptFp != fingerprint {
+            attemptId = UUID().uuidString
+            attemptFp = fingerprint
+        }
+        return attemptId
     }
 
     // MARK: Фото
@@ -671,6 +694,8 @@ struct CityComposeView: View {
         let usePoll = pollOn && !isEdit
         let placeArg: FeedPlaceChange = usePoll ? .unchanged : placeChange()
         let startedAt = Date()
+        let fp = "\(body)|\(chosenTopic)|\(ids)|\(usePoll ? opts.joined(separator: "¦") : "")|\(days)|\(placeArgKey(placeArg))"
+        let cid = clientIdFor(fp)
         Task {
             do {
                 let saved: FeedPost
@@ -679,7 +704,7 @@ struct CityComposeView: View {
                 } else {
                     let poll: (options: [String], days: Int)? = usePoll ? (options: opts, days: days) : nil
                     saved = try await CityAPI.createPost(text: body, topic: chosenTopic, cityId: Session.shared.cityId,
-                                                         photoIds: usePoll ? [] : ids, poll: poll, place: placeArg)
+                                                         photoIds: usePoll ? [] : ids, poll: poll, place: placeArg, clientId: cid)
                 }
                 finishSaved(saved)
             } catch {
@@ -700,7 +725,17 @@ struct CityComposeView: View {
         }
     }
 
+    private func placeArgKey(_ p: FeedPlaceChange) -> String {
+        switch p {
+        case .unchanged: return "u"
+        case .clear: return "c"
+        case .set(let lat, let lng, let label): return "s\(lat),\(lng),\(label)"
+        }
+    }
+
     private func finishSaved(_ saved: FeedPost) {
+        attemptId = ""
+        attemptFp = ""
         finished = true
         draftTask?.cancel()
         CityComposeDraftStore.clear()
@@ -741,6 +776,10 @@ struct CityComposeView: View {
             return
         }
         let keepIds = Set(fresh.map { $0.id })
+        for old in photos where !keepIds.contains(old.id) {
+            let oldId = old.id
+            Task { await CityAPI.deletePhoto(oldId) }   // П-91: ответ 404/409 игнорируется
+        }
         photos = fresh
         photoTimes = photoTimes.filter { keepIds.contains($0.key) }
         draftHint = "Фото из черновика устарели — добавьте заново"

@@ -793,7 +793,7 @@ struct ProductView: View {
                     .aspectRatio(1, contentMode: .fit)
                     .background(YMUi.photoBg)
                     .overlay {
-                        PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 0, tone: tone, fit: false, emptyNote: PhotoPlaceholder.noProductPhoto)
+                        PhotoPlaceholder(url: API.thumbURL(p.imageThumb, p.photo), label: "ФОТО", radius: 0, tone: tone, fit: false, emptyNote: PhotoPlaceholder.noProductPhoto)
                     }
                     .clipped()
                 Text(p.name ?? "—")
@@ -1459,7 +1459,8 @@ struct ProductView: View {
             options: allOptions,
             shopId: d.shopId ?? 0,
             shopName: d.shopName,
-            qty: effectiveQty
+            qty: effectiveQty,
+            seed: vm.seedProduct
         ) else {
             // Говорим здесь же, тостом (общих алертов на корне нет).
             Haptics.error()

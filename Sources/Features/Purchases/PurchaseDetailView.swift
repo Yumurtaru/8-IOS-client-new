@@ -85,7 +85,7 @@ struct PurchaseDetailView: View {
     @ViewBuilder private func shopRow(_ p: Purchase, name: String) -> some View {
         let slug = p.shop?.slug ?? ""
         let row = HStack(spacing: YMSpace.md) {
-            LogoBadge(url: API.imageURL(p.shop?.logo), letter: name.prefix(1).uppercased(), size: 44)
+            LogoBadge(url: API.thumbURL(p.shop?.logoThumb, p.shop?.logo), letter: name.prefix(1).uppercased(), size: 44)
             Text(name).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(2)
             Spacer(minLength: 0)
         }

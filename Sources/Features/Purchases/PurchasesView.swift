@@ -315,7 +315,7 @@ private struct PurchaseRowCard: View {
         let name = (p.shop?.name ?? "").isEmpty ? "Заведение" : (p.shop?.name ?? "")
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: YMSpace.md) {
-                LogoBadge(url: API.imageURL(p.shop?.logo), letter: name.prefix(1).uppercased(), size: 44)
+                LogoBadge(url: API.thumbURL(p.shop?.logoThumb, p.shop?.logo), letter: name.prefix(1).uppercased(), size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(1)
                     Text(PurchasesLogic.whenLabel(p.createdAt))

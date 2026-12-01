@@ -2455,7 +2455,7 @@ private struct CheckoutRow: View {
 
     var body: some View {
         HStack(spacing: YMSpace.md) {
-            PhotoPlaceholder(url: API.imageURL(line.photo), label: "ФОТО", radius: 14, tone: line.productId, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+            PhotoPlaceholder(url: API.thumbURL(line.photoThumb, line.photo), label: "ФОТО", radius: 14, tone: line.productId, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                 .frame(width: 56, height: 56)
             VStack(alignment: .leading, spacing: 2) {
                 Text(line.name).ymFont(14.5, weight: .bold).foregroundStyle(YMColor.text).lineLimit(dynamicTypeSize >= .xxLarge ? 3 : 1)

@@ -130,7 +130,7 @@ struct CartV2Line: View {
                 .frame(width: 60, height: 60)
                 .background(YMUi.photoBg)
                 .overlay {
-                    PhotoPlaceholder(url: API.imageURL(line.photo), label: "ФОТО", radius: 0, tone: line.productId, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                    PhotoPlaceholder(url: API.thumbURL(line.photoThumb, line.photo), label: "ФОТО", radius: 0, tone: line.productId, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                         .padding(4)
                         .blendMode(scheme == .dark ? .normal : .multiply)
                 }
@@ -232,7 +232,7 @@ private struct CartV2SuggestTile: View {
                         .aspectRatio(1, contentMode: .fit)
                         .background(YMUi.photoBg)
                         .overlay {
-                            PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО",
+                            PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo), label: "ФОТО",
                                              radius: 0, tone: product.id, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                                 .padding(8)
                                 .blendMode(scheme == .dark ? .normal : .multiply)

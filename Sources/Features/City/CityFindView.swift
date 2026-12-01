@@ -177,6 +177,15 @@ enum CityFindText {
         n % 10 == 1 && n % 100 != 11 ? "магазине" : "магазинах"
     }
 
+    /// «час / часа / часов» для срока брони.
+    static func hoursWord(_ n: Int) -> String {
+        let m10 = n % 10
+        let m100 = n % 100
+        if m10 == 1 && m100 != 11 { return "час" }
+        if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) { return "часа" }
+        return "часов"
+    }
+
     /// Бронь просрочена по часам: hold_until уже в прошлом, а статус ещё «reserved».
     static func holdPassed(_ r: CityReservation) -> Bool {
         guard r.status == "reserved", let d = CityJSON.date(r.holdUntil) else { return false }
@@ -252,7 +261,13 @@ struct CityFindView: View {
     @State private var loadingMore = false
     @State private var error: String?
     @State private var disabled = false
-    @State private var suggestions: [String] = []
+    @State private var suggestions: [CityFindSuggestion] = []
+    /// П-91: фильтры «В наличии» и «Можно забронировать» (серверные in_stock / reservable).
+    @State private var inStockOnly = false
+    @State private var reservableOnly = false
+    /// П-91: «Часто ищут» на пустом поле. Нет ручки (старый сервер) — пусто, блок не показываем.
+    @State private var popular: [CityFindPopular] = []
+    @State private var popularCity = 0
     @State private var wantNear = false
     @State private var sheet: FindSheet?
     @State private var productRoute: Int?
@@ -292,6 +307,7 @@ struct CityFindView: View {
                     if showSettings { settingsRow }
                     if showSuggestions { suggestBlock }
                     if showHistory { historyBlock }
+                    if showPopular { popularBlock }
                     if loading && !items.isEmpty {
                         ProgressView().frame(maxWidth: .infinity)
                     }
@@ -318,6 +334,7 @@ struct CityFindView: View {
             }
         }
         .task(id: q) { await loadSuggestions() }
+        .task(id: session.cityId) { await loadPopular() }
         .onAppear { if locator.isStale { locator.startIfAllowed() } }
         .onChange(of: locator.stamp) { _ in locationUpdated() }
         .onChange(of: session.cityId) { _ in rerun() }
@@ -392,8 +409,20 @@ struct CityFindView: View {
                 chip("Подешевле", selected: sort == "cheap") { setSort("cheap") }
                 chip("Рядом", selected: sort == "near") { nearTapped() }
                 chip("Открыто сейчас", selected: openNow) { toggleOpenNow() }
+                chip("В наличии", selected: inStockOnly) { toggleInStock() }
+                chip("Можно забронировать", selected: reservableOnly) { toggleReservable() }
             }
         }
+    }
+
+    private func toggleInStock() {
+        inStockOnly.toggle()
+        rerun()
+    }
+
+    private func toggleReservable() {
+        reservableOnly.toggle()
+        rerun()
     }
 
     private func toggleOpenNow() {
@@ -517,11 +546,11 @@ struct CityFindView: View {
 
     private var suggestBlock: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(suggestions, id: \.self) { s in
-                Button { pick(s) } label: {
+            ForEach(suggestions) { sg in
+                Button { pick(sg.text) } label: {
                     HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(YMColor.muted)
-                        Text(s).font(YMFont.body).foregroundStyle(YMColor.text)
+                        Image(systemName: sg.symbol).foregroundStyle(YMColor.muted)
+                        Text(sg.text).font(YMFont.body).foregroundStyle(YMColor.text)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 12)
@@ -531,6 +560,42 @@ struct CityFindView: View {
             }
         }
         .ymCard(radius: 16)
+    }
+
+    // MARK: Часто ищут
+
+    private var showPopular: Bool {
+        focused && trimmed.isEmpty && !popular.isEmpty
+    }
+
+    private var popularBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Часто ищут")
+                .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+            ForEach(popular) { p in
+                Button { pick(p.text) } label: {
+                    HStack {
+                        Image(systemName: "flame").foregroundStyle(YMColor.muted)
+                        Text(p.text).font(YMFont.body).foregroundStyle(YMColor.text)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .ymCard(radius: 16)
+    }
+
+    private func loadPopular() async {
+        guard let cid = session.cityId, cid > 0 else { popular = []; return }
+        if popularCity != cid { popular = []; popularCity = cid }   // не показывать «Часто ищут» прежнего города
+        if let list = try? await CityAPI.popular(cityId: cid) {
+            if Task.isCancelled { return }
+            popular = list
+        }
     }
 
     private func pick(_ s: String) {
@@ -550,7 +615,7 @@ struct CityFindView: View {
         skipSuggestFor = ""
         try? await Task.sleep(nanoseconds: 250_000_000)
         if Task.isCancelled { return }
-        if let list = try? await CityAPI.suggest(q: t, cityId: session.cityId) {
+        if let list = try? await CityAPI.suggestions(q: t, cityId: session.cityId) {
             if Task.isCancelled { return }
             suggestions = Array(list.prefix(8))
         }
@@ -572,7 +637,7 @@ struct CityFindView: View {
             VStack(spacing: YMSpace.sm) {
                 Text("🔎").ymFont(40)
                 Text("Ничего не нашлось").font(YMFont.headline).foregroundStyle(YMColor.text)
-                Text(openNow ? "Попробуйте другое слово или уберите фильтр «Открыто сейчас»" : "Попробуйте другое слово")
+                Text(emptyHint)
                     .font(YMFont.body).foregroundStyle(YMColor.muted).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity).padding(.top, YMSpace.xxxl)
@@ -594,6 +659,11 @@ struct CityFindView: View {
                 moreErrorRow
             }
         }
+    }
+
+    private var emptyHint: String {
+        if openNow || inStockOnly || reservableOnly { return "Попробуйте другое слово или уберите фильтры" }
+        return "Попробуйте другое слово"
     }
 
     /// Карточка среди последних пяти — пора подгружать следующую страницу.
@@ -673,7 +743,8 @@ struct CityFindView: View {
         let useSort = (sort == "near" && !hasGeo) ? "relevance" : sort
         do {
             let page = try await CityAPI.find(q: searchedQ, cityId: searchCity, lat: locator.lat, lng: locator.lng,
-                                              sort: useSort, openNow: openNow, cursor: cursor)
+                                              sort: useSort, openNow: openNow, cursor: cursor,
+                                              inStock: inStockOnly, reservable: reservableOnly)
             guard myGen == gen else { return }
             if cursor == nil {
                 items = page.items
@@ -864,6 +935,8 @@ struct CityReserveSheet: View {
 
     private var fractional: Bool {
         if forceInt { return false }
+        // П-91: сервер сам говорит, дробный ли товар; нет поля — прежняя эвристика по единице.
+        if let f = item.qtyFractional { return f }
         let u = item.product.unit.lowercased()
         if u == "кг" || u == "kg" || u == "г" || u == "л" { return true }
         if let q = item.qty, q != q.rounded() { return true }
@@ -873,7 +946,9 @@ struct CityReserveSheet: View {
     private var minQty: Double { fractional ? 0.1 : 1 }
     private var maxQty: Double {
         // Как на сервере: не больше 10 и не больше половины свободного остатка (но не меньше единицы).
+        // П-91: потолок брони от сервера (reserve_max); нет — формула.
         var base = CityFindText.reserveCap(avail: item.qty, fractional: fractional)
+        if let m = item.reserveMax { base = m }
         if let q = item.qty, q > 0 { base = min(base, q) }
         if let s = serverMax { return max(minQty, min(base, s)) }
         return max(minQty, base)
@@ -945,7 +1020,7 @@ struct CityReserveSheet: View {
                     Text(t).font(YMFont.headline).foregroundStyle(YMColor.text)
                 }
             }
-            Text("Оплата в магазине при получении. Бронь держится несколько часов, потом снимается сама.")
+            Text(holdNote)
                 .font(YMFont.caption).foregroundStyle(YMColor.muted)
             if let e = error {
                 Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
@@ -959,6 +1034,14 @@ struct CityReserveSheet: View {
                 .buttonStyle(YMPrimaryButtonStyle())
                 .disabled(busy)
         }
+    }
+
+    /// П-91: срок брони из настроек магазина (shop.reserve_hours); нет — прежний общий текст.
+    private var holdNote: String {
+        if let h = item.shop.reserveHours {
+            return "Оплата в магазине при получении. Бронь держится \(h) \(CityFindText.hoursWord(h)), потом снимается сама."
+        }
+        return "Оплата в магазине при получении. Бронь держится несколько часов, потом снимается сама."
     }
 
     private func stepperButton(_ icon: String, action: @escaping () -> Void) -> some View {
@@ -1069,7 +1152,7 @@ struct CityReserveSheet: View {
     }
 
     private func successLine(_ r: CityReservation) -> String {
-        let t = CityJSON.localClock(r.holdUntil)
+        let t = r.holdClock
         let until = t.isEmpty ? "" : " до \(t)"
         return "Забронировано\(until) в «\(r.shop.name)»"
     }
@@ -1168,7 +1251,7 @@ struct CityMyReservationsView: View {
     }
 
     private func holdLine(_ r: CityReservation) -> String {
-        let t = CityJSON.localClock(r.holdUntil)
+        let t = r.holdClock
         if t.isEmpty { return "Код брони: \(r.pickupCode)" }
         // Срок прошёл, а сервер ещё не снял бронь — не пишем «до», которое уже прошло.
         let head = CityFindText.holdPassed(r) ? "Истекает" : "До \(t)"

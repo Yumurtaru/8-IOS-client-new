@@ -32,9 +32,15 @@ struct CityPlacePickerView: View {
     @State private var explicitLocate = false
     @State private var addressText: String?
     @State private var geoTask: Task<Void, Never>?
+    /// П-91: поиск адреса (geo/search).
+    @State private var searchText = ""
+    @State private var searching = false
+    @State private var searchTask: Task<Void, Never>?
+    @FocusState private var searchFocused: Bool
 
     private var styleURL: URL {
-        CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark)
+        CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark,
+                            darkRaw: features.current.cityMapStyleDark)
     }
 
     private var canDone: Bool {
@@ -46,6 +52,7 @@ struct CityPlacePickerView: View {
             mapLayer
             if startLat != nil {
                 pinView
+                searchBar
                 controls
             }
         }
@@ -155,6 +162,66 @@ struct CityPlacePickerView: View {
         .padding(.bottom, 44)
     }
 
+    /// П-91: строка поиска адреса сверху. Найдено — камера едет к точке, булавка остаётся по центру.
+    private var searchBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(YMColor.muted)
+                TextField("Найти адрес", text: $searchText)
+                    .font(YMFont.body)
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .onSubmit { runSearch() }
+                if searching {
+                    ProgressView()
+                } else if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Очистить")
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, YMSpace.lg)
+        .padding(.top, 8)
+    }
+
+    private func runSearch() {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.count < 3 { showHint("Введите адрес: улица и дом"); return }
+        searchFocused = false
+        searchTask?.cancel()
+        let cid = session.cityId
+        let job: Task<Void, Never> = Task { @MainActor in
+            await performSearch(q, cityId: cid)
+        }
+        searchTask = job
+    }
+
+    private func performSearch(_ q: String, cityId: Int?) async {
+        searching = true
+        let r = await CityMapAPI.search(query: q, cityId: cityId)
+        if Task.isCancelled { return }
+        searching = false
+        if r.found {
+            userMoved = true
+            commandSeq += 1
+            command = CityMapCommand(id: commandSeq, lat: r.lat, lng: r.lng, zoom: 17)
+            return
+        }
+        switch r.reason ?? "" {
+        case "no_address": showHint("Не нашли такой дом. Уточните адрес")
+        case "rate_limited": showHint("Слишком много запросов. Попробуйте чуть позже")
+        case "unavailable", "network": showHint("Поиск адреса сейчас недоступен")
+        default: showHint("Адрес не найден")
+        }
+    }
+
     private func done() {
         let c = center ?? CLLocationCoordinate2D(latitude: startLat ?? 0, longitude: startLng ?? 0)
         onDone(c.latitude, c.longitude)
@@ -191,6 +258,12 @@ struct CityPlacePickerView: View {
     }
 
     private func addressFor(_ c: CLLocationCoordinate2D) async -> String? {
+        // П-91: адрес с сервера; нет (старый сервер, не нашли, недоступен) — геокодер устройства.
+        if let s = await CityMapAPI.reverse(lat: c.latitude, lng: c.longitude, cityId: session.cityId) { return s }
+        return await deviceAddress(c)
+    }
+
+    private func deviceAddress(_ c: CLLocationCoordinate2D) async -> String? {
         let loc = CLLocation(latitude: c.latitude, longitude: c.longitude)
         guard let marks = try? await CLGeocoder().reverseGeocodeLocation(loc), let m = marks.first else { return nil }
         var parts: [String] = []
@@ -232,8 +305,8 @@ struct CityPlacePickerView: View {
             return
         }
         do {
-            // Нужен только центр города: слой «outages» (≤100 записей) вместо всех заведений.
-            let d = try await CityMapAPI.fetch(cityId: cid, layers: "outages")
+            // Нужен только центр города: слой «center» (без заведений и ленты) вместо всех заведений.
+            let d = try await CityMapAPI.fetch(cityId: cid, layers: "center")
             if startLat != nil { return }
             if let la = d.centerLat, let lo = d.centerLng {
                 startLat = la

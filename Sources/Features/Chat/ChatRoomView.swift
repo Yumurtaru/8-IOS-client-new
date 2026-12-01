@@ -43,6 +43,10 @@ struct ChatRoomView: View {
     /// Непрочитанные при входе (уменьшаются по мере чтения).
     @State private var entryUnread: Int
     @State private var didInitialFocus = false
+    /// П-90: результат поиска, к которому перейти после закрытия окна поиска.
+    @State private var pendingJumpId: Int?
+    /// П-90: в «Скрытых жителях» кого-то вернули — после закрытия окна перечитать ленту.
+    @State private var blockedDirty = false
 
     private let initialFocus: Int?
 
@@ -71,6 +75,7 @@ struct ChatRoomView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { titleView }
+            ToolbarItem(placement: .navigationBarTrailing) { roomMenu }
         }
         .task(id: "\(active)|\(runId)") { await run() }
         .onAppear { screenAppeared() }
@@ -78,7 +83,7 @@ struct ChatRoomView: View {
         .onReceive(NotificationCenter.default.publisher(for: .ymChatPushed)) { note in handlePush(note) }
         .onReceive(NotificationCenter.default.publisher(for: .ymChatRestoreText)) { note in handleRestoreText(note) }
         .onReceive(Session.shared.$accountEpoch.dropFirst()) { _ in accountChanged() }
-        .sheet(item: $model.sheet, onDismiss: { model.rulesDismissed() }) { s in
+        .sheet(item: $model.sheet, onDismiss: { sheetDismissed() }) { s in
             sheetContent(s)
         }
         .errorToast($model.toast)
@@ -97,6 +102,19 @@ struct ChatRoomView: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Вы больше не увидите его сообщения в чате и ленте «Мой город».")
+        }
+    }
+
+    /// Любое окно закрыто: правила — ждущие сообщения вернуть в поле; поиск — перейти к выбранному; скрытые — перечитать ленту.
+    private func sheetDismissed() {
+        model.rulesDismissed()
+        if let id = pendingJumpId {
+            pendingJumpId = nil
+            Task { await showFocus(id, scroll: true, direct: true) }
+        }
+        if blockedDirty {
+            blockedDirty = false
+            model.blockedListChanged()
         }
     }
 
@@ -221,9 +239,9 @@ struct ChatRoomView: View {
     }
 
     /// Перейти к сообщению (цитата, закреп, push) и подсветить; нет в истории — подсказка.
-    private func showFocus(_ id: Int, scroll: Bool, fromPush: Bool = false) async {
+    private func showFocus(_ id: Int, scroll: Bool, fromPush: Bool = false, direct: Bool = false) async {
         guard id > 0 else { return }
-        if scroll { await model.focus(id, bottomIfMissing: fromPush) }
+        if scroll { await model.focus(id, bottomIfMissing: fromPush, direct: direct) }
         // Push мог прийти раньше опроса: сообщение новее загруженного — подтягиваем, а не ругаемся.
         if id > (model.messages.last?.id ?? 0) {
             await model.pollOnce()
@@ -255,6 +273,11 @@ struct ChatRoomView: View {
     /// Фокус в поле — только если модель действительно начала ответ / правку (писать можно, окно правки не вышло).
     private func replyAction(_ m: CityChatMessage) {
         if model.startReply(m) { focusTick += 1 }
+    }
+
+    /// «Изменить и отправить снова» у своего скрытого сообщения: текст — в поле, фокус в поле.
+    private func reuseAction(_ m: CityChatMessage) {
+        if model.reuseRejected(m) { focusTick += 1 }
     }
 
     private func editAction(_ m: CityChatMessage) {
@@ -341,6 +364,59 @@ struct ChatRoomView: View {
             ChatReportSheet(messageId: mid,
                             onSend: { reason, comment in await model.submitReport(messageId: mid, reason: reason, comment: comment) },
                             onClose: { model.sheet = nil })
+        case .search:
+            CityChatSearchSheet(roomId: model.roomId, cityId: model.cityId,
+                                onPick: { id in pendingJumpId = id; model.sheet = nil },
+                                onClose: { model.sheet = nil })
+        case .blocked:
+            CityChatBlockedSheet(onChanged: { blockedDirty = true }, onClose: { model.sheet = nil })
+        }
+    }
+
+    // MARK: Меню комнаты (П-90)
+
+    @ViewBuilder
+    private var roomMenu: some View {
+        if model.fatal == nil && model.overview != nil {
+            Menu {
+                Section("Уведомления комнаты") {
+                    ForEach(ChatRoom.notifyLevels, id: \.self) { level in
+                        notifyItem(level)
+                    }
+                }
+                Button { model.sheet = .search } label: { Label("Поиск по комнате", systemImage: "magnifyingglass") }
+                Button { model.sheet = .blocked } label: { Label("Скрытые жители", systemImage: "eye.slash") }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("Меню комнаты")
+        }
+    }
+
+    @ViewBuilder
+    private func notifyItem(_ level: String) -> some View {
+        Button { model.setNotifyLevel(level) } label: {
+            if model.room.notifyLevel == level {
+                Label(ChatRoomModel.notifyTitle(level), systemImage: "checkmark")
+            } else {
+                Text(ChatRoomModel.notifyTitle(level))
+            }
+        }
+    }
+
+    /// «К первому непрочитанному»: непрочитанные старше загруженной страницы (вход в комнату с долгим отсутствием).
+    @ViewBuilder
+    private var firstUnreadButton: some View {
+        if model.showFirstUnread && listVisible {
+            Button { Haptics.light(); model.jumpToFirstUnread() } label: {
+                Text("К первому непрочитанному")
+                    .font(YMFont.subhead).foregroundStyle(YMPalette.goldInk)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(YMUi.accentFill, in: Capsule())
+                    .shadow(color: Color.black.opacity(0.15), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+            .padding(.top, YMSpace.sm)
         }
     }
 
@@ -527,6 +603,7 @@ struct ChatRoomView: View {
                 if u < entryUnread { entryUnread = max(0, u) }
             }
             .overlay(alignment: .bottomTrailing) { newButton }
+            .overlay(alignment: .top) { firstUnreadButton }
         }
     }
 
@@ -593,7 +670,7 @@ struct ChatRoomView: View {
     @ViewBuilder
     private func messageRow(_ m: CityChatMessage, _ info: CityChatBubbleInfo) -> some View {
         if m.isRejectedMine {
-            CityChatRejectedBubble(message: m, model: model)
+            CityChatRejectedBubble(message: m, model: model, onReuse: reuseAction)
         } else {
             CityChatBubble(message: m, info: info, reactionChoices: model.limits.reactions, model: model,
                            onFocus: focusAction, onReply: replyAction, onEdit: editAction, onHint: showHint)
@@ -672,27 +749,50 @@ struct ChatRoomView: View {
 private struct CityChatRejectedBubble: View {
     let message: CityChatMessage
     let model: ChatRoomModel
+    /// П-90: «Изменить и отправить снова» (есть draft_text).
+    let onReuse: (CityChatMessage) -> Void
+
+    private var hasDraft: Bool { !(message.draftText ?? "").isEmpty }
 
     var body: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 48)
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
-                Text(message.statusText ?? "")
-                    .font(YMFont.callout).italic().foregroundStyle(YMColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(YMColor.muted.opacity(0.15), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .contextMenu {
-                Button(role: .destructive) { model.dropLocal(message) } label: {
-                    Label("Удалить у себя", systemImage: "trash")
-                }
+            VStack(alignment: .trailing, spacing: 4) {
+                grayBubble
+                if hasDraft { reuseButton }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.top, 8)
+    }
+
+    private var grayBubble: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            Text(message.statusText ?? "")
+                .font(YMFont.callout).italic().foregroundStyle(YMColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(YMColor.muted.opacity(0.15), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contextMenu {
+            if hasDraft {
+                Button { onReuse(message) } label: { Label("Изменить и отправить снова", systemImage: "pencil") }
+            }
+            Button(role: .destructive) { model.dropLocal(message) } label: {
+                Label("Удалить у себя", systemImage: "trash")
+            }
+        }
+    }
+
+    private var reuseButton: some View {
+        Button { onReuse(message) } label: {
+            Text("Изменить и отправить снова")
+                .font(YMFont.caption).foregroundStyle(YMColor.accent)
+                .frame(minHeight: 32)
+        }
+        .buttonStyle(.plain)
     }
 }
 

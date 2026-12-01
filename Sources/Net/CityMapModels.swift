@@ -43,6 +43,10 @@ struct CityMapShop: Identifiable, Hashable {
     var name = ""
     var kind = "other"
     var logo: String?
+    /// П-91: превью логотипа 200 px (абсолютный адрес). Нет поля (старый сервер) — берём logo.
+    var logoThumb: String?
+    /// П-91: адрес заведения для карточки и «Как дойти». Нет поля — nil.
+    var address: String?
     var lat = 0.0
     var lng = 0.0
     var openNow = true
@@ -63,6 +67,8 @@ struct CityMapShop: Identifiable, Hashable {
         let k = CityJSON.str(d["kind"])
         kind = k.isEmpty ? "other" : k
         logo = CityJSON.optStr(d["logo"])
+        logoThumb = CityJSON.optStr(d["logo_thumb"])
+        address = CityJSON.optStr(d["address"])
         openNow = d["open_now"] == nil ? true : CityJSON.bool(d["open_now"])
         openUntil = CityJSON.optStr(d["open_until"])
         opensAt = CityJSON.optStr(d["opens_at"])
@@ -71,6 +77,59 @@ struct CityMapShop: Identifiable, Hashable {
             if !x.title.isEmpty { promo = x }
         }
         if let q = CityJSON.dict(d["queue"]) { queue = CityMapQueue(json: q) }
+    }
+}
+
+extension CityMapShop {
+    /// Что грузить в маркер и карточку: превью, а без него — исходный логотип.
+    var logoForPin: String? {
+        if let t = logoThumb, !t.isEmpty { return t }
+        return logo
+    }
+}
+
+/// П-91: строка части live (`part=live`): только то, что меняется часто.
+struct CityMapLive {
+    var id = 0
+    var openNow = true
+    var openUntil: String?
+    var opensAt: String?
+    var promo: CityMapPromo?
+    var queue: CityMapQueue?
+
+    init?(json d: [String: Any]) {
+        id = CityJSON.int(d["id"])
+        if id <= 0 { return nil }
+        openNow = d["open_now"] == nil ? true : CityJSON.bool(d["open_now"])
+        openUntil = CityJSON.optStr(d["open_until"])
+        opensAt = CityJSON.optStr(d["opens_at"])
+        if let p = CityJSON.dict(d["promo"]) {
+            let x = CityMapPromo(json: p)
+            if !x.title.isEmpty { promo = x }
+        }
+        if let q = CityJSON.dict(d["queue"]) { queue = CityMapQueue(json: q) }
+    }
+}
+
+/// П-91: границы города (bbox). Нет — nil.
+struct CityMapBBox {
+    var minLat = 0.0
+    var minLng = 0.0
+    var maxLat = 0.0
+    var maxLng = 0.0
+
+    init?(json d: [String: Any]) {
+        guard let a = CityJSON.double(d["min_lat"]), let b = CityJSON.double(d["min_lng"]),
+              let c = CityJSON.double(d["max_lat"]), let e = CityJSON.double(d["max_lng"]),
+              a < c, b < e else { return nil }
+        minLat = a
+        minLng = b
+        maxLat = c
+        maxLng = e
+    }
+
+    func contains(lat: Double, lng: Double) -> Bool {
+        lat >= minLat && lat <= maxLat && lng >= minLng && lng <= maxLng
     }
 }
 
@@ -137,8 +196,28 @@ struct CityMapData {
     var shops: [CityMapShop] = []
     var feed: [CityMapFeedPoint] = []
     var outages: [CityMapOutage] = []
+    /// П-91: радиус города и границы. Нет (старый сервер) — nil, клиент берёт прежние 30 км.
+    var radiusKm: Double?
+    var bbox: CityMapBBox?
+
+    /// Влить часть live в заведения: меняются только часы, акция и очередь.
+    mutating func merge(live: [CityMapLive]) {
+        if live.isEmpty { return }
+        var map: [Int: CityMapLive] = [:]
+        for l in live { map[l.id] = l }
+        for i in shops.indices {
+            guard let l = map[shops[i].id] else { continue }
+            shops[i].openNow = l.openNow
+            shops[i].openUntil = l.openUntil
+            shops[i].opensAt = l.opensAt
+            shops[i].promo = l.promo
+            shops[i].queue = l.queue
+        }
+    }
 
     init(data d: [String: Any]) {
+        if let r = CityJSON.double(d["radius_km"]), r > 0, r <= 1000 { radiusKm = r }
+        if let b = CityJSON.dict(d["bbox"]) { bbox = CityMapBBox(json: b) }
         if let c = CityJSON.dict(d["center"]) {
             let la = CityJSON.double(c["lat"])
             let lo = CityJSON.double(c["lng"])
@@ -152,25 +231,199 @@ struct CityMapData {
     }
 }
 
+/// П-91: ETag и последний разобранный ответ /city-map в памяти (по городу и набору слоёв).
+/// При 304 отдаём сохранённое; нет записи — спрашиваем без If-None-Match.
+private final class CityMapETagStore {
+    static let shared = CityMapETagStore()
+    private let lock = NSLock()
+    private var fullMap: [String: (etag: String, data: CityMapData)] = [:]
+    private var liveMap: [String: String] = [:]
+
+    func full(_ k: String) -> (etag: String, data: CityMapData)? {
+        lock.lock(); defer { lock.unlock() }
+        return fullMap[k]
+    }
+
+    func setFull(_ k: String, etag: String?, data: CityMapData) {
+        lock.lock(); defer { lock.unlock() }
+        if let e = etag, !e.isEmpty { fullMap[k] = (e, data) } else { fullMap[k] = nil }
+    }
+
+    func live(_ k: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return liveMap[k]
+    }
+
+    func setLive(_ k: String, etag: String?) {
+        lock.lock(); defer { lock.unlock() }
+        if let e = etag, !e.isEmpty { liveMap[k] = e } else { liveMap[k] = nil }
+    }
+}
+
+/// Результат part=live: строки заведений, либо (старый сервер не знает part) полный ответ, либо «без изменений».
+struct CityMapLiveResult {
+    var items: [CityMapLive] = []
+    var full: CityMapData?
+    var notModified = false
+}
+
+/// П-91: ответ geo/search.
+struct CityMapGeoFound {
+    var found = false
+    var lat = 0.0
+    var lng = 0.0
+    var label: String?
+    /// no_address / not_found / unavailable / rate_limited / bad_query / network — почему не нашли.
+    var reason: String?
+}
+
 enum CityMapAPI {
     static let defaultStyle = "https://tiles.openfreemap.org/styles/liberty"
     static let darkStyle = "https://tiles.openfreemap.org/styles/dark"
 
-    /// layers — список слоёв сервера через запятую (shops, promos, queue, feed, outages); nil — все.
-    /// Выбор места (пикер) просит только «outages»: ему нужен центр города, а не 1900 заведений.
+    /// Свой сеанс для условных запросов: без кэша URLCache (ответ 304 нужен нам самим, а не системе) и без cookie.
+    private static let etagSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 30
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: cfg)
+    }()
+
+    /// GET /city-map с If-None-Match. nil — любой сбой или статус кроме 200/304: вызывающий идёт обычным путём
+    /// (там продление токена, повторы и разбор ошибок).
+    private static func conditional(query: [String: String], etag: String?) async -> (status: Int, data: Data, etag: String?)? {
+        guard var comps = URLComponents(string: API.base + "/api/v1/city-map") else { return nil }
+        comps.queryItems = query.keys.sorted().map { URLQueryItem(name: $0, value: query[$0]) }
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let t = TokenStore.access, !t.isEmpty { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        if let e = etag, !e.isEmpty { req.setValue(e, forHTTPHeaderField: "If-None-Match") }
+        do {
+            let (data, resp) = try await etagSession.data(for: req)
+            guard let h = resp as? HTTPURLResponse else { return nil }
+            if h.statusCode != 200 && h.statusCode != 304 { return nil }
+            return (h.statusCode, data, h.value(forHTTPHeaderField: "ETag"))
+        } catch {
+            return nil
+        }
+    }
+
+    /// layers — список слоёв сервера через запятую (shops, promos, queue, feed, outages, center); nil — все.
+    /// Выбор места (пикер) просит только «center»: ему нужен центр города, а не 1900 заведений.
+    /// П-91: ETag / If-None-Match — при 304 отдаём прежние данные без разбора и записи на диск.
     static func fetch(cityId: Int?, layers: String? = nil) async throws -> CityMapData {
         var q: [String: String] = [:]
         if let c = cityId, c > 0 { q["city_id"] = String(c) }
         if let l = layers, !l.isEmpty { q["layers"] = l }
+        let key = "\(cityId ?? 0)|\(layers ?? "")"
+        let store = CityMapETagStore.shared
+        let prior = store.full(key)
+        if let r = await conditional(query: q, etag: prior?.etag) {
+            if r.status == 304, let p = prior { return p.data }
+            if r.status == 200, let resp = try? CityAPI.parse(200, r.data, path: "api/v1/city-map") {
+                let d = CityMapData(data: resp.data)
+                store.setFull(key, etag: r.etag, data: d)
+                if layers == nil { CityMapCache.save(cityId: cityId, data: resp.data) }
+                return d
+            }
+        }
+        try Task.checkCancellation()
+        store.setFull(key, etag: nil, data: CityMapData(data: [:]))
         let r = try await CityAPI.call("GET", "api/v1/city-map", query: q)
         if layers == nil { CityMapCache.save(cityId: cityId, data: r.data) }
         return CityMapData(data: r.data)
     }
 
+    /// П-91: лёгкое обновление часов, акций и очередей (`part=live`). Старый сервер part не знает и отдаёт
+    /// полный ответ — тогда возвращаем его в `full`.
+    static func fetchLive(cityId: Int?) async throws -> CityMapLiveResult {
+        var q: [String: String] = ["part": "live"]
+        if let c = cityId, c > 0 { q["city_id"] = String(c) }
+        let key = String(cityId ?? 0)
+        let store = CityMapETagStore.shared
+        let prior = store.live(key)
+        if let r = await conditional(query: q, etag: prior) {
+            if r.status == 304, prior != nil { return CityMapLiveResult(notModified: true) }
+            if r.status == 200, let resp = try? CityAPI.parse(200, r.data, path: "api/v1/city-map") {
+                let out = liveResult(resp.data)
+                store.setLive(key, etag: out.full == nil ? r.etag : nil)
+                return out
+            }
+        }
+        try Task.checkCancellation()
+        store.setLive(key, etag: nil)
+        let r = try await CityAPI.call("GET", "api/v1/city-map", query: q)
+        return liveResult(r.data)
+    }
+
+    private static func liveResult(_ d: [String: Any]) -> CityMapLiveResult {
+        var out = CityMapLiveResult()
+        let rows = CityJSON.array(d["shops"])
+        // Полный ответ: есть центр или у заведений есть координаты.
+        if d["center"] != nil || rows.contains(where: { $0["lat"] != nil }) {
+            out.full = CityMapData(data: d)
+            return out
+        }
+        out.items = rows.compactMap { CityMapLive(json: $0) }
+        return out
+    }
+
+    /// П-91: адрес по точке (GET /geo/reverse). nil — не нашли / сервис недоступен / старый сервер:
+    /// вызывающий берёт запасной путь (CLGeocoder).
+    static func reverse(lat: Double, lng: Double, cityId: Int?) async -> String? {
+        var q = ["lat": String(format: "%.6f", lat), "lng": String(format: "%.6f", lng)]
+        if let c = cityId, c > 0 { q["city_id"] = String(c) }
+        guard let r = try? await CityAPI.call("GET", "api/v1/geo/reverse", query: q) else { return nil }
+        if !CityJSON.bool(r.data["found"]) { return nil }
+        let l = CityJSON.str(r.data["label"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return l.isEmpty ? nil : l
+    }
+
+    /// П-91: поиск адреса (GET /geo/search). Ошибки превращаем в reason, исключений не бросаем.
+    static func search(query: String, cityId: Int?) async -> CityMapGeoFound {
+        var q = ["q": query]
+        if let c = cityId, c > 0 { q["city_id"] = String(c) }
+        var out = CityMapGeoFound()
+        do {
+            let r = try await CityAPI.call("GET", "api/v1/geo/search", query: q)
+            let la = CityJSON.double(r.data["lat"])
+            let lo = CityJSON.double(r.data["lng"])
+            if CityJSON.bool(r.data["found"]), CityMapGeo.valid(la, lo), let a = la, let b = lo {
+                out.found = true
+                out.lat = a
+                out.lng = b
+                out.label = CityJSON.optStr(r.data["label"])
+            } else {
+                let why = CityJSON.str(r.data["reason"])
+                out.reason = why.isEmpty ? "not_found" : why
+            }
+        } catch let e as CityError {
+            if e.isFeatureDisabled { out.reason = "unavailable" }
+            else if e.code == "rate_limited" || e.status == 429 { out.reason = "rate_limited" }
+            else if e.code == "bad_query" { out.reason = "bad_query" }
+            else { out.reason = "network" }
+        } catch {
+            out.reason = "network"
+        }
+        return out
+    }
+
     /// Адрес стиля: нет / пусто / не http(s) — стиль по умолчанию (для тёмной темы — тёмный стиль OpenFreeMap).
+    /// П-91: в тёмной теме сначала берём city_map_style_dark с сервера; нет — прежняя подмена liberty на dark.
     /// Сервер всегда присылает стиль (при пустой настройке — liberty): если он равен стилю по умолчанию,
     /// в тёмной теме берём тёмный; чужой стиль используем как есть.
-    static func styleURL(_ raw: String?, dark: Bool = false) -> URL {
+    static func styleURL(_ raw: String?, dark: Bool = false, darkRaw: String? = nil) -> URL {
+        if dark, let ds = darkRaw?.trimmingCharacters(in: .whitespaces), ds.hasPrefix("http"), let du = URL(string: ds) {
+            return du
+        }
         if let s = raw?.trimmingCharacters(in: .whitespaces), s.hasPrefix("http"), let u = URL(string: s) {
             var plain = s
             while plain.hasSuffix("/") { plain.removeLast() }

@@ -1323,7 +1323,7 @@ struct ProductTile: View {
                         .aspectRatio(1, contentMode: .fit)
                         .background(YMUi.photoBg)
                         .overlay {
-                            PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО",
+                            PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo), label: "ФОТО",
                                              radius: 0, tone: product.id, fit: false, emptyNote: PhotoPlaceholder.noProductPhoto)
                             // Фото до краёв карточки и заполняет квадрат: без серой плитки и белой рамки вокруг.
                         }

@@ -10,6 +10,7 @@ struct BuyAgainItem: Decodable, Identifiable, Hashable {
     @LenientInt var productId: Int?
     let name: String?
     let photo: String?
+    var imageThumb: String?
     @LenientDecimal var price: Decimal?
     @LenientDecimal var oldPrice: Decimal?
     let unit: String?
@@ -53,6 +54,7 @@ struct ShoppingListItem: Codable, Hashable {
     @LenientInt var productId: Int?
     let name: String?
     let photo: String?
+    var imageThumb: String?
     @LenientDecimal var price: Decimal?
     @LenientDouble var qty: Double?
     @LenientBool var available: Bool?

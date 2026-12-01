@@ -8,6 +8,8 @@ struct ChatAuthor: Hashable {
     var id: Int?
     var name = ""
     var avatar: String?
+    /// П-90: превью 200 px (author.avatar_thumb); nil — старый сервер или файла нет, берём avatar.
+    var avatarThumb: String?
     /// "admin" | "city" | nil
     var badge: String?
 
@@ -16,6 +18,7 @@ struct ChatAuthor: Hashable {
         id = CityJSON.optInt(d["id"])
         name = CityJSON.str(d["name"])
         avatar = CityJSON.optStr(d["avatar"])
+        avatarThumb = CityJSON.optStr(d["avatar_thumb"])
         badge = CityJSON.optStr(d["badge"])
     }
 
@@ -60,6 +63,43 @@ struct ChatReaction: Hashable {
     }
 }
 
+/// П-90: упомянутый житель в сообщении ({"id":7,"name":"Анна К."}).
+struct CityChatMention: Hashable {
+    var id = 0
+    var name = ""
+
+    init(id: Int, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    init(json d: [String: Any]) {
+        id = CityJSON.int(d["id"])
+        name = CityJSON.str(d["name"])
+    }
+}
+
+/// П-90: житель из подсказки «@» (members) и из списка скрытых (blocked): id, имя, аватар.
+struct CityChatPerson: Identifiable, Hashable {
+    var id = 0
+    var name = ""
+    var avatar: String?
+
+    init(json d: [String: Any]) {
+        id = CityJSON.int(d["id"])
+        name = CityJSON.str(d["name"])
+        avatar = CityJSON.optStr(d["avatar"])
+    }
+
+    var author: ChatAuthor {
+        var a = ChatAuthor()
+        a.id = id
+        a.name = name
+        a.avatar = avatar
+        return a
+    }
+}
+
 struct CityChatMessage: Identifiable, Hashable {
     var id = 0
     var roomId = 0
@@ -77,6 +117,15 @@ struct CityChatMessage: Identifiable, Hashable {
     var mine = false
     var canEdit = false
     var canDelete = false
+    /// П-90: client_id у своих (точная склейка с «Отправляется…»); nil — чужое или старый сервер.
+    var clientId: String?
+    /// П-90: упомянутые жители и «упомянули меня» (подсветка).
+    var mentions: [CityChatMention] = []
+    var mentionsMe = false
+    /// П-90: до какого момента можно править (ISO); nil — нет поля / править нельзя.
+    var editUntil: String?
+    /// П-90: текст своего скрытого / отклонённого сообщения — «Изменить и отправить снова».
+    var draftText: String?
     /// Считаются один раз при разборе (пузырь не форматирует дату при каждой перерисовке):
     /// «16:40» / «01.12 16:40» и ключ дня «2026-12-01» для разделителей дат.
     var timeLabel = ""
@@ -99,6 +148,11 @@ struct CityChatMessage: Identifiable, Hashable {
         mine = CityJSON.bool(d["mine"])
         canEdit = CityJSON.bool(d["can_edit"])
         canDelete = CityJSON.bool(d["can_delete"])
+        if let c = CityJSON.optStr(d["client_id"]), !c.isEmpty { clientId = c }
+        mentions = CityJSON.array(d["mentions"]).map { CityChatMention(json: $0) }.filter { $0.id > 0 && !$0.name.isEmpty }
+        mentionsMe = CityJSON.bool(d["mentions_me"])
+        editUntil = CityJSON.optStr(d["edit_until"])
+        if let t = CityJSON.optStr(d["draft_text"]), !t.isEmpty { draftText = t }
         timeLabel = ChatTime.stamp(createdAt)
         dayKey = ChatTime.dayKey(createdAt)
     }
@@ -138,6 +192,10 @@ struct ChatRoom: Identifiable, Hashable {
     var lastMessage: ChatLastMessage?
     var pinned: CityChatMessage?
     var canWrite = true
+    /// П-90: сколько секунд осталось до следующего сообщения (медленный режим), 0 — нет / старый сервер.
+    var slowModeLeftSec = 0
+    /// П-90: "all" | "mentions" | "none"; по умолчанию "mentions".
+    var notifyLevel = "mentions"
 
     init() {}
     init(json d: [String: Any]) {
@@ -155,7 +213,11 @@ struct ChatRoom: Identifiable, Hashable {
         if let l = CityJSON.dict(d["last_message"]) { lastMessage = ChatLastMessage(json: l) }
         if let p = CityJSON.dict(d["pinned"]) { pinned = CityChatMessage(json: p) }
         canWrite = JSONLenient.bool(d["can_write"]) ?? true
+        slowModeLeftSec = max(0, CityJSON.int(d["slow_mode_left_sec"]))
+        if let n = CityJSON.optStr(d["notify_level"]), ChatRoom.notifyLevels.contains(n) { notifyLevel = n }
     }
+
+    static let notifyLevels = ["all", "mentions", "none"]
 }
 
 struct ChatMe: Hashable {
@@ -179,11 +241,20 @@ struct ChatLimits: Hashable {
     var textMax = 1000
     var editWindowSec = 300
     var reactions: [String] = []
+    /// П-90: максимум строк (было зашито 15), правок на сообщение и реакций на жителя в сообщении.
+    /// 0 у правок / реакций — сервер не прислал, клиент не ограничивает.
+    var maxLines = 15
+    var editsMax = 0
+    var reactionsPerUserMax = 0
 
     init() {}
     init(json d: [String: Any]) {
         let t = CityJSON.int(d["text_max"])
         textMax = t > 0 ? t : 1000
+        let ml = CityJSON.int(d["max_lines"])
+        if ml > 0 { maxLines = ml }
+        editsMax = max(0, CityJSON.int(d["edits_max"]))
+        reactionsPerUserMax = max(0, CityJSON.int(d["reactions_per_user_max"]))
         editWindowSec = CityJSON.int(d["edit_window_sec"])
         if let list = d["reactions"] as? [Any] {
             reactions = list.compactMap { CityJSON.optStr($0) }
@@ -205,10 +276,13 @@ struct ChatOverview {
     /// Страховочный опрос при живом сокете (poll.realtime_ms); 0 — не передан.
     var realtimePollMs = 0
     var rooms: [ChatRoom] = []
+    /// П-90: непрочитанное по всем комнатам (unread_total); 0 — нет поля.
+    var unreadTotal = 0
 
     init() {}
     init(json d: [String: Any]) {
         cityId = CityJSON.int(d["city_id"])
+        unreadTotal = max(0, CityJSON.int(d["unread_total"]))
         if let r = CityJSON.dict(d["rules"]) {
             rulesVersion = max(1, CityJSON.int(r["version"]))
             rulesText = CityJSON.str(r["text"])
@@ -236,9 +310,15 @@ struct ChatHistory {
     var hasMore = false
     var cursor = 0
     var lastReadId = 0
+    /// П-90: режим after_id — есть ещё новее страницы (has_more_after); без поля — false.
+    var hasMoreAfter = false
+    /// Сервер знает after_id (новый сервер шлёт has_more_after всегда; старый — нет поля).
+    var afterMode = false
 
     init(json d: [String: Any]) {
         messages = CityJSON.array(d["messages"]).map { CityChatMessage(json: $0) }.filter { $0.id > 0 }
+        hasMoreAfter = CityJSON.bool(d["has_more_after"])
+        afterMode = d["has_more_after"] != nil && !(d["has_more_after"] is NSNull)
         hasMore = CityJSON.bool(d["has_more"])
         cursor = CityJSON.int(d["cursor"])
         lastReadId = CityJSON.int(d["last_read_id"])
@@ -251,6 +331,10 @@ struct ChatUpdates {
     var online = 0
     var pollMs = 0
     var unreadTotal = 0
+    /// П-90: упёрлись в 200 строк — повторить сразу.
+    var hasMore = false
+    /// П-90: состояние комнаты (закреп, режим, право писать); nil — старый сервер.
+    var room: CityChatRoomState?
 
     init(json d: [String: Any]) {
         messages = CityJSON.array(d["messages"]).map { CityChatMessage(json: $0) }.filter { $0.id > 0 }
@@ -258,6 +342,43 @@ struct ChatUpdates {
         online = CityJSON.int(d["online"])
         pollMs = CityJSON.int(d["poll_ms"])
         unreadTotal = CityJSON.int(d["unread_total"])
+        hasMore = CityJSON.bool(d["has_more"])
+        if let r = CityJSON.dict(d["room"]) { room = CityChatRoomState(json: r) }
+    }
+}
+
+/// П-90: updates.room — то, что меняется в комнате без перезахода. Поле нет в ответе — nil (не трогаем).
+struct CityChatRoomState: Equatable {
+    /// pinnedKnown: ключ pinned_message_id пришёл (null внутри — закрепа нет).
+    var pinnedKnown = false
+    var pinnedMessageId: Int?
+    var readOnly: Bool?
+    var slowModeSec: Int?
+    var slowModeLeftSec = 0
+    var canWrite: Bool?
+    var mutedUntil: String?
+    var mutedKnown = false
+
+    init(json d: [String: Any]) {
+        pinnedKnown = d["pinned_message_id"] != nil
+        if let p = CityJSON.optInt(d["pinned_message_id"]), p > 0 { pinnedMessageId = p }
+        readOnly = JSONLenient.bool(d["read_only"])
+        slowModeSec = CityJSON.optInt(d["slow_mode_sec"])
+        slowModeLeftSec = max(0, CityJSON.int(d["slow_mode_left_sec"]))
+        canWrite = JSONLenient.bool(d["can_write"])
+        mutedKnown = d["muted_until"] != nil
+        mutedUntil = CityJSON.optStr(d["muted_until"])
+    }
+}
+
+/// П-90: ответ поиска по комнате.
+struct CityChatSearchPage {
+    var messages: [CityChatMessage] = []
+    var hasMore = false
+
+    init(json d: [String: Any]) {
+        messages = CityJSON.array(d["messages"]).map { CityChatMessage(json: $0) }.filter { $0.id > 0 }
+        hasMore = CityJSON.bool(d["has_more"])
     }
 }
 
@@ -360,6 +481,52 @@ enum ChatLogic {
 
     /// Минимальный id (для before_id); 0 — список пуст.
     static func minId(_ list: [CityChatMessage]) -> Int { list.first?.id ?? 0 }
+
+    /// П-90: эхо m из updates — это моё неподтверждённое сообщение o? Есть client_id у сообщения —
+    /// сравниваем ТОЛЬКО его (точная склейка); нет (старый сервер / старое сообщение) — запасной путь по тексту.
+    static func isEcho(_ m: CityChatMessage, of o: ChatOutgoing) -> Bool {
+        if let c = m.clientId, !c.isEmpty { return c == o.clientId }
+        return normalizeText(m.text ?? "") == normalizeText(o.text)
+    }
+
+    /// П-90: можно ли ещё править. Есть edit_until от сервера — по нему (с запасом 2 с на сеть), иначе по окну
+    /// от created_at (запасной путь, как раньше). Дата не разобралась — доверяем can_edit.
+    static func canEdit(_ m: CityChatMessage, windowSec: Int, now: Date = Date()) -> Bool {
+        guard m.canEdit else { return false }
+        if let u = m.editUntil, let d = CityJSON.date(u) { return now.timeIntervalSince(d) < -2 }
+        guard windowSec > 0, let d = CityJSON.date(m.createdAt) else { return true }
+        return now.timeIntervalSince(d) < Double(windowSec - 10)
+    }
+
+    /// Подсказка «@» в конце черновика: текст после последней «@», если она стоит в начале слова,
+    /// без перевода строки, не длиннее 30 знаков и не больше одного пробела (имя вида «Анна К.»). Иначе nil.
+    static func mentionQuery(_ draft: String) -> String? {
+        guard let at = draft.lastIndex(of: "@") else { return nil }
+        if at != draft.startIndex {
+            let prev = draft[draft.index(before: at)]
+            if !prev.isWhitespace { return nil }
+        }
+        let tail = String(draft[draft.index(after: at)...])
+        if tail.contains("\n") || tail.count > 30 { return nil }
+        if tail.filter({ $0 == " " }).count > 1 { return nil }
+        return tail
+    }
+
+    /// Подставить выбранного жителя вместо «@запрос» в конце черновика: «…@Анна К. ».
+    static func insertMention(_ draft: String, name: String) -> String {
+        guard let at = draft.lastIndex(of: "@") else { return draft }
+        return "\(String(draft[..<at]))@\(name) "
+    }
+
+    /// Упоминания, которые реально остались в тексте (стёр «@Имя» — id не шлём), не больше 5, без повторов.
+    static func activeMentions(_ picked: [CityChatMention], in text: String) -> [CityChatMention] {
+        var out: [CityChatMention] = []
+        for p in picked where text.contains("@\(p.name)") && !out.contains(where: { $0.id == p.id }) {
+            out.append(p)
+            if out.count >= 5 { break }
+        }
+        return out
+    }
 }
 
 /// Markdown-лайт правил: **жирный**, строки «- » — список.

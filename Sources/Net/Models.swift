@@ -215,7 +215,7 @@ struct Category: Codable, Identifiable, Hashable {
 }
 
 struct Shop: Codable, Identifiable, Hashable {
-    let id: Int; let slug: String?; let name: String?; let logo: String?; let cover: String?; let banner: String?
+    let id: Int; let slug: String?; let name: String?; let logo: String?; var logoThumb: String?; let cover: String?; let banner: String?
     @LenientDouble var rating: Double?; let category: String?; let deliveryTime: String?; @LenientBool var isOpen: Bool?; let shopMode: String?; let address: String?
     /// Сервер в /shops, /organizations, /favorites отдаёт тип как `mode`, а не `shop_mode` (аддитивно).
     let mode: String?
@@ -444,7 +444,7 @@ struct ShopHour: Codable, Hashable, Identifiable {
 }
 struct Product: Codable, Identifiable, Hashable {
     let id: Int; let name: String?; @LenientDecimal var price: Decimal?; @LenientDecimal var oldPrice: Decimal?
-    let description: String?; let photo: String?; @LenientInt var categoryId: Int?; let hasMods: Bool?; @LenientInt var shopId: Int?
+    let description: String?; let photo: String?; var imageThumb: String?; @LenientInt var categoryId: Int?; let hasMods: Bool?; @LenientInt var shopId: Int?
     let unit: String?
     /// Признаки весового товара в списке (если сервер их шлёт; нет - nil).
     @LenientInt var qtyFractional: Int?
@@ -480,7 +480,7 @@ struct Product: Codable, Identifiable, Hashable {
     @LenientFlag var hasRequiredModifiers: Bool?
 }
 struct ComboItem: Codable {
-    let name: String?; @LenientInt var qty: Int?; @LenientDecimal var price: Decimal?; let photo: String?
+    let name: String?; @LenientInt var qty: Int?; @LenientDecimal var price: Decimal?; let photo: String?; var imageThumb: String?
 }
 struct ProductDetail: Codable, Identifiable {
     let id: Int; let name: String?; @LenientDecimal var price: Decimal?; @LenientDecimal var oldPrice: Decimal?
@@ -560,7 +560,7 @@ struct Address: Codable, Identifiable {
 
 struct Order: Codable, Identifiable {
     let id: Int; @LenientInt var dailyNumber: Int?; let status: String?; @LenientDecimal var total: Decimal?
-    let createdAt: String?; let shopName: String?; let shopLogo: String?
+    let createdAt: String?; let shopName: String?; let shopLogo: String?; var shopLogoThumb: String?
     /// Запись на услугу. На сервере запись хранится как заказ, поэтому она приходила
     /// и сюда, и должна была прийти в «Мои записи». Признак is_appointment позволяет
     /// показать её ровно в одном разделе — в «Моих записях» (см. OrdersViewModel.load).
@@ -869,6 +869,8 @@ struct ChatDialog: Codable, Identifiable {
     let status: String?
     let shopName: String?
     let shopLogo: String?
+    /// П-91: превью логотипа 200 px (нет поля / null — берём shopLogo).
+    var shopLogoThumb: String?
     let lastMessage: String?
     let lastAttachment: String?
     let lastAt: String?
@@ -1372,7 +1374,7 @@ struct ServiceItem: Codable, Identifiable {
 struct ServicesResponse: Codable { let masters: [Master]?; let services: [ServiceItem]?; let placement: String? }
 struct CatalogItem: Codable, Hashable {
     let id: Int; let name: String?; @LenientDecimal var price: Decimal?
-    let type: String?; let shopName: String?; let shopSlug: String?; let photo: String?; let category: String?
+    let type: String?; let shopName: String?; let shopSlug: String?; let photo: String?; var imageThumb: String?; let category: String?
     /// O1: оптовые ступени и единица для метки «от 25 кг — 37 ₽» (нет поля — метки нет).
     @LossyList var priceTiers: [PriceTier]?
     let unit: String?
@@ -1395,6 +1397,7 @@ struct OrderedAgainShop: Codable, Identifiable, Hashable {
     let name: String?
     let slug: String?
     let logo: String?
+    var logoThumb: String?
     @LenientDecimal var rating: Decimal?
     let lastAt: String?
     @LenientInt var orders: Int?
@@ -1577,7 +1580,7 @@ struct ReorderData: Decodable {
     let items: [ReorderItem]?
 }
 struct ReorderItem: Decodable {
-    @LenientInt var productId: Int?; @LenientDouble var qty: Double?; let name: String?; @LenientDecimal var price: Decimal?; let photo: String?
+    @LenientInt var productId: Int?; @LenientDouble var qty: Double?; let name: String?; @LenientDecimal var price: Decimal?; let photo: String?; var imageThumb: String?
     // Аддитивно (сервер 2026-09): модификаторы строки, цена с ними, единица и дробность.
     let modifierIds: [Int]?
     let modifiersLabel: String?

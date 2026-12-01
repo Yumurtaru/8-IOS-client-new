@@ -405,6 +405,7 @@ final class OrderDetailViewModel: ObservableObject {
                                 modifierIds: mods,
                                 modsLabel: it.modifiersLabel ?? "",
                                 photo: it.photo)
+            line.photoThumb = it.imageThumb
             line.unit = it.unit
             line.qtyFractional = it.qtyFractional
             line.qtyPresets = it.qtyPresets
