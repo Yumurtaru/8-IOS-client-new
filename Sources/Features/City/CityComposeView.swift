@@ -30,7 +30,11 @@ struct CityComposeView: View {
     @State private var uploadsRunning = 0
     @State private var askClose = false
     @State private var finished = false
+    // Время загрузки фото (id → секунды с 1970): сервер удаляет неприкреплённые фото старше суток.
+    @State private var photoTimes: [Int: Double] = [:]
+    @State private var draftHint: String?
     private static let draftKey = "cityfeed-compose-draft"
+    private static let photoMaxAge: Double = 20 * 3600
     // А5457: место на карте
     @ObservedObject private var features = FeaturesStore.shared
     @StateObject private var locator = CityLocator()
@@ -89,6 +93,9 @@ struct CityComposeView: View {
                     if let e = error {
                         Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
                     }
+                    if let h = draftHint {
+                        Text(h).font(YMFont.callout).foregroundStyle(YMColor.muted)
+                    }
                     if hasFailedUpload {
                         Text("Не все фото загрузились: нажмите на фото со стрелкой, чтобы повторить, или уберите его")
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
@@ -111,13 +118,13 @@ struct CityComposeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Закрыть") { closeTapped() }
+                    Button("Закрыть") { closeTapped() }.disabled(busy)
                 }
             }
-            .interactiveDismissDisabled(isDirty && !busy)
+            .interactiveDismissDisabled(isDirty || busy)
             .confirmationDialog("Отменить запись?", isPresented: $askClose, titleVisibility: .visible) {
                 if !isEdit {
-                    Button("Сохранить черновик") { finished = false; actions.sheet = nil }
+                    Button("Сохранить черновик") { saveDraftAndClose() }
                     Button("Удалить черновик", role: .destructive) { discardAndClose() }
                 } else {
                     Button("Отменить изменения", role: .destructive) { discardAndClose() }
@@ -158,10 +165,18 @@ struct CityComposeView: View {
     // MARK: Закрытие и черновик
 
     private func closeTapped() {
-        if isDirty && !busy { askClose = true } else { actions.sheet = nil }
+        if busy { return }   // идёт отправка: закрывать нельзя
+        if isDirty { askClose = true } else { actions.sheet = nil }
+    }
+
+    private func saveDraftAndClose() {
+        if busy { return }
+        finished = false
+        actions.sheet = nil
     }
 
     private func discardAndClose() {
+        if busy { return }
         finished = true   // черновик не сохраняем
         OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
         actions.sheet = nil
@@ -169,7 +184,7 @@ struct CityComposeView: View {
 
     /// Черновик живёт в папке OfflineCache: чистится при выходе из аккаунта и смене города, срок — 14 дней.
     private func saveDraftIfNeeded() {
-        if isEdit || finished { return }
+        if isEdit || finished || busy { return }
         if !isDirty {
             OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
             return
@@ -180,6 +195,7 @@ struct CityComposeView: View {
             if let v = p.thumb { d["thumb"] = v }
             if let v = p.card { d["card"] = v }
             if let v = p.full { d["full"] = v }
+            if let t = photoTimes[p.id] { d["uploaded_at"] = t }
             photoList.append(d)
         }
         var obj: [String: Any] = [
@@ -202,7 +218,21 @@ struct CityComposeView: View {
         let code = CityJSON.str(d["topic"])
         if topics.contains(where: { $0.code == code }) { topic = code }
         text = CityJSON.str(d["text"])
-        photos = CityJSON.array(d["photos"]).map { FeedPhoto(json: $0) }.filter { $0.id > 0 }
+        // Старый формат без uploaded_at читаем как раньше (возраст неизвестен); свежие и «без метки» оставляем.
+        let now = Date().timeIntervalSince1970
+        var kept: [FeedPhoto] = []
+        var dropped = 0
+        for raw in CityJSON.array(d["photos"]) {
+            let ph = FeedPhoto(json: raw)
+            if ph.id <= 0 { continue }
+            if let ts = CityJSON.double(raw["uploaded_at"]) {
+                if now - ts > CityComposeView.photoMaxAge { dropped += 1; continue }
+                photoTimes[ph.id] = ts
+            }
+            kept.append(ph)
+        }
+        photos = kept
+        if dropped > 0 { draftHint = "Фото из черновика устарели — добавьте заново" }
         pollOn = CityJSON.bool(d["poll_on"])
         if let list = d["poll_options"] as? [String], list.count >= 2 { pollOptions = Array(list.prefix(6)) }
         let days = CityJSON.int(d["poll_days"])
@@ -526,7 +556,10 @@ struct CityComposeView: View {
             // Если фото убрали во время загрузки — на сервере оно осталось, но к записи не привязываем.
             if pending.contains(where: { $0.id == id }) {
                 pending.removeAll { $0.id == id }
-                if photos.count < CityComposeView.maxPhotos { photos.append(ph) }
+                if photos.count < CityComposeView.maxPhotos {
+                    photos.append(ph)
+                    photoTimes[ph.id] = Date().timeIntervalSince1970
+                }
             }
         } catch {
             if let i = pending.firstIndex(where: { $0.id == id }) { pending[i].failed = true }
@@ -574,6 +607,12 @@ struct CityComposeView: View {
             } catch {
                 if let c = error as? CityError, c.needsLogin {
                     actions.sheet = .login
+                } else if let c = error as? CityError, c.status == 422, c.message.contains("Фотограф") {
+                    // Фото удалены сервером (не прикреплены больше суток): убираем их, просим добавить заново.
+                    photos = []
+                    photoTimes = [:]
+                    draftHint = "Фото из черновика устарели — добавьте заново"
+                    self.error = "Фотографии больше не хранятся на сервере. Добавьте их заново и опубликуйте"
                 } else {
                     self.error = CityAPI.message(error)
                 }
