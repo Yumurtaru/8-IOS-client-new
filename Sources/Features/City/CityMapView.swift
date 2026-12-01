@@ -93,8 +93,10 @@ struct CityMapView: View {
         .task(id: session.cityId) { await refreshLoop() }
         .onAppear { applyFocus() }
         .onChange(of: locator.stamp) { _ in onLocated() }
-        .onChange(of: locator.denied) { v in
-            if v { showToast("Нет доступа к геолокации. Разрешите её в Настройках") }
+        // Общая карта: при уже выданном разрешении сразу показать «я» (как было). У карты поста — нет: камера на посте.
+        .onAppear { if focus == nil { locator.startIfAllowed() } }
+        .onChange(of: locator.deniedStamp) { _ in
+            showToast("Нет доступа к геолокации. Разрешите её в Настройках")
         }
         .navigationDestination(isPresented: Binding(
             get: { route != nil },

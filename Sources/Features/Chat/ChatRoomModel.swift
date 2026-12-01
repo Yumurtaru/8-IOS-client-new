@@ -9,9 +9,14 @@ extension Notification.Name {
 }
 
 /// Какая комната сейчас на экране (push по ней не кладёт второй экран).
-@MainActor
+/// Читается из willPresent / обработчика тапа (не только с главного потока), поэтому под замком.
 enum ChatLive {
-    static var roomId: Int?
+    private static let lock = NSLock()
+    private static var current: Int?
+    static var roomId: Int? {
+        get { lock.lock(); defer { lock.unlock() }; return current }
+        set { lock.lock(); current = newValue; lock.unlock() }
+    }
 }
 
 /// Своё сообщение, ещё не подтверждённое сервером.
@@ -108,7 +113,8 @@ final class ChatRoomModel: ObservableObject {
     var composerBlockText: String? {
         guard overview != nil else { return "Загрузка…" }
         if room.readOnly && !isAdmin { return "Только объявления" }
-        if !me.canWrite {
+        // rules_not_accepted — не запрет: отправка откроет окно правил (как на Android).
+        if !me.canWrite && me.code != "rules_not_accepted" {
             let r = me.reason ?? ""
             return r.isEmpty ? "Писать в чат сейчас нельзя" : r
         }
@@ -205,7 +211,7 @@ final class ChatRoomModel: ObservableObject {
     /// Прокрутить к сообщению; если оно старше загруженного — подгрузить несколько страниц.
     func focus(_ id: Int) async {
         var n = 0
-        while !messages.contains(where: { $0.id == id }) && hasMore && n < 6 && (messages.first?.id ?? 0) > id {
+        while id > 0 && !messages.contains(where: { $0.id == id }) && hasMore && n < 6 && (messages.first?.id ?? 0) > id {
             await loadOlder()
             n += 1
         }
@@ -258,8 +264,13 @@ final class ChatRoomModel: ObservableObject {
         guard !incoming.isEmpty else { return }
         let was = atBottom
         let oldIds = Set(messages.map { $0.id })
-        messages = ChatLogic.upsert(messages, incoming)
-        let fresh = incoming.filter { !oldIds.contains($0.id) && !$0.isGone && !$0.mine }
+        let before = messages
+        let more = hasMore
+        messages = ChatLogic.upsertLive(before, incoming, hasMore: more)
+        let fresh = incoming.filter {
+            !oldIds.contains($0.id) && !$0.isGone && !$0.mine
+                && !ChatLogic.isStaleOutsideWindow(before, $0, hasMore: more)
+        }
         if was {
             if !fresh.isEmpty { scrollToBottom() }
         } else if !fresh.isEmpty {
@@ -299,7 +310,7 @@ final class ChatRoomModel: ObservableObject {
 
     func send() {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, cooldown == 0, t.count <= limits.textMax else { return }
+        guard !t.isEmpty, cooldown == 0, ChatLogic.textLength(t) <= limits.textMax else { return }
         if let e = editing {
             commitEdit(e, text: t)
             return
@@ -356,6 +367,7 @@ final class ChatRoomModel: ObservableObject {
             return
         }
         if e.isRulesNotAccepted {
+            overview?.rulesAccepted = false
             setState(clientId, .waitingRules)
             sheet = .rules
             return
@@ -373,6 +385,11 @@ final class ChatRoomModel: ObservableObject {
         do {
             try await ChatAPI.acceptRules(version: v)
             overview?.rulesAccepted = true
+            if overview?.me.code == "rules_not_accepted" {
+                overview?.me.canWrite = true
+                overview?.me.code = nil
+                overview?.me.reason = nil
+            }
             sheet = nil
             let waiting = outbox.filter { $0.state == .waitingRules }.map { $0.clientId }
             for cid in waiting { setState(cid, .sending) }

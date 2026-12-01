@@ -120,7 +120,7 @@ final class FeaturesStore: ObservableObject {
     static let shared = FeaturesStore()
     @Published private(set) var current: AppFeatures = .unknown
     private var fetchedAt: Date?
-    private var running = false
+    private var inFlight: Task<Void, Never>?
 
     /// Любая ручка раздела ответила 404 feature_disabled — прячем раздел до следующего чтения флагов.
     func markCityDisabled(find: Bool) {
@@ -152,9 +152,21 @@ final class FeaturesStore: ObservableObject {
 
     func refresh(force: Bool = false) async {
         if !force, let t = fetchedAt, Date().timeIntervalSince(t) < 60 { return }
-        guard !running else { return }
-        running = true
-        defer { running = false }
+        // Запрос уже идёт — ждём его, а не возвращаемся с «неизвестными» флагами.
+        if let t = inFlight {
+            await t.value
+            return
+        }
+        let t: Task<Void, Never> = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.load()
+        }
+        inFlight = t
+        await t.value
+        inFlight = nil
+    }
+
+    private func load() async {
         do {
             let (status, data) = try await API.shared.raw("GET", "api/v1/features", json: nil)
             current = (200..<300).contains(status) ? AppFeatures.parse(data) : .unknown

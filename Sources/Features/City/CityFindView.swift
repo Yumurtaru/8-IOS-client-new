@@ -14,6 +14,10 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var denied = false
     /// Растёт при каждом новом определении места (для onChange).
     @Published var stamp = 0
+    /// Растёт при каждом отказе после нажатия (для onChange: повторные нажатия тоже дают реакцию).
+    @Published var deniedStamp = 0
+    /// Человек нажал, ждём ответа на системный запрос разрешения.
+    private var pending = false
     private let manager = CLLocationManager()
 
     override init() {
@@ -36,20 +40,31 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
     func request() {
         let s = manager.authorizationStatus
         if s == .notDetermined {
+            pending = true
             manager.requestWhenInUseAuthorization()
         } else if allowed {
             manager.requestLocation()
         } else {
-            denied = true
+            denyNow()
         }
     }
 
+    /// Человек нажал, но доступа нет: каждое нажатие даёт реакцию (счётчик, а не флаг).
+    private func denyNow() {
+        denied = true
+        deniedStamp += 1
+    }
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        // iOS зовёт это сразу при создании менеджера — без нажатия человека ничего не делаем.
+        guard pending else { return }
         let s = manager.authorizationStatus
         if s == .authorizedWhenInUse || s == .authorizedAlways {
+            pending = false
             manager.requestLocation()
         } else if s == .denied || s == .restricted {
-            denied = true
+            pending = false
+            denyNow()
         }
     }
 
@@ -203,8 +218,8 @@ struct CityFindView: View {
             }
             if !searchedQ.isEmpty { startSearch() }
         }
-        .onChange(of: locator.denied) { v in
-            if v && wantNear {
+        .onChange(of: locator.deniedStamp) { _ in
+            if wantNear {
                 wantNear = false
                 toast = "Нет доступа к геолокации. Разрешите её в настройках телефона"
             }

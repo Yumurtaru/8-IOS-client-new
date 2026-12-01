@@ -955,7 +955,8 @@ struct ProfileView: View {
     private func openCityPost(_ id: Int) {
         Task {
             await features.refresh()
-            if features.current.cityFeed {
+            // Нет сети — флаги неизвестны: открываем без проверки, экран сам обработает 404 feature_disabled.
+            if features.current == .unknown || features.current.cityFeed {
                 path.append(ProfileRoute.cityPost(id))
             } else {
                 NavCoordinator.shared.profileOpen = false
@@ -967,7 +968,7 @@ struct ProfileView: View {
     private func openGift(_ id: Int) {
         Task {
             await features.refresh()
-            if features.current.gifts {
+            if features.current == .unknown || features.current.gifts {
                 path.append(ProfileRoute.giftDetail(id))
             } else {
                 NavCoordinator.shared.profileOpen = false
@@ -979,7 +980,7 @@ struct ProfileView: View {
     private func openChat(room: Int, city: Int, message: Int) {
         Task {
             await features.refresh()
-            guard features.current.cityChat else {
+            guard features.current == .unknown || features.current.cityChat else {
                 NavCoordinator.shared.profileOpen = false
                 return
             }

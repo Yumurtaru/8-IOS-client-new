@@ -264,10 +264,28 @@ enum ChatLogic {
         var byId: [Int: CityChatMessage] = [:]
         for m in list { byId[m.id] = m }
         for m in incoming {
+            // Защита по seq: более старую версию поверх загруженной не кладём.
+            if let old = byId[m.id], old.seq > 0, m.seq > 0, m.seq < old.seq { continue }
             if m.isGone { byId[m.id] = nil } else { byId[m.id] = m }
         }
         return byId.values.sorted { $0.id < $1.id }
     }
+
+    /// Сообщение из updates НЕ вставляем в список: есть ещё история (hasMore), оно старше самого
+    /// раннего загруженного и в списке его нет (реакция/правка старого сообщения поднимает seq).
+    static func isStaleOutsideWindow(_ list: [CityChatMessage], _ m: CityChatMessage, hasMore: Bool) -> Bool {
+        guard hasMore, let first = list.first?.id else { return false }
+        return m.id < first && !list.contains(where: { $0.id == m.id })
+    }
+
+    /// upsert для сообщений из updates: старые вне окна пропускаются (см. isStaleOutsideWindow).
+    static func upsertLive(_ list: [CityChatMessage], _ incoming: [CityChatMessage], hasMore: Bool) -> [CityChatMessage] {
+        let kept = incoming.filter { !isStaleOutsideWindow(list, $0, hasMore: hasMore) }
+        return upsert(list, kept)
+    }
+
+    /// Длина как у сервера (mb_strlen): в кодовых точках Unicode, а не в графемах.
+    static func textLength(_ s: String) -> Int { s.unicodeScalars.count }
 
     /// Id первого чужого сообщения после last_read_id — перед ним рисуется «Новые сообщения».
     static func firstNewId(_ list: [CityChatMessage], lastReadId: Int) -> Int? {

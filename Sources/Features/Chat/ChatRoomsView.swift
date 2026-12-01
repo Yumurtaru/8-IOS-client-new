@@ -194,6 +194,11 @@ struct ChatRoomsView: View {
         do {
             try await ChatAPI.acceptRules(version: v)
             overview?.rulesAccepted = true
+            if overview?.me.code == "rules_not_accepted" {
+                overview?.me.canWrite = true
+                overview?.me.code = nil
+                overview?.me.reason = nil
+            }
             sheet = nil
         } catch {
             // Не вышло — окно остаётся открытым, можно нажать «Принимаю» ещё раз.

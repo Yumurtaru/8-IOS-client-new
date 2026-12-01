@@ -44,8 +44,8 @@ struct CityPlacePickerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await prepare() }
         .onChange(of: locator.stamp) { _ in onLocated() }
-        .onChange(of: locator.denied) { v in
-            if v { hint = "Нет доступа к геолокации. Разрешите её в Настройках" }
+        .onChange(of: locator.deniedStamp) { _ in
+            hint = "Нет доступа к геолокации. Разрешите её в Настройках"
         }
     }
 

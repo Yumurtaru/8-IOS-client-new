@@ -311,12 +311,12 @@ struct ChatRoomView: View {
 
     private var canSend: Bool {
         let t = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && model.cooldown == 0 && t.count <= model.limits.textMax
+        return !t.isEmpty && model.cooldown == 0 && ChatLogic.textLength(t) <= model.limits.textMax
     }
 
     @ViewBuilder
     private var composerFooter: some View {
-        let count = model.draft.count
+        let count = ChatLogic.textLength(model.draft)
         let max = model.limits.textMax
         if model.cooldown > 0 {
             Text("Подождите \(model.cooldown) с, чтобы отправить снова")

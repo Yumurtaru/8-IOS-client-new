@@ -127,6 +127,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             completionHandler([])
             return
         }
+        // «Чат города»: комната открыта на экране — баннер не нужен, сообщение придёт опросом.
+        if (info["type"] as? String) == "chat_reply", let rid = Self.intValue(info["room_id"]),
+           rid > 0, rid == ChatLive.roomId {
+            completionHandler([])
+            return
+        }
         completionHandler([.banner, .sound])
     }
 
@@ -388,6 +394,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if type == "chat_reply", let rid = intValue(userInfo["room_id"]), rid > 0 {
             let cid = intValue(userInfo["city_id"]) ?? 0
             let mid = intValue(userInfo["message_id"]) ?? 0
+            // Эта комната уже открыта: только прокрутка к сообщению, профиль не открываем.
+            if ChatLive.roomId == rid {
+                return {
+                    NotificationCenter.default.post(name: .ymChatPushed, object: mid)
+                }
+            }
             return {
                 nav.revealForPush(closeAll: true) {
                     DeepLinkRouter.shared.requestedTab = 0

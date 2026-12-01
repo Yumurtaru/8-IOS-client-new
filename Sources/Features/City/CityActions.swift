@@ -36,6 +36,8 @@ final class CityActions: ObservableObject {
     @Published var sheet: CitySheet?
     @Published var toast: String?
     @Published var meta = FeedMeta()
+    /// Идёт подгрузка тем/правил перед открытием формы.
+    @Published var metaLoading = false
     @Published var followingShops: Set<Int> = []
     /// Автор, которого человек собирается заблокировать (окно подтверждения).
     @Published var confirmBlock: FeedAuthor?
@@ -175,6 +177,29 @@ final class CityActions: ObservableObject {
     }
 
     func openCompose(editing: FeedPost?) {
+        if !meta.topics.isEmpty {
+            requireRules { [weak self] in self?.sheet = .compose(editing) }
+            return
+        }
+        // Темы и правила ещё не пришли (лента не загрузилась): подгружаем перед открытием формы.
+        if metaLoading { return }
+        metaLoading = true
+        Task { await loadMetaThenCompose(editing) }
+    }
+
+    private func loadMetaThenCompose(_ editing: FeedPost?) async {
+        defer { metaLoading = false }
+        do {
+            let page = try await CityAPI.feed(cityId: Session.shared.cityId, tab: "all", topic: "", cursor: nil)
+            applyMeta(page.meta)
+        } catch {
+            toast = "Не удалось загрузить темы. Нажмите «Написать» ещё раз"
+            return
+        }
+        if meta.topics.isEmpty {
+            toast = "Темы пока недоступны. Попробуйте позже"
+            return
+        }
         requireRules { [weak self] in self?.sheet = .compose(editing) }
     }
 }
