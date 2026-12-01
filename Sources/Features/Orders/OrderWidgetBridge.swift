@@ -29,8 +29,12 @@ enum OrdersFirstPageShared {
         inFlight = t
         inFlightToken = token
         let result = await t.value
-        if inFlightToken == token { inFlight = nil; inFlightToken = nil }
-        if let r = result { cachedPage = r; cachedAt = Date(); cachedToken = token }
+        // Кэш пишет и inFlight снимает только текущий запрос: обычный запрос A, начатый до
+        // push, мог вернуться ПОСЛЕ fresh-запроса B и затереть свежий статус старым на 10 с.
+        if inFlight == t {
+            inFlight = nil; inFlightToken = nil
+            if let r = result { cachedPage = r; cachedAt = Date(); cachedToken = token }
+        }
         return result
     }
 
@@ -96,9 +100,12 @@ enum OrderWidgetBridge {
     /// заказ завершён — он больше не «активный», и блок виджета снимается.
     static func refreshFromPush() async {
         guard Session.shared.isLoggedIn else { return }
+        let epoch = Session.shared.accountEpoch
         guard let first = await OrdersFirstPageShared.load(fresh: true) else { return }
-        // Пока шёл запрос, человек мог выйти — чужой снимок не пишем.
-        guard Session.shared.isLoggedIn else { return }
+        // Пока шёл запрос, человек мог выйти или войти другим аккаунтом (accountEpoch растёт
+        // при каждом входе и выходе) — заказ прежнего в виджет не пишем. Токен не сравниваем:
+        // его плановое обновление (401 → refresh) — тот же человек.
+        guard Session.shared.isLoggedIn, Session.shared.accountEpoch == epoch else { return }
         update(orders: first.items.filter { $0.isAppointment != true })
     }
 

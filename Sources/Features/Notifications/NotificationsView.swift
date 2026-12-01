@@ -35,6 +35,9 @@ struct NotificationsView: View {
     @State private var markingAll = false
     /// Тихий доклад первой страницы (возврат на экран, из фона, «потянуть вниз»).
     @State private var refreshing = false
+    /// Лента на экране. Раздел, открытый из неё, ложится сверху, а лента остаётся в
+    /// стеке: возврат из фона не должен тихо отмечать прочитанными строки, которых не видели.
+    @State private var visible = false
     @Environment(\.scenePhase) private var scenePhase
     /// Разрешение iOS на уведомления: выключены — плашка «Включить» прямо в ленте
     /// (раньше — только в Настройках; паритет с Android).
@@ -92,11 +95,12 @@ struct NotificationsView: View {
         .refreshable { await refreshTop() }
         // Вернулись из фона (пришёл push, пока лента была открыта; включили уведомления
         // в настройках iPhone) — новые сверху, плашка пересчитывается.
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .onChange(of: scenePhase) { phase in
-            if phase == .active {
-                refreshNotifStatus()
-                Task { await refreshTop() }
-            }
+            guard phase == .active, visible else { return }
+            refreshNotifStatus()
+            Task { await refreshTop() }
         }
     }
 

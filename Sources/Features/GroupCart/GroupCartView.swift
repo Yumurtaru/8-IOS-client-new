@@ -147,12 +147,29 @@ final class GroupCartViewModel: ObservableObject {
             loadError = nil
             return g
         } catch is CancellationError {
+            // Набор уже закрыли, а оформление не начнётся — откроем обратно отдельной задачей.
+            if lockedForCheckout { Task { await self.releaseCheckoutLock() } }
             return nil
         } catch {
             actionError = GroupCartText.message(error)
-            await load(silent: true)
+            if lockedForCheckout { await releaseCheckoutLock() } else { await load(silent: true) }
             return nil
         }
+    }
+
+    /// Ранний выход после lock (оформление так и не открылось: недоступная позиция, пустой
+    /// состав, корзина занята, упал GET): набор открываем обратно. Иначе участники не могут
+    /// убрать позиции (409 not_open), а «Открыть для правок» не предлагается. Текст ошибки
+    /// не трогаем; не открылось — у владельца остаётся кнопка «Открыть».
+    func releaseCheckoutLock() async {
+        guard lockedForCheckout else { return }
+        lockedForCheckout = false
+        // Кнопки серые, пока открываем: повторное «Оформить» не должно идти наперегонки с unlock.
+        let wasBusy = busy
+        busy = true
+        defer { busy = wasBusy }
+        do { try await GroupCartAPI.unlock(code) } catch {}
+        await load(silent: true)
     }
 
     /// Нажали «Присоединиться» на экране приглашения (идемпотентно); ошибка — текстом, экран остаётся.
@@ -551,16 +568,19 @@ struct GroupCartView: View {
     /// ответа. Состав мог измениться за это время — проверяем его заново.
     private func beginCheckout() {
         Task { @MainActor in
+            // nil — ошибка; закрытый набор prepareCheckout уже открыл обратно сам.
             guard let g = await vm.prepareCheckout() else { return }
             guard g.isOwner, !g.isFinished else {
                 vm.actionError = g.isFinished ? "Общий заказ уже оформлен или отменён" : "Это действие доступно только владельцу"
+                await vm.releaseCheckoutLock()
                 return
             }
             guard canCheckout(g) else {
                 vm.actionError = "Состав изменился: есть позиции, которых нет в наличии, — попросите участников их убрать."
+                await vm.releaseCheckoutLock()
                 return
             }
-            proceedCheckout(g)
+            if !proceedCheckout(g) { await vm.releaseCheckoutLock() }
         }
     }
 
@@ -573,8 +593,9 @@ struct GroupCartView: View {
     }
 
     /// Состав всех участников — в корзину приложения, дальше обычное оформление.
-    private func proceedCheckout(_ g: GroupCart) {
-        guard let sid = g.shop?.id else { return }
+    /// false — оформление не открылось (вызывающий открывает набор обратно).
+    private func proceedCheckout(_ g: GroupCart) -> Bool {
+        guard let sid = g.shop?.id else { return false }
         var merged: [CartLine] = []
         for it in g.memberList.flatMap({ $0.itemList }) {
             let q = it.qtyDouble
@@ -604,14 +625,18 @@ struct GroupCartView: View {
                                    qtyFractional: frac ? true : nil,
                                    qtyStep: (it.qtyStep ?? 0) > 0 ? it.qtyStep : nil))
         }
-        guard !merged.isEmpty else { return }
+        guard !merged.isEmpty else {
+            vm.actionError = "В общем заказе пока нет позиций"
+            return false
+        }
         let prev = CartBackup(lines: cart.lines, shopId: cart.shopId, shopName: cart.shopName, shopSlug: cart.shopSlug)
         guard cart.setLines(merged, shopId: sid, shopName: g.shop?.name, shopSlug: g.shop?.slug) else {
             vm.actionError = "Сначала завершите прошлое оформление в корзине"
-            return
+            return false
         }
         backup = prev
         path.append(.checkout)
+        return true
     }
 
     private func reopenGroup() {

@@ -432,13 +432,21 @@ private final class ChatThreadViewModel: ObservableObject {
         sending = true
         await fetchNew()
         sending = false
+        // «Уже доставлено» засчитываем только однозначно: моих неподтверждённых фото после
+        // самой ранней неудачной попытки не меньше, чем пузырей «ошибка» (все они дошли).
+        // Иначе (два неудачных фото, дошло одно) чужое фото не присваиваем — шлём заново.
         // base == 0 — история ещё не была загружена: старые фото не отличить, просто повторяем.
         let known = confirmedPhotoPaths
-        if info.base > 0, let arrived = messages.first(where: { x in
-            guard let mid = x.id, mid > info.base, x.mine == true,
+        let failedIds = messages.filter { $0.localState == "failed" && $0.localImage != nil }.map(\.stableId)
+        let bases = failedIds.map { (failedPhotoInfo[$0]?.base ?? 0) }
+        let base0 = bases.min() ?? 0
+        let candidates = messages.filter { x in
+            guard let mid = x.id, mid > base0, x.mine == true,
                   let p = x.attachment, !p.isEmpty else { return false }
             return !known.contains(p)
-        }), let path = arrived.attachment {
+        }
+        if info.base > 0, base0 > 0, !failedIds.isEmpty, candidates.count >= failedIds.count,
+           let path = candidates.first?.attachment {
             confirmedPhotoPaths.insert(path)
             messages.removeAll { $0.stableId == stableId }
             failedPhotoInfo[stableId] = nil

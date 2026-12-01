@@ -180,7 +180,7 @@ final class AssistantVM: ObservableObject {
                 Haptics.error()
                 if let c = cid {
                     err("Помощник отвечает дольше обычного. Ответ появится здесь — обновим переписку сами.")
-                    refreshLater(c)
+                    refreshLater(c, question: text)
                 } else {
                     returned = text
                     err("Ответ не дошёл — связь прервалась. Вопрос вернули в поле: отправьте его ещё раз.")
@@ -206,24 +206,42 @@ final class AssistantVM: ObservableObject {
 
     /// После таймаута: до 3 раз с паузой 20 с перечитать переписку, пока в ней не появится
     /// ответ помощника. Новый вопрос, новая переписка или уход с экрана — перестаём.
-    private func refreshLater(_ cid: String) {
+    /// question — текст вопроса: при обрыве он мог и не дойти, тогда его возвращаем в поле.
+    private func refreshLater(_ cid: String, question: String) {
         Task { [weak self] in
-            for _ in 0..<3 {
+            for attempt in 0..<3 {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 guard !self.busy, !self.loading, self.chatId == cid else { return }
-                if await self.reloadHistory(cid) { return }
+                if await self.reloadHistory(cid, question: question) { return }
+                if attempt == 2 { self.sys("Ответа пока нет — откройте переписку позже.") }
             }
         }
     }
 
-    /// Переписка с сервера целиком. true — последний в ней ответ помощника (ждать больше нечего).
-    private func reloadHistory(_ cid: String) async -> Bool {
-        guard let h = try? await AssistantAPI.chat(id: cid), let msgs = h.messages, !msgs.isEmpty else { return false }
+    /// Текст для сравнения с сервером: пробелы и переводы строк схлопнуты.
+    private static func norm(_ s: String) -> String {
+        s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Переписка с сервера целиком. true — ждать больше нечего (последний — ответ помощника,
+    /// вопрос не дошёл и возвращён в поле, или условия сменились); false — ответа пока нет.
+    private func reloadHistory(_ cid: String, question: String) async -> Bool {
+        guard let h = try? await AssistantAPI.chat(id: cid) else { return false }
         guard !busy, chatId == cid else { return true }
+        let msgs = h.messages ?? []
+        // Вопрос дошёл, если последний вопрос человека в переписке — этот текст.
+        let lastMine = msgs.last(where: { $0.role == "user" })?.text ?? ""
+        let delivered = AssistantVM.norm(lastMine) == AssistantVM.norm(question)
         items = []
         msgs.forEach(add)
         if h.chat?.status == "handed" { sys("Переписка передана сотруднику поддержки.") }
+        if !delivered {
+            // Обрыв до сервера: в переписке вопроса нет — без этого текст пропал бы вместе с пузырём.
+            returned = question
+            err("Вопрос не дошёл — вернули его в поле, отправьте ещё раз.")
+            return true
+        }
         return msgs.last?.role != "user"
     }
 
