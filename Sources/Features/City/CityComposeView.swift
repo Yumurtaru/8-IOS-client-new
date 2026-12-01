@@ -11,8 +11,36 @@ struct CityFeedPendingPhoto: Identifiable {
     var failed = false
 }
 
+/// Черновик новой записи: свой файл в Application Support. Раньше лежал в Caches (OfflineCache) —
+/// система обрезала его, а смена города стирала. Выход из аккаунта стирает явно (Session.signOut).
+enum CityComposeDraftStore {
+    private static var fileURL: URL? {
+        guard let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true) else { return nil }
+        return base.appendingPathComponent("city-compose-draft.json")
+    }
+
+    static func save(_ data: Data) {
+        guard let f = fileURL else { return }
+        try? data.write(to: f, options: .atomic)
+    }
+
+    static func read() -> Data? {
+        guard let f = fileURL, let d = try? Data(contentsOf: f), !d.isEmpty else { return nil }
+        return d
+    }
+
+    static func clear() {
+        if let f = fileURL { try? FileManager.default.removeItem(at: f) }
+        // Черновик прежних версий лежал в кэше раздела.
+        OfflineCache.shared.removeKeyed(key: "cityfeed-compose-draft")
+    }
+}
+
 struct CityComposeView: View {
     @ObservedObject var actions: CityActions
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var draftTask: Task<Void, Never>?
     var editing: FeedPost? = nil
 
     @State private var topic = ""
@@ -132,7 +160,12 @@ struct CityComposeView: View {
                 Button("Продолжить писать", role: .cancel) {}
             }
             .onAppear { prepare() }
-            .onDisappear { saveDraftIfNeeded() }
+            .onDisappear { draftTask?.cancel(); saveDraftIfNeeded() }
+            .onChange(of: scenePhase) { p in
+                // Свернули приложение: система может его выгрузить, onDisappear тогда не придёт.
+                if p != .active { saveDraftIfNeeded() }
+            }
+            .onChange(of: draftStamp) { _ in scheduleDraftSave() }
             .onChange(of: locator.stamp) { _ in onDeviceLocated() }
             .navigationDestination(isPresented: $showPicker) {
                 CityPlacePickerView(initial: currentPlace, onDone: { la, lo in setPlace(la, lo) })
@@ -178,15 +211,33 @@ struct CityComposeView: View {
     private func discardAndClose() {
         if busy { return }
         finished = true   // черновик не сохраняем
-        OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
+        CityComposeDraftStore.clear()
         actions.sheet = nil
     }
 
-    /// Черновик живёт в папке OfflineCache: чистится при выходе из аккаунта и смене города, срок — 14 дней.
+    /// Всё, что попадает в черновик: по изменению через паузу пишем на диск (не только при закрытии).
+    private var draftStamp: String {
+        let place = "\(placeLat ?? 0),\(placeLng ?? 0),\(placeLabel)"
+        let opts = pollOptions.joined(separator: "\u{1}")
+        return "\(topic)|\(text)|\(photos.count)|\(pollOn)|\(opts)|\(place)"
+    }
+
+    private func scheduleDraftSave() {
+        if isEdit || finished { return }
+        draftTask?.cancel()
+        let t: Task<Void, Never> = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if Task.isCancelled { return }
+            saveDraftIfNeeded()
+        }
+        draftTask = t
+    }
+
+    /// Черновик живёт в Application Support (не в кэше): смена города его не стирает, выход из аккаунта — стирает.
     private func saveDraftIfNeeded() {
         if isEdit || finished || busy { return }
         if !isDirty {
-            OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
+            CityComposeDraftStore.clear()
             return
         }
         var photoList: [[String: Any]] = []
@@ -208,13 +259,16 @@ struct CityComposeView: View {
             obj["label"] = placeLabel
         }
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
-            OfflineCache.shared.storeKeyed(data, key: CityComposeView.draftKey)
+            CityComposeDraftStore.save(data)
         }
     }
 
     private func restoreDraft() {
-        guard let hit = OfflineCache.shared.readKeyed(key: CityComposeView.draftKey),
-              let d = (try? JSONSerialization.jsonObject(with: hit.data)) as? [String: Any] else { return }
+        // Старый черновик (из кэша раздела) подхватываем один раз.
+        let raw: Data? = CityComposeDraftStore.read()
+            ?? OfflineCache.shared.readKeyed(key: CityComposeView.draftKey)?.data
+        guard let bytes = raw,
+              let d = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] else { return }
         let code = CityJSON.str(d["topic"])
         if topics.contains(where: { $0.code == code }) { topic = code }
         text = CityJSON.str(d["text"])
@@ -259,7 +313,7 @@ struct CityComposeView: View {
         Binding(
             get: { placeLabel },
             set: { v in
-                placeLabel = String(v.prefix(80))
+                placeLabel = YMScalarCut.cut(v, 80)   // сервер считает кодовые точки (mb_strlen)
                 placeTouched = true
             }
         )
@@ -368,11 +422,11 @@ struct CityComposeView: View {
                 .padding(8)
                 .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
                 .onChange(of: text) { v in
-                    if v.count > 2000 { text = String(v.prefix(2000)) }
+                    if v.unicodeScalars.count > 2000 { text = YMScalarCut.cut(v, 2000) }
                 }
             HStack {
                 Spacer(minLength: 0)
-                Text("\(text.count)/2000").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text("\(text.unicodeScalars.count)/2000").font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
         }
     }
@@ -421,7 +475,7 @@ struct CityComposeView: View {
         Binding(
             get: { i < pollOptions.count ? pollOptions[i] : "" },
             set: { v in
-                if i < pollOptions.count { pollOptions[i] = String(v.prefix(100)) }
+                if i < pollOptions.count { pollOptions[i] = YMScalarCut.cut(v, 100) }
             }
         )
     }
@@ -565,11 +619,22 @@ struct CityComposeView: View {
             if let i = pending.firstIndex(where: { $0.id == id }) { pending[i].failed = true }
             if let c = error as? CityError, c.needsLogin {
                 actions.sheet = .login
+            } else if handleRulesNotAccepted(error) {
+                // Лист правил открыт; фото в списке помечено «Повторить».
             } else {
                 self.error = CityAPI.message(error)
             }
         }
         uploadsRunning -= 1
+    }
+
+    /// 403 rules_not_accepted: вместо красного текста открываем лист правил; черновик сохранится
+    /// при закрытии формы, после принятия форма откроется снова. Для правки — обычное сообщение.
+    private func handleRulesNotAccepted(_ error: Error) -> Bool {
+        guard !isEdit, let c = error as? CityError, c.isRulesNotAccepted else { return false }
+        let a = actions
+        a.handle(error, retry: { a.sheet = .compose(nil) })
+        return true
     }
 
     // MARK: Отправка
@@ -597,7 +662,8 @@ struct CityComposeView: View {
                                                          photoIds: usePoll ? [] : ids, poll: poll, place: placeArg)
                 }
                 finished = true
-                OfflineCache.shared.removeKeyed(key: CityComposeView.draftKey)
+                draftTask?.cancel()
+                CityComposeDraftStore.clear()
                 actions.onPostSaved?(saved)
                 actions.sheet = nil
                 if saved.status == "pending" {
@@ -607,6 +673,8 @@ struct CityComposeView: View {
             } catch {
                 if let c = error as? CityError, c.needsLogin {
                     actions.sheet = .login
+                } else if handleRulesNotAccepted(error) {
+                    // Лист правил открыт; после принятия форма откроется снова с черновиком.
                 } else if let c = error as? CityError, c.status == 422, c.message.contains("Фотограф") {
                     // Фото удалены сервером (не прикреплены больше суток): убираем их, просим добавить заново.
                     photos = []

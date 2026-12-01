@@ -57,6 +57,8 @@ final class CityActions: ObservableObject {
     var onPostSaved: ((FeedPost) -> Void)?
     /// Автор заблокирован (экран убирает его посты и комментарии).
     var onBlocked: ((FeedAuthor) -> Void)?
+    /// Актуальный пост экрана по id: ответ лайка/голоса патчит только свои поля, а не подменяет пост снимком.
+    var currentPost: ((Int) -> FeedPost?)?
 
     var isLoggedIn: Bool { Session.shared.isLoggedIn }
 
@@ -129,7 +131,7 @@ final class CityActions: ObservableObject {
                 confirmed = (liked: r.liked, count: r.count)
             } catch {
                 // Откат к последнему подтверждённому состоянию (а не к снимку до первого нажатия).
-                var back = likeShown[id] ?? base
+                var back = currentPost?(id) ?? likeShown[id] ?? base
                 back.liked = confirmed.liked
                 back.likesCount = confirmed.count
                 likeWant[id] = nil
@@ -140,7 +142,8 @@ final class CityActions: ObservableObject {
                 return
             }
         }
-        var fin = likeShown[id] ?? base
+        // Патч полей лайка к ТЕКУЩЕМУ посту экрана: голос за опрос за время запроса не откатывается.
+        var fin = currentPost?(id) ?? likeShown[id] ?? base
         fin.liked = confirmed.liked
         fin.likesCount = confirmed.count
         likeWant[id] = nil
@@ -165,7 +168,7 @@ final class CityActions: ObservableObject {
         Task {
             do {
                 let fresh = try await CityAPI.vote(postId: post.id, optionId: optionId)
-                var fin = shown
+                var fin = currentPost?(post.id) ?? shown
                 fin.poll = fresh
                 apply(fin)
                 Haptics.success()
@@ -173,12 +176,18 @@ final class CityActions: ObservableObject {
                 if let c = error as? CityError, c.code == "already_voted" || c.code == "poll_closed" {
                     // Голос уже учтён (или опрос закрыт): берём актуальный пост с сервера.
                     if let d = try? await CityAPI.post(post.id), let p = d.post {
-                        apply(p)
+                        var m = currentPost?(post.id) ?? p
+                        m.poll = p.poll
+                        apply(m)
                     } else {
-                        apply(post)
+                        var m = currentPost?(post.id) ?? post
+                        m.poll = post.poll
+                        apply(m)
                     }
                 } else {
-                    apply(post)
+                    var m = currentPost?(post.id) ?? post
+                    m.poll = post.poll
+                    apply(m)
                 }
                 handle(error)
             }
@@ -240,8 +249,8 @@ final class CityActions: ObservableObject {
     }
 
     func askReport(post: Bool, id: Int) {
-        guard requireLogin() else { return }
-        sheet = .report(post: post, id: id)
+        // Правила — до листа жалобы: иначе 403 в отправке заменил бы лист и ввод потерялся.
+        requireRules { [weak self] in self?.sheet = .report(post: post, id: id) }
     }
 
     func openPhotos(_ photos: [FeedPhoto], start: Int) {
@@ -450,7 +459,8 @@ struct CityReportSheet: View {
                         .padding(12)
                         .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
                         .onChange(of: comment) { v in
-                            if v.count > 300 { comment = String(v.prefix(300)) }
+                            // Сервер считает mb_strlen (кодовые точки), не графемы.
+                            if v.unicodeScalars.count > 300 { comment = YMScalarCut.cut(v, 300) }
                         }
                     Button { send() } label: { Text(busy ? "Отправляем…" : "Отправить жалобу") }
                         .buttonStyle(YMPrimaryButtonStyle())

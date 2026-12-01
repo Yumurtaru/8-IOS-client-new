@@ -27,6 +27,8 @@ struct CityFeedView: View {
     @State private var loadedAt: Date?
     /// Догрузка следующей страницы не удалась — внизу «Повторить».
     @State private var moreFailed = false
+    /// scopeKey, для которого заполнен items (пусто — ещё не грузили).
+    @State private var shownScope = ""
 
     private static let tabs: [FeedTopic] = [
         FeedTopic(code: "all", label: "Все"),
@@ -35,8 +37,11 @@ struct CityFeedView: View {
     ]
 
     private var reloadKey: String {
-        "\(tab)|\(topic)|\(session.isLoggedIn)|\(session.cityId ?? 0)"
+        "\(tab)|\(topic)|\(session.isLoggedIn)|\(session.cityId ?? 0)|\(session.accountEpoch)"
     }
+
+    /// Чья это лента: аккаунт (вход/выход) и город. При смене показанные записи сбрасываем.
+    private var scopeKey: String { "\(session.accountEpoch)|\(session.cityId ?? 0)" }
 
     var body: some View {
         ScrollView {
@@ -79,7 +84,7 @@ struct CityFeedView: View {
         }
         .refreshable { await load(reset: true) }
         .task(id: reloadKey) { await loadIfNeeded() }
-        .task(id: session.isLoggedIn) { await actions.loadFollowing() }
+        .task(id: session.accountEpoch) { await actions.loadFollowing() }
         .onAppear { bindActions() }
         .cityActions(actions)
         .navigationDestination(isPresented: Binding(
@@ -160,6 +165,7 @@ struct CityFeedView: View {
         nextCursor = nil
         error = nil
         moreFailed = false
+        loadingMore = false   // старая догрузка отброшена по gen и сама флаг не снимет
         loading = true
     }
 
@@ -182,6 +188,13 @@ struct CityFeedView: View {
                              apply: { replace($0) }, onDelete: { deleteTarget = $0 })
                     .onAppear { if items.suffix(5).contains(where: { $0.id == p.id }) { loadMore() } }
             }
+            // Сторож: лента из кэша долистана до конца, пока шёл ответ, — onAppear карточек уже прошёл.
+            // id по курсору заставляет сторожа появиться заново, когда пришла следующая страница.
+            if nextCursor != nil && !loadingMore && !moreFailed {
+                Color.clear.frame(height: 1)
+                    .onAppear { loadMore() }
+                    .id(feedEndId)
+            }
             if loadingMore {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, YMSpace.lg)
             } else if moreFailed {
@@ -193,6 +206,11 @@ struct CityFeedView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private var feedEndId: String {
+        let cur = nextCursor ?? ""
+        return "feedEnd-\(cur)"
     }
 
     private var emptyState: some View {
@@ -235,6 +253,13 @@ struct CityFeedView: View {
 
     /// Появление экрана: грузим, только если список пуст, сменился ключ или данные старше 5 минут.
     private func loadIfNeeded() async {
+        // Другой аккаунт или город: лайки, «Удалить» и «На проверке» прежнего человека не показываем даже миг.
+        if !shownScope.isEmpty && shownScope != scopeKey {
+            resetList()
+            actions.meta = FeedMeta()
+            actions.followingShops = []
+        }
+        shownScope = scopeKey
         if loadedKey == reloadKey, !items.isEmpty, let t = loadedAt, Date().timeIntervalSince(t) < 300 { return }
         await load(reset: true)
     }
@@ -254,6 +279,7 @@ struct CityFeedView: View {
             gen += 1
             error = nil
             moreFailed = false
+            loadingMore = false
             nextCursor = nil
             showCachedFirstPage()
             loading = items.isEmpty
@@ -279,7 +305,12 @@ struct CityFeedView: View {
                     items.append(p)
                 }
             }
-            nextCursor = page.nextCursor
+            // Тот же курсор при догрузке — конец (иначе сторож грузит бесконечно).
+            if !reset, let n = page.nextCursor, n == cursor {
+                nextCursor = nil
+            } else {
+                nextCursor = page.nextCursor
+            }
             error = nil
             moreFailed = false
             if reset { loadedKey = keyAtStart; loadedAt = Date() }
@@ -348,6 +379,7 @@ struct CityFeedView: View {
             }
         }
         actions.onBlocked = { a in removeAuthor(a) }
+        actions.currentPost = { id in items.first(where: { $0.id == id }) }
     }
 
     /// Новая запись попадает в ленту, только если подходит открытой вкладке и теме.
@@ -398,10 +430,19 @@ struct CityPostScreen: View {
     @State private var sending = false
     @State private var askDeletePost = false
     @State private var deleteComment: FeedComment?
+    /// Комментарии не загрузились (пост при этом уже показан из ленты).
+    @State private var commentsFailed = false
+    /// Свои новые комментарии верхнего уровня, пока не догружены все страницы (сервер отдаёт по возрастанию id —
+    /// в конец списка они бы попали раньше чужих промежуточных).
+    @State private var ownComments: [FeedComment] = []
+    @State private var scrollTarget: Int?
+    /// Аккаунт, под которым загружен пост: смена (вход/выход) — перезагрузка.
+    @State private var shownEpoch: Int?
     @FocusState private var inputFocused: Bool
 
     var body: some View {
         ScrollView {
+            ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: YMSpace.md) {
                 if let p = post {
                     CityPostCard(post: p, actions: actions, detailed: true, onOpen: nil,
@@ -414,6 +455,12 @@ struct CityPostScreen: View {
                 } else {
                     SkeletonBox(radius: YMRadius.card).frame(height: 200)
                 }
+            }
+            .onChange(of: scrollTarget) { v in
+                guard let v = v else { return }
+                withAnimation { proxy.scrollTo("comment-\(v)", anchor: .center) }
+                scrollTarget = nil
+            }
             }
             .padding(.horizontal, YMSpace.xl)
             .padding(.top, YMSpace.sm)
@@ -429,10 +476,14 @@ struct CityPostScreen: View {
         .navigationTitle("Запись")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await loadIfStale() }
-        .task(id: session.isLoggedIn) { await actions.loadFollowing() }
+        .task(id: session.accountEpoch) { await loadForAccount() }
+        .task(id: session.accountEpoch) { await actions.loadFollowing() }
         .onAppear {
             if post == nil { post = initial }
+            actions.currentPost = { id in
+                if let p = post, p.id == id { return p }
+                return nil
+            }
             actions.onPostSaved = { p in setPost(p) }
             actions.onBlocked = { a in
                 onBlocked?(a)
@@ -471,26 +522,45 @@ struct CityPostScreen: View {
         Text("Комментарии")
             .font(YMFont.title3).foregroundStyle(YMColor.text)
             .padding(.top, YMSpace.sm)
-        if comments.isEmpty && !loading {
-            Text(p.isPublished ? "Комментариев пока нет. Напишите первым" : "Комментарии откроются после проверки")
-                .font(YMFont.body).foregroundStyle(YMColor.muted)
+        if comments.isEmpty && ownComments.isEmpty {
+            if loading {
+                SkeletonBox(radius: 16).frame(height: 64)
+            } else if commentsFailed {
+                Button { Task { await load() } } label: {
+                    Text("Не удалось загрузить · Повторить")
+                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(p.isPublished ? "Комментариев пока нет. Напишите первым" : "Комментарии откроются после проверки")
+                    .font(YMFont.body).foregroundStyle(YMColor.muted)
+            }
         }
         ForEach(topLevel) { c in
-            commentRow(c, reply: false)
-            ForEach(replies[c.id] ?? []) { r in
-                commentRow(r, reply: true).padding(.leading, 28)
-            }
-            if let more = repliesMoreTitle(c) {
-                Button { loadReplies(c) } label: {
-                    Text(more)
-                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
-                }
-                .padding(.leading, 28)
-            }
+            commentThread(c)
         }
         if commentsNext != nil {
             Button { loadMoreComments() } label: { Text("Показать ещё") }
                 .buttonStyle(YMSecondaryButtonStyle())
+        }
+        // Свои, пока не показаны все страницы: после кнопки, чтобы не вклиниваться в чужие.
+        ForEach(ownComments) { c in
+            commentThread(c)
+        }
+    }
+
+    @ViewBuilder private func commentThread(_ c: FeedComment) -> some View {
+        commentRow(c, reply: false).id("comment-\(c.id)")
+        ForEach(replies[c.id] ?? []) { r in
+            commentRow(r, reply: true).padding(.leading, 28).id("comment-\(r.id)")
+        }
+        if let more = repliesMoreTitle(c) {
+            Button { loadReplies(c) } label: {
+                Text(more)
+                    .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+            }
+            .padding(.leading, 28)
         }
     }
 
@@ -584,7 +654,8 @@ struct CityPostScreen: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .onChange(of: draft) { v in
-                        if v.count > 1000 { draft = String(v.prefix(1000)) }
+                        // Сервер считает mb_strlen (кодовые точки), не графемы.
+                        if v.unicodeScalars.count > 1000 { draft = YMScalarCut.cut(v, 1000) }
                     }
                 Button { sendComment() } label: {
                     Image(systemName: "paperplane.fill")
@@ -632,15 +703,25 @@ struct CityPostScreen: View {
                         list.append(c)
                         replies[pr.id] = list
                     }
-                    if let i = comments.firstIndex(where: { $0.id == pr.id }), counted {
-                        comments[i].repliesCount += 1
+                    if counted {
+                        if let i = comments.firstIndex(where: { $0.id == pr.id }) {
+                            comments[i].repliesCount += 1
+                        } else if let j = ownComments.firstIndex(where: { $0.id == pr.id }) {
+                            ownComments[j].repliesCount += 1
+                        }
                     }
                     // Ответы родителя ещё не загружены: подтягиваем, чтобы свой ответ был на месте.
-                    if replies[pr.id] == nil, let i = comments.firstIndex(where: { $0.id == pr.id }) {
-                        loadReplies(comments[i])
+                    if replies[pr.id] == nil,
+                       let par = comments.first(where: { $0.id == pr.id }) ?? ownComments.first(where: { $0.id == pr.id }) {
+                        loadReplies(par)
                     }
-                } else {
+                } else if commentsNext == nil {
                     comments.append(c)
+                    scrollTarget = c.id
+                } else {
+                    // Не все страницы загружены: свой — отдельно, ниже «Показать ещё».
+                    ownComments.append(c)
+                    scrollTarget = c.id
                 }
                 if counted, var p = post {
                     p.commentsCount += 1
@@ -665,8 +746,33 @@ struct CityPostScreen: View {
         await load()
     }
 
+    /// Первый показ — как раньше (не чаще раза в минуту); смена аккаунта (вошёл гость / вышел) — сразу заново:
+    /// права, «Удалить», лайки и «На проверке» зависят от человека.
+    private func loadForAccount() async {
+        let e = session.accountEpoch
+        if let s = shownEpoch, s != e {
+            actions.meta = FeedMeta()
+            actions.followingShops = []
+            comments = []
+            ownComments = []
+            replies = [:]
+            repliesNext = [:]
+            // Персональное (лайк, «Удалить», «На проверке») прежнего человека не показываем до ответа сервера;
+            // если загрузка упадёт — будет экран ошибки с «Повторить», а не старые данные.
+            post = nil
+            commentsFailed = false
+            loading = true
+            shownEpoch = e
+            await load()
+            return
+        }
+        shownEpoch = e
+        await loadIfStale()
+    }
+
     private func load() async {
         error = nil
+        commentsFailed = false
         do {
             let d = try await CityAPI.post(postId)
             actions.applyMeta(d.meta)
@@ -676,6 +782,7 @@ struct CityPostScreen: View {
             }
             comments = d.comments
             commentsNext = d.nextCursor
+            ownComments = []
             replies = [:]
             repliesNext = [:]
             loadedAt = Date()
@@ -689,8 +796,9 @@ struct CityPostScreen: View {
             } else if post == nil {
                 self.error = CityAPI.message(error)
             } else {
-                // Пост уже показан (из ленты), а комментарии не пришли — сообщаем, не молчим.
-                actions.toast = "Не удалось загрузить комментарии. Потяните вниз, чтобы повторить"
+                // Пост уже показан (из ленты), а комментарии не пришли — вместо «пока нет» кнопка «Повторить».
+                commentsFailed = true
+                if !comments.isEmpty { actions.toast = "Не удалось обновить комментарии" }
             }
         }
         loading = false
@@ -703,8 +811,13 @@ struct CityPostScreen: View {
                 let r = try await CityAPI.comments(postId: postId, cursor: cur, parentId: nil)
                 var seen = Set<Int>()
                 for c in comments { seen.insert(c.id) }
-                for c in r.items where !seen.contains(c.id) { comments.append(c) }
+                for c in r.items where !seen.contains(c.id) { comments.append(c); seen.insert(c.id) }
                 commentsNext = r.next
+                // Все страницы пришли — свои комментарии встают в общий список (если сервер сам их не вернул).
+                if r.next == nil && !ownComments.isEmpty {
+                    for c in ownComments where !seen.contains(c.id) { comments.append(c) }
+                    ownComments = []
+                }
             } catch {
                 actions.handle(error)
             }
@@ -755,14 +868,18 @@ struct CityPostScreen: View {
                     if c.parentId == nil { minus += c.repliesCount }
                 }
                 comments.removeAll { $0.id == c.id }
+                ownComments.removeAll { $0.id == c.id }
                 replies[c.id] = nil
                 repliesNext[c.id] = nil
                 for key in Array(replies.keys) {
                     replies[key]?.removeAll { $0.id == c.id }
                 }
-                if let parent = c.parentId, c.status == "published",
-                   let i = comments.firstIndex(where: { $0.id == parent }) {
-                    comments[i].repliesCount = max(0, comments[i].repliesCount - 1)
+                if let parent = c.parentId, c.status == "published" {
+                    if let i = comments.firstIndex(where: { $0.id == parent }) {
+                        comments[i].repliesCount = max(0, comments[i].repliesCount - 1)
+                    } else if let j = ownComments.firstIndex(where: { $0.id == parent }) {
+                        ownComments[j].repliesCount = max(0, ownComments[j].repliesCount - 1)
+                    }
                 }
                 if minus > 0, var p = post {
                     p.commentsCount = max(0, p.commentsCount - minus)

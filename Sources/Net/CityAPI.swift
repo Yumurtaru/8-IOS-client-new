@@ -119,12 +119,16 @@ enum CityAPI {
         if let c = cityId, c > 0 { q["city_id"] = String(c) }
         if !topic.isEmpty { q["topic"] = topic }
         if let cur = cursor, !cur.isEmpty { q["cursor"] = cur }
+        // Ключ и поколение кэша — ДО запроса: ответ, начатый гостем и дошедший после входа,
+        // иначе лёг бы в ключ вошедшего (и наоборот).
+        let key = feedCacheKey(cityId: cityId, tab: tab, topic: topic)
+        let startedGen = OfflineCache.shared.generation
         let r = try await call("GET", "api/v1/feed", query: q)
         // Первая страница — в локальный кэш (чистится при выходе и смене города вместе с OfflineCache).
         if cursor == nil || cursor?.isEmpty == true {
             let obj: [String: Any] = ["data": r.data, "meta": r.meta]
             if let d = try? JSONSerialization.data(withJSONObject: obj) {
-                OfflineCache.shared.storeKeyed(d, key: feedCacheKey(cityId: cityId, tab: tab, topic: topic))
+                OfflineCache.shared.storeKeyed(d, key: key, generation: startedGen)
             }
         }
         return page(r)

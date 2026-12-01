@@ -154,8 +154,10 @@ final class OfflineCache: ObservableObject {
         return dir.appendingPathComponent("k" + Self.hash(key) + ".json")
     }
 
-    func storeKeyed(_ data: Data, key: String) {
+    /// generation — поколение кэша на старте запроса: после выхода/смены города (clearAll) ответ не сохраняем.
+    func storeKeyed(_ data: Data, key: String, generation startedAt: Int? = nil) {
         guard let f = keyedURL(key) else { return }
+        if let g = startedAt, g != generation { return }
         queue.async { try? data.write(to: f, options: .atomic) }
     }
 
