@@ -85,10 +85,34 @@ struct ChatRoomsView: View {
         await load(silent: overview != nil)
         await flags
         guard features.current.cityChat else { loading = false; return }
+        // Мгновенная доставка: событие любой комнаты города → перезапрос списка с дебаунсом (~1 с, не чаще раза в 3 с).
+        let wake = CityChatListWake()
+        var rt: Task<Void, Never>?
+        defer { rt?.cancel() }
+        var waitedMs = 0
         while !Task.isCancelled {
-            do { try await Task.sleep(nanoseconds: 120 * 1_000_000_000) } catch { return }
-            await load(silent: true)
+            if rt == nil, let ch = overview?.realtimeChannel, !ch.isEmpty {
+                rt = startRealtime(channel: ch, wake: wake)
+            }
+            do { try await Task.sleep(nanoseconds: 250 * 1_000_000) } catch { return }
+            waitedMs += 250
+            if wake.shouldLoad() {
+                waitedMs = 0
+                wake.markLoaded()
+                await load(silent: true)
+            } else if waitedMs >= 120_000 {
+                waitedMs = 0
+                wake.markLoaded()
+                await load(silent: true)
+            }
         }
+    }
+
+    private func startRealtime(channel: String, wake: CityChatListWake) -> Task<Void, Never> {
+        return CityChatRealtime.start(
+            channel: channel,
+            onLive: { live in if live { wake.noteEvent() } },
+            onEvent: { _ in wake.noteEvent() })
     }
 
     private func load(silent: Bool) async {
@@ -231,5 +255,28 @@ struct ChatRoomsView: View {
             // Не вышло — окно остаётся открытым, можно нажать «Принимаю» ещё раз.
             Haptics.error()
         }
+    }
+}
+
+/// Дебаунс обновления списка комнат по событиям сокета (только главный поток).
+@MainActor
+final class CityChatListWake {
+    private var pendingSince: Date?
+    private var lastLoad = Date.distantPast
+
+    func noteEvent() {
+        if pendingSince == nil { pendingSince = Date() }
+    }
+
+    /// Есть событие старше 1 с и прошлая загрузка была не позже, чем 3 с назад.
+    func shouldLoad() -> Bool {
+        guard let s = pendingSince else { return false }
+        let now = Date()
+        return now.timeIntervalSince(s) >= 1.0 && now.timeIntervalSince(lastLoad) >= 3.0
+    }
+
+    func markLoaded() {
+        pendingSince = nil
+        lastLoad = Date()
     }
 }

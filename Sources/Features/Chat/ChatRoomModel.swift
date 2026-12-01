@@ -113,6 +113,11 @@ final class ChatRoomModel: ObservableObject {
     private var wakeRequested = false
     private var lastPollAt = Date.distantPast
 
+    // Мгновенная доставка (Centrifugo): подсказка «есть новое», опрос остаётся страховкой.
+    private var rtTask: Task<Void, Never>?
+    private var rtLive = false
+    private var rtWake = false
+
     // Защита от повторов и подгрузка истории.
     private var pendingOlderCheck = false
     /// Список уже показан пользователю (не @Published). Пока false, onAppear пузырей — артефакт раскладки
@@ -194,6 +199,41 @@ final class ChatRoomModel: ObservableObject {
     }
 
     private var backgroundMs: Int { overview?.backgroundPollMs ?? 30000 }
+
+    /// Страховочный интервал опроса при живом сокете.
+    private var realtimeSafetyMs: Int {
+        let v = overview?.realtimePollMs ?? 0
+        return v > 0 ? v : max(backgroundMs, 20000)
+    }
+
+    /// Запустить сокет города (один на открытую комнату). Нет realtime в overview — ничего не делаем.
+    private func startRealtime() {
+        guard rtTask == nil, let ch = overview?.realtimeChannel, !ch.isEmpty else { return }
+        rtTask = CityChatRealtime.start(
+            channel: ch,
+            onLive: { [weak self] live in self?.realtimeLive(live) },
+            onEvent: { [weak self] ev in self?.realtimeEvent(ev) })
+    }
+
+    private func stopRealtime() {
+        rtTask?.cancel()
+        rtTask = nil
+        rtLive = false
+        rtWake = false
+    }
+
+    private func realtimeLive(_ live: Bool) {
+        rtLive = live
+        // Соединились (или восстановились) — один раз перечитать: могли пропустить события.
+        if live { rtWake = true }
+    }
+
+    private func realtimeEvent(_ ev: CityChatEvent) {
+        guard ev.roomId == roomId else { return }
+        // seq — id последнего сообщения комнаты; не больше курсора — уже всё видели.
+        if ev.seq > 0 && ev.seq <= cursor { return }
+        rtWake = true
+    }
 
     private func setOnline(_ v: Int) {
         if onlineValue != v { onlineValue = v }
@@ -455,7 +495,9 @@ final class ChatRoomModel: ObservableObject {
     func pollLoop() async {
         guard started else { return }
         emptyStreak = 0
+        startRealtime()
         defer {
+            stopRealtime()
             flushRead()
             composer.persistDraftNow()
             saveCache()
@@ -469,6 +511,9 @@ final class ChatRoomModel: ObservableObject {
         var burst = 0
         // fatal (раздел выключен / комнаты нет / нужен вход) — опрос останавливаем: «Повторить» перезапустит.
         while !Task.isCancelled && fatal == nil {
+            // И на каждом круге: overview мог прийти позже старта (вход из кэша), а сокет прежнего
+            // .task мог закрыться только сейчас. guard rtTask == nil — лишних сокетов не будет.
+            startRealtime()
             if Date().timeIntervalSince(overviewAt) > 120 { spawnOverviewRefresh() }
             let outcome = await pollStep()
             var again = false
@@ -541,6 +586,7 @@ final class ChatRoomModel: ObservableObject {
             retryAfterMs = 0
             return ms
         }
+        if rtLive { return max(base, realtimeSafetyMs) }
         var ms = base
         if emptyStreak == 2 {
             ms = max(base, 6000)
@@ -555,10 +601,12 @@ final class ChatRoomModel: ObservableObject {
         wakeRequested = false
         var left = ms
         while left > 0 {
-            let step = min(250, left)
+            let step = min(rtLive ? 100 : 250, left)
             do { try await Task.sleep(nanoseconds: UInt64(step) * 1_000_000) } catch { return false }
             left -= step
             if wakeRequested && Date().timeIntervalSince(lastPollAt) >= 1.5 { break }
+            // Событие сокета: не чаще раза в ~300 мс (пачки событий схлопываются в один опрос).
+            if rtWake && Date().timeIntervalSince(lastPollAt) >= 0.3 { rtWake = false; break }
         }
         wakeRequested = false
         return !Task.isCancelled

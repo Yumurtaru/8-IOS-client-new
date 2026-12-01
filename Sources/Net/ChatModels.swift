@@ -200,6 +200,10 @@ struct ChatOverview {
     var limits = ChatLimits()
     var activePollMs = 3000
     var backgroundPollMs = 30000
+    /// Канал мгновенной доставки (realtime.channel, напр. "chat:3"); nil — старый сервер или выключено.
+    var realtimeChannel: String?
+    /// Страховочный опрос при живом сокете (poll.realtime_ms); 0 — не передан.
+    var realtimePollMs = 0
     var rooms: [ChatRoom] = []
 
     init() {}
@@ -217,6 +221,11 @@ struct ChatOverview {
             if a > 0 { activePollMs = a }
             let b = CityJSON.int(p["background_ms"])
             if b > 0 { backgroundPollMs = b }
+            let rt = CityJSON.int(p["realtime_ms"])
+            if rt > 0 { realtimePollMs = rt }
+        }
+        if let rtd = CityJSON.dict(d["realtime"]), let ch = CityJSON.optStr(rtd["channel"]), !ch.isEmpty {
+            realtimeChannel = ch
         }
         rooms = CityJSON.array(d["rooms"]).map { ChatRoom(json: $0) }.filter { $0.id > 0 }
     }
