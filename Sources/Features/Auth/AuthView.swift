@@ -78,6 +78,7 @@ enum AuthLastUser {
             Cart.shared.clear()
             LodgingPendingStore.clearAll()
             SearchHistoryStore.clear()
+            CityFindHistory.clear()
             RecentStore.clear()
             // Черновик оформления (комментарий, стол, промокод) прежнего
             // человека не должен достаться новому.

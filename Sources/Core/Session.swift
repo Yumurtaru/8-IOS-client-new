@@ -25,6 +25,9 @@ final class Session: ObservableObject {
     @Published var cityName: String? { didSet { UserDefaults.standard.set(cityName, forKey: "cityName") } }
 
     var isLoggedIn: Bool { token != nil }
+    /// Растёт при каждом входе и выходе: экраны кладут его в ключ загрузки, чтобы данные
+    /// прежнего аккаунта (лента «Мой город», лайки, «На проверке») не пережили смену человека.
+    @Published private(set) var accountEpoch = 0
 
     private init() {
         TokenStore.prepareInstall()   // новая установка — стереть вход прежней (Keychain переживает удаление)
@@ -78,6 +81,7 @@ final class Session: ObservableObject {
         signedOutExplicitly = false
         // Вошли — отложенная отвязка push прежнего выхода больше не нужна (иначе отвязала бы нового человека).
         Push.shared.clearPendingUnbind()
+        accountEpoch += 1
         self.token = token
         TokenStore.access = token
         if let r = refresh, !r.isEmpty { TokenStore.refresh = r }
@@ -96,6 +100,7 @@ final class Session: ObservableObject {
         let wasLoggedIn = token != nil
         if clearLocalData { PendingOrderPush.clear() }
         OfflineCache.shared.clearAll()   // списки и профиль прежнего аккаунта не должны пережить выход
+        accountEpoch += 1
         token = nil
         TokenStore.clear()
         CardSecretStore.clear()   // К-57: секрет одноразового QR карты — из Keychain
@@ -127,6 +132,7 @@ final class Session: ObservableObject {
                 // AT-7: неотвеченную бронь жилья прежнего аккаунта не повторяем.
                 LodgingPendingStore.clearAll()
                 SearchHistoryStore.clear()
+                CityFindHistory.clear()
                 RecentStore.clear()
                 // Комментарий к заказу и номер стола прежнего человека (черновик
                 // оформления) не должны подставиться следующему.

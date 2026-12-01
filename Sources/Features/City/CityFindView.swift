@@ -21,6 +21,14 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// Человек нажал, ждём ответа на системный запрос разрешения.
     private var pending = false
     private let manager = CLLocationManager()
+    /// Когда определена последняя точка (не @Published: нужна только экрану при возврате).
+    private(set) var fixedAt: Date?
+
+    /// Точки нет или она старше 2 минут — стоит обновить.
+    var isStale: Bool {
+        guard lat != nil, let t = fixedAt else { return true }
+        return Date().timeIntervalSince(t) > 120
+    }
 
     override init() {
         super.init()
@@ -74,6 +82,7 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let c = locations.last?.coordinate, CLLocationCoordinate2DIsValid(c) else { return }
         lat = c.latitude
         lng = c.longitude
+        fixedAt = Date()
         stamp += 1
     }
 
@@ -89,6 +98,7 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
            CLLocationCoordinate2DIsValid(loc.coordinate) {
             lat = loc.coordinate.latitude
             lng = loc.coordinate.longitude
+            fixedAt = loc.timestamp
             stamp += 1
             return
         }
@@ -205,6 +215,11 @@ enum CityFindHistory {
         UserDefaults.standard.set(list, forKey: key)
         return list
     }
+
+    /// Выход / вход другого человека: чужие запросы не показываем.
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
 }
 
 // MARK: - Экран поиска
@@ -255,6 +270,10 @@ struct CityFindView: View {
     @State private var skipSuggestFor = ""
     /// После брони выдача устарела — обновим при закрытии листа.
     @State private var needRefresh = false
+    /// Город, в котором запущен текущий поиск: подгрузка идёт им же, а не текущим городом сессии.
+    @State private var searchCity: Int?
+    /// Уходила ли в последний поиск точка пользователя (первая точка после поиска перезапускает его).
+    @State private var searchUsedGeo = false
     @FocusState private var focused: Bool
 
     private var trimmed: String { q.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -299,15 +318,9 @@ struct CityFindView: View {
             }
         }
         .task(id: q) { await loadSuggestions() }
-        .onAppear { locator.startIfAllowed() }
-        .onChange(of: locator.stamp) { _ in
-            showSettings = false
-            if wantNear {
-                wantNear = false
-                sort = "near"
-            }
-            if !searchedQ.isEmpty { startSearch() }
-        }
+        .onAppear { if locator.isStale { locator.startIfAllowed() } }
+        .onChange(of: locator.stamp) { _ in locationUpdated() }
+        .onChange(of: session.cityId) { _ in rerun() }
         .onChange(of: locator.deniedStamp) { _ in
             if wantNear {
                 wantNear = false
@@ -385,7 +398,20 @@ struct CityFindView: View {
 
     private func toggleOpenNow() {
         openNow.toggle()
-        if !searchedQ.isEmpty { startSearch() }
+        rerun()
+    }
+
+    /// Пришла новая точка: поиск перезапускаем только для «Рядом» или если первый поиск ушёл без точки.
+    private func locationUpdated() {
+        showSettings = false
+        var force = false
+        if wantNear {
+            wantNear = false
+            sort = "near"
+            force = true
+        }
+        if sort == "near" || !searchUsedGeo { force = true }
+        if force { rerun() }
     }
 
     /// Геолокация запрещена: ведём в настройки приложения.
@@ -419,7 +445,7 @@ struct CityFindView: View {
 
     private func setSort(_ s: String) {
         sort = s
-        if !searchedQ.isEmpty { startSearch() }
+        rerun()
     }
 
     private func nearTapped() {
@@ -538,7 +564,7 @@ struct CityFindView: View {
                 SkeletonBox(radius: YMRadius.card).frame(height: 150)
             }
         } else if let e = error, items.isEmpty {
-            ErrorRetryView(message: e) { startSearch() }
+            ErrorRetryView(message: e) { rerun() }
                 .frame(maxWidth: .infinity).padding(.top, YMSpace.xl)
         } else if searchedQ.isEmpty {
             hint
@@ -598,13 +624,27 @@ struct CityFindView: View {
         .frame(maxWidth: .infinity).padding(.top, YMSpace.xxxl)
     }
 
-    private func startSearch() {
+    /// Новый поиск по тексту из поля (Enter, подсказка, история, скан). saveHistory = false для штрихкодов.
+    private func startSearch(saveHistory: Bool = true) {
         let t = trimmed
         guard t.count >= 2 else { return }
         focused = false
-        searchedQ = t
         suggestions = []
-        history = CityFindHistory.add(t)
+        if saveHistory { history = CityFindHistory.add(t) }
+        beginSearch(t)
+    }
+
+    /// Повтор того же поиска (фильтры, сортировка, точка, город, «Повторить»): по searchedQ, а не по полю —
+    /// поле, фокус и историю не трогаем.
+    private func rerun() {
+        guard searchedQ.count >= 2 else { return }
+        beginSearch(searchedQ)
+    }
+
+    private func beginSearch(_ t: String) {
+        searchedQ = t
+        searchCity = session.cityId
+        searchUsedGeo = hasGeo
         gen += 1
         let myGen = gen
         loading = true
@@ -624,7 +664,7 @@ struct CityFindView: View {
     }
 
     private func runSearch(cursor: String?, myGen: Int) async {
-        if session.cityId == nil {
+        if searchCity == nil {
             error = "Выберите город на главной странице"
             loading = false
             loadingMore = false
@@ -632,7 +672,7 @@ struct CityFindView: View {
         }
         let useSort = (sort == "near" && !hasGeo) ? "relevance" : sort
         do {
-            let page = try await CityAPI.find(q: searchedQ, cityId: session.cityId, lat: locator.lat, lng: locator.lng,
+            let page = try await CityAPI.find(q: searchedQ, cityId: searchCity, lat: locator.lat, lng: locator.lng,
                                               sort: useSort, openNow: openNow, cursor: cursor)
             guard myGen == gen else { return }
             if cursor == nil {
@@ -665,10 +705,16 @@ struct CityFindView: View {
         sheet = nil
     }
 
+    /// Бронь создана: если лист уже закрыт (onDismiss прошёл раньше) — обновляем выдачу сразу.
+    private func reservedDone() {
+        needRefresh = true
+        if sheet == nil { refreshAfterSheet() }
+    }
+
     private func refreshAfterSheet() {
         if needRefresh {
             needRefresh = false
-            if !searchedQ.isEmpty { startSearch() }
+            rerun()
         }
     }
 
@@ -682,7 +728,7 @@ struct CityFindView: View {
         switch s {
         case .reserve(let it):
             CityReserveSheet(item: it, onClose: { closeReserve() }, onNeedLogin: { sheet = .login },
-                             onReserved: { needRefresh = true })
+                             onReserved: { reservedDone() })
         case .login:
             NavigationStack {
                 AuthView(onAuthed: { sheet = nil })
@@ -692,7 +738,8 @@ struct CityFindView: View {
             BarcodeScannerScreen(onCode: { code in
                 skipSuggestFor = code.trimmingCharacters(in: .whitespacesAndNewlines)
                 q = code
-                DispatchQueue.main.async { startSearch() }
+                // Штрихкод в историю запросов не пишем.
+                DispatchQueue.main.async { startSearch(saveHistory: false) }
             })
         }
     }
@@ -811,7 +858,12 @@ struct CityReserveSheet: View {
     /// А5454: потолок одной брони из ответа not_enough_stock (details.available).
     @State private var serverMax: Double? = nil
 
+    /// Сервер ответил invalid_qty: штучный товар с «весовой» единицей — дальше только целые.
+    /// По JSON отличить 5 от 5.0 нельзя (json_encode без PRESERVE_ZERO_FRACTION), поэтому признак выясняем по ответу.
+    @State private var forceInt = false
+
     private var fractional: Bool {
+        if forceInt { return false }
         let u = item.product.unit.lowercased()
         if u == "кг" || u == "kg" || u == "г" || u == "л" { return true }
         if let q = item.qty, q != q.rounded() { return true }
@@ -841,8 +893,11 @@ struct CityReserveSheet: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Закрыть") { onClose() }
+                        .disabled(busy)
                 }
             }
+            // Пока идёт «Бронируем…», лист не закрываем: иначе бронь создастся «в никуда».
+            .interactiveDismissDisabled(busy)
             .onAppear {
                 if !started {
                     started = true
@@ -953,12 +1008,20 @@ struct CityReserveSheet: View {
                         self.error = "Можно забронировать не больше " + CityJSON.qtyText(avail) + " " + item.product.unit
                         key = UUID().uuidString.lowercased()
                     }
+                    else if c.code == "invalid_qty" {
+                        // Сервер считает товар штучным — переключаем на целые и округляем.
+                        forceInt = true
+                        qty = min(maxQty, max(minQty, qty.rounded()))
+                        self.error = c.message
+                        key = UUID().uuidString.lowercased()
+                    }
                     else {
                         // reserve_daily_limit, reserve_blocked и прочие — готовый текст сервера.
                         self.error = c.message
-                        // Окончательный отказ сервера — следующая попытка с новым ключом.
-                        // 409 «занято» и 5xx — исход мог не записаться: ключ оставляем прежним.
-                        if c.status >= 400 && c.status < 500 && c.status != 409 { key = UUID().uuidString.lowercased() }
+                        // Окончательный отказ сервера — следующая попытка с новым ключом
+                        // (в т.ч. 409 idempotency_conflict). Ключ оставляем только при «busy», 5xx и обрыве:
+                        // там исход мог записаться.
+                        if c.status >= 400 && c.status < 500 && c.code != "busy" { key = UUID().uuidString.lowercased() }
                     }
                 } else {
                     // Исход неизвестен (нет связи) — повтор пойдёт с тем же ключом.
@@ -1031,6 +1094,7 @@ struct CityReserveSheet: View {
 
 struct CityMyReservationsView: View {
     @ObservedObject private var session = Session.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var list: [CityReservation]?
     @State private var error: String?
     @State private var cancelId: Int?
@@ -1054,6 +1118,10 @@ struct CityMyReservationsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: session.isLoggedIn) { await load() }
         .refreshable { await load() }
+        .onChange(of: scenePhase) { phase in
+            // Вернулись в приложение: брони могли истечь, пока оно было свёрнуто.
+            if phase == .active { Task { await load() } }
+        }
         .errorToast($toast)
         .confirmationDialog("Отменить бронь?",
                             isPresented: Binding(get: { askCancel != nil }, set: { if !$0 { askCancel = nil } }),
@@ -1123,8 +1191,11 @@ struct CityMyReservationsView: View {
                     .background(statusColor(r.status).opacity(0.16), in: Capsule())
             }
             if r.status == "reserved" {
-                Text(holdLine(r))
-                    .font(YMFont.body).foregroundStyle(YMColor.text)
+                // Раз в минуту пересчитываем подпись: «До 18:40» сменится на «Истекает» без перезапроса.
+                TimelineView(.periodic(from: Date(), by: 60)) { _ in
+                    Text(holdLine(r))
+                        .font(YMFont.body).foregroundStyle(YMColor.text)
+                }
                 HStack(spacing: 8) {
                     Button { CityMaps.route(to: r.shop) } label: { Text("Как дойти") }
                         .buttonStyle(YMSecondaryButtonStyle())
