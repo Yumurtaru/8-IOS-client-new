@@ -62,6 +62,8 @@ struct CityChatBubbleInfo: Equatable {
     var highlighted = false
     /// Писать можно (нет блокирующей плашки): иначе скрыты «Ответить» / «Изменить», свайп выключен.
     var canReply = true
+    /// Реакции можно ставить (нет запрета писать от модератора / 403 на реакцию): иначе чипы не нажимаются.
+    var canReact = true
 }
 
 enum CityChatRow: Identifiable {
@@ -337,6 +339,7 @@ struct CityChatBubble: View, Equatable {
                     .overlay(Capsule().strokeBorder(r.mine ? YMColor.accent : YMColor.hairline, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .disabled(!info.canReact)
             .accessibilityLabel(reactionLabel(r))
         }
     }

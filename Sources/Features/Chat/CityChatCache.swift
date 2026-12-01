@@ -74,11 +74,17 @@ final class CityChatCache: @unchecked Sendable {
         return e.overview
     }
 
-    func putOverview(_ o: ChatOverview) {
-        lock.lock(); defer { lock.unlock() }
+    /// fromServer — обзор только что пришёл с сервера (не копия из памяти экрана с правками).
+    func putOverview(_ o: ChatOverview, fromServer: Bool = false) {
+        lock.lock()
         let e = OverviewEntry(overview: o, savedAt: Date())
         if o.cityId > 0 { overviews[o.cityId] = e }
         lastOverview = e
+        lock.unlock()
+        // П-93: снимок беззвучных комнат (для push в открытом приложении) и чистка записей запасного пути —
+        // только по свежему ответу сервера: в копии экрана уровень мог устареть и стёр бы живую запись.
+        // Вне замка кэша: у хранилища свой.
+        if fromServer { CityChatMuteStore.shared.applyOverview(o) }
     }
 
     /// После markRead: счётчик непрочитанного комнаты в закэшированных overview (список комнат подхватит).

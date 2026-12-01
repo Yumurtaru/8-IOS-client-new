@@ -126,6 +126,12 @@ struct CityChatMessage: Identifiable, Hashable {
     var editUntil: String?
     /// П-90: текст своего скрытого / отклонённого сообщения — «Изменить и отправить снова».
     var draftText: String?
+    /// Подпись серой плашки своего скрытого: текст сервера, а если его нет (фоновая проверка ИИ
+    /// прислала только hidden + draft_text) — «Не прошло проверку».
+    var rejectedLabel: String {
+        let s = (statusText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? "Не прошло проверку" : s
+    }
     /// Считаются один раз при разборе (пузырь не форматирует дату при каждой перерисовке):
     /// «16:40» / «01.12 16:40» и ключ дня «2026-12-01» для разделителей дат.
     var timeLabel = ""
@@ -161,7 +167,11 @@ struct CityChatMessage: Identifiable, Hashable {
     /// Сообщение надо убрать у себя: удалено, скрыто или текста нет.
     var isGone: Bool { !isRejectedMine && (status == "deleted" || status == "hidden" || text == nil) }
     /// Своё сообщение, не прошедшее проверку / скрытое: показываем серой плашкой со status_text.
-    var isRejectedMine: Bool { mine && status == "hidden" && !(statusText ?? "").isEmpty }
+    /// Решение сайта (П-92): ИИ проверяет в фоне и присылает своё hidden с draft_text — без status_text
+    /// оно не должно исчезать молча, поэтому плашка и при одном draft_text.
+    var isRejectedMine: Bool {
+        mine && status == "hidden" && (!(statusText ?? "").isEmpty || !(draftText ?? "").isEmpty)
+    }
 }
 
 struct ChatLastMessage: Hashable {
@@ -196,6 +206,11 @@ struct ChatRoom: Identifiable, Hashable {
     var slowModeLeftSec = 0
     /// П-90: "all" | "mentions" | "none"; по умолчанию "mentions".
     var notifyLevel = "mentions"
+    /// П-93: беззвучный режим от сервера (ISO или nil / навсегда). notifyMuteKnown — ключи пришли
+    /// (новый сервер); нет ключей — старый сервер, работает локальная запись (CityChatMuteStore).
+    var notifyMuteUntil: String?
+    var notifyMuteForever = false
+    var notifyMuteKnown = false
 
     init() {}
     init(json d: [String: Any]) {
@@ -215,6 +230,9 @@ struct ChatRoom: Identifiable, Hashable {
         canWrite = JSONLenient.bool(d["can_write"]) ?? true
         slowModeLeftSec = max(0, CityJSON.int(d["slow_mode_left_sec"]))
         if let n = CityJSON.optStr(d["notify_level"]), ChatRoom.notifyLevels.contains(n) { notifyLevel = n }
+        notifyMuteKnown = d["notify_mute_until"] != nil || d["notify_mute_forever"] != nil
+        notifyMuteUntil = CityJSON.optStr(d["notify_mute_until"])
+        notifyMuteForever = CityJSON.bool(d["notify_mute_forever"])
     }
 
     static let notifyLevels = ["all", "mentions", "none"]
@@ -278,11 +296,14 @@ struct ChatOverview {
     var rooms: [ChatRoom] = []
     /// П-90: непрочитанное по всем комнатам (unread_total); 0 — нет поля.
     var unreadTotal = 0
+    /// П-93: непрочитанное без беззвучных комнат (unread_total_audible, для значка); nil — старый сервер.
+    var unreadTotalAudible: Int?
 
     init() {}
     init(json d: [String: Any]) {
         cityId = CityJSON.int(d["city_id"])
         unreadTotal = max(0, CityJSON.int(d["unread_total"]))
+        if let a = CityJSON.optInt(d["unread_total_audible"]) { unreadTotalAudible = max(0, a) }
         if let r = CityJSON.dict(d["rules"]) {
             rulesVersion = max(1, CityJSON.int(r["version"]))
             rulesText = CityJSON.str(r["text"])
@@ -358,6 +379,10 @@ struct CityChatRoomState: Equatable {
     var canWrite: Bool?
     var mutedUntil: String?
     var mutedKnown = false
+    /// П-93: беззвучный режим комнаты (не путать с mutedUntil — это бан модератора).
+    var notifyMuteKnown = false
+    var notifyMuteUntil: String?
+    var notifyMuteForever = false
 
     init(json d: [String: Any]) {
         pinnedKnown = d["pinned_message_id"] != nil
@@ -368,6 +393,25 @@ struct CityChatRoomState: Equatable {
         canWrite = JSONLenient.bool(d["can_write"])
         mutedKnown = d["muted_until"] != nil
         mutedUntil = CityJSON.optStr(d["muted_until"])
+        notifyMuteKnown = d["notify_mute_until"] != nil || d["notify_mute_forever"] != nil
+        notifyMuteUntil = CityJSON.optStr(d["notify_mute_until"])
+        notifyMuteForever = CityJSON.bool(d["notify_mute_forever"])
+    }
+}
+
+/// П-93: ответ POST rooms/{id}/notify с mute. serverMode — сервер знает беззвучный режим (ключи есть в ответе);
+/// нет ключей — старый сервер, клиент идёт запасным путём (CityChatMuteSync).
+struct CityChatMuteReply {
+    var serverMode = false
+    var until: String?
+    var forever = false
+    var level: String?
+
+    init(json d: [String: Any]) {
+        serverMode = d["notify_mute_until"] != nil || d["notify_mute_forever"] != nil
+        until = CityJSON.optStr(d["notify_mute_until"])
+        forever = CityJSON.bool(d["notify_mute_forever"])
+        if let l = CityJSON.optStr(d["level"]), ChatRoom.notifyLevels.contains(l) { level = l }
     }
 }
 

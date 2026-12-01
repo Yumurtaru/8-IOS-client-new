@@ -139,6 +139,11 @@ struct CartValidateLine: Decodable {
     @LenientDecimal var retailLinePrice: Decimal?
     /// К-56: сколько порций осталось (nil — не ограничено / старый сервер).
     @LenientInt var portionsLeft: Int?
+    /// Остаток не покрывает строку (сервер: stock_left, уже с учётом других строк того же
+    /// товара в корзине; 0 — нет совсем). Есть только у такой строки, available тогда false.
+    @LenientDouble var stockLeft: Double?
+    /// true — строка не проходит по остатку (stock_left или portions_left). Нет ключа — nil.
+    @LenientBool var outOfStock: Bool?
     /// Название обязательной группы добавок, где выбор не сделан (сервер: mods_missing). Нет — nil.
     @LenientText var modsMissing: String?
 }

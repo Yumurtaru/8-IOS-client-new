@@ -78,12 +78,16 @@ struct SubstitutionPickerBlock: View {
 struct DishCommentField: View {
     static let maxLength = 200
     @Binding var text: String
+    /// stab №6: ключ строки корзины — поле в общем фокусе экрана (панель сжимается до «Готово»).
+    let lineKey: String
+    var focus: FocusState<CheckoutView.Field?>.Binding
     @State private var open = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: YMSpace.xs) {
             if open || !text.isEmpty {
                 TextField("Комментарий к блюду", text: $text)
+                    .focused(focus, equals: .dish(lineKey))
                     .font(YMFont.callout)
                     .padding(.horizontal, YMSpace.md).padding(.vertical, 8)
                     .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -163,6 +167,8 @@ struct TipPickerBlock: View {
     @Binding var choice: String
     @Binding var custom: String
     let invalid: Bool
+    /// stab №6: «Своя сумма» — в общем фокусе экрана (у decimalPad нет клавиши «Скрыть»).
+    var focus: FocusState<CheckoutView.Field?>.Binding
 
     private func label(_ p: Int) -> String { p == 0 ? "Без чаевых" : "\(p) ₽" }
 
@@ -174,6 +180,7 @@ struct TipPickerBlock: View {
             }
             if choice == TipLogic.customKey {
                 TextField("Сумма, ₽ (до 100 000)", text: $custom)
+                    .focused(focus, equals: .tip)
                     .keyboardType(.decimalPad)
                     .font(YMFont.body)
                     .padding(.horizontal, YMSpace.md).padding(.vertical, 10)
@@ -230,5 +237,50 @@ struct ItemSubstitutionMenu: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Цикл покупки 01.12: фон при отправке заказа, пометки строк
+
+/// stab №4: фоновое время iOS на отправку заказа. Нажал «Оформить» и сразу
+/// заблокировал телефон — без этого iOS приостанавливала приложение, запрос
+/// обрывался, и человек видел «не знаем, оформился ли заказ». end() — в обеих
+/// ветках ответа и по истечении времени (иначе iOS завершит приложение).
+@MainActor
+final class CheckoutBgTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+/// checkout №4: пометка под позицией оформления по сверке строк (POST api/cart/validate).
+/// Паритет с Android: «осталось N порций» — только при малом остатке (до 10).
+enum CheckoutLineIssue {
+    static func text(available: Bool?, portionsLeft: Int?) -> String? {
+        if let n = portionsLeft, n >= 0, n <= 10 {
+            return n == 0 ? "Порции закончились" : "Осталось \(n) \(portionsWord(n))"
+        }
+        if available == false { return "Нет в наличии — уберите из заказа в корзине" }
+        return nil
+    }
+
+    /// «1 порция / 2 порции / 5 порций».
+    static func portionsWord(_ n: Int) -> String {
+        let m100 = n % 100
+        let m10 = n % 10
+        if m100 >= 11 && m100 <= 14 { return "порций" }
+        if m10 == 1 { return "порция" }
+        if m10 >= 2 && m10 <= 4 { return "порции" }
+        return "порций"
     }
 }

@@ -533,6 +533,13 @@ struct LodgingUnitView: View {
             Text(LodgingText.unitPlace(unit, shop: vm.data?.shop))
                 .font(YMFont.caption)
                 .foregroundStyle(YMColor.muted)
+            // Решение сайта (П-92): частный дом — до подтверждённой брони адрес приблизительный.
+            if vm.data?.isAddressApprox == true {
+                Label(LodgingText.approxAddressNote, systemImage: "mappin.circle")
+                    .font(YMFont.caption)
+                    .foregroundStyle(YMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let sh = vm.data?.shop, let sl = sh.slug, !sl.isEmpty {
                 Button(sh.name ?? "Организация") { go(.org(sl)) }
                     .font(YMFont.subhead)

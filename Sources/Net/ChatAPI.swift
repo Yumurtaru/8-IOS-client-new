@@ -79,6 +79,15 @@ enum ChatAPI {
         return ChatRoom.notifyLevels.contains(got) ? got : level
     }
 
+    /// П-93: беззвучный режим комнаты — mute "1h" | "1d" | "forever" | "off" (время считает сервер, level не меняется).
+    /// Старый сервер mute не знает и без level отвечает 422 — тогда вызывающий идёт запасным путём (CityChatMuteSync).
+    static func setNotifyMute(roomId: Int, cityId: Int?, mute: String) async throws -> CityChatMuteReply {
+        var b = cityBody(cityId)
+        b["mute"] = mute
+        let r = try await CityAPI.call("POST", "api/v1/chat/rooms/\(roomId)/notify", body: b)
+        return CityChatMuteReply(json: r.data)
+    }
+
     /// Скрытые мной жители.
     static func blocked() async throws -> [CityChatPerson] {
         let r = try await CityAPI.call("GET", "api/v1/chat/blocked")

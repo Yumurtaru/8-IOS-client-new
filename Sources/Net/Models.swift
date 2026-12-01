@@ -388,6 +388,10 @@ struct ShopDetail: Codable, Identifiable {
     /// читаем оба написания (statusLabel: `is24H ?? is24h`). Сверка моделей отметит одно из них — это ожидаемо.
     @LenientBool var is24H: Bool?
     var opensAtLabel: String?
+    /// П-92 №3 (аддитивно, если сервер пришлёт): город заведения — новый адрес на
+    /// оформлении создаётся в нём, а не в городе шапки. Нет полей — город шапки, как раньше.
+    @LenientInt var cityId: Int?
+    var cityName: String?
 }
 /// День графика заведения: open/close — "HH:MM[:SS]" или nil (часы не заданы).
 struct ScheduleDay: Codable, Hashable {
@@ -436,6 +440,9 @@ struct AddrSuggest: Codable, Identifiable {
     let house: String?
     @LenientDouble var lat: Double?
     @LenientDouble var lng: Double?
+    /// П-92 №4 (аддитивно, если сервер пришлёт): house | street | city — до чего точна точка.
+    /// Не "house" — точку как точку дома не берём. Нет поля — как раньше.
+    var precision: String? = nil
     var id: String { value ?? "" }
 }
 struct ShopHour: Codable, Hashable, Identifiable {
@@ -653,6 +660,9 @@ struct OrderItem: Codable, Identifiable {
     /// П-72 п.4: выбор клиента для позиции (similar | call | remove) и замена магазина.
     @LenientText var substitution: String?
     @LenientObject var substitute: OrderSubstitute?
+    /// Сумма строки (items[].sum, строкой «1000.00», OrderEdit::items). nil — старый
+    /// сервер: экран считает цена × количество.
+    @LenientDecimal var sum: Decimal?
 
     // Ключи камелкейсом: декодер работает с .convertFromSnakeCase, он уже
     // превратил product_id → productId. Явно переименовываем только id → lineId.
@@ -661,6 +671,7 @@ struct OrderItem: Codable, Identifiable {
         case productId, name, qty, qtyOrdered, price, unit
         case returnQty, returnPendingQty, returnableQty
         case comment, substitution, substitute, qtyStep
+        case sum
     }
 
     var id: Int { lineId ?? ((productId ?? 0) &* 100000 &+ qtyRoundedSafe) }
@@ -712,6 +723,9 @@ struct OrderDetail: Codable, Identifiable {
     let deliveryType: String?; let paymentType: String?; let address: String?
     /// pending | paid | … — чтобы не показывать «Оплатить» у оплаченного заказа.
     let paymentStatus: String?
+    /// Можно ли оплатить заказ онлайн (can_pay_online, если сервер начнёт слать). nil — старый
+    /// сервер: экран решает по payment_type/payment_status и статусу заказа, как раньше.
+    @LenientBool var canPayOnline: Bool?
     let createdAt: String?; let shopName: String?; let items: [OrderItem]?
     @LenientDecimal var subtotal: Decimal?; @LenientDecimal var deliveryPrice: Decimal?; @LenientDecimal var serviceFee: Decimal?
     @LenientDecimal var tip: Decimal?; @LenientDecimal var discount: Decimal?; let promoCode: String?

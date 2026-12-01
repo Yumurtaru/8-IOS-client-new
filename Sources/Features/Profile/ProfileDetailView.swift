@@ -12,6 +12,7 @@
 //  ПРИВЯЗКА К API (как в старом AddressesView):
 //    • GET    api/v1/profile/addresses          → [Address]
 //    • POST   api/v1/profile/addresses          ← AddressBody (создание)
+//    • PUT    api/v1/profile/addresses/{id}     (правка, «Сделать основным» — is_default)
 //    • DELETE api/v1/profile/addresses/{id}     (удаление)
 //    • GET    api/address/suggest?q=            → [AddrSuggest] (Dadata-прокси)
 //  Записи (bookings):
@@ -38,6 +39,10 @@ struct AddressesView: View {
     /// Адреса, которые уже удаляются: двойной выбор «Удалить» слал второй
     /// DELETE, тот отвечал 404, и после удачного удаления всплывала ошибка.
     @State private var deletingIds = Set<Int>()
+    /// Адрес в форме правки (общая форма AddressFormView, как на оформлении).
+    @State private var editing: Address?
+    /// «Сделать основным» не прошло.
+    @State private var defaultError: String?
 
     var body: some View {
         ScrollView {
@@ -57,9 +62,10 @@ struct AddressesView: View {
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                     }
                     ForEach(Array(items.enumerated()), id: \.element.id) { _, a in
-                        // «Изменить» убран: у пункта не было экрана правки, нажатие
-                        // ничего не делало. Поменять адрес — удалить и добавить.
+                        // П-92 / решение владельца №2: правка (PUT) и «Сделать основным».
                         AddressCard(address: a,
+                                    onEdit: { editing = a },
+                                    onMakeDefault: a.isDefaultBool ? nil : { makeDefaultTapped(a) },
                                     onDelete: { addressToDelete = a })
                     }
                 }
@@ -72,7 +78,14 @@ struct AddressesView: View {
         .background(YMColor.bg.ignoresSafeArea())
         .navigationTitle("Адреса доставки")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showAdd, onDismiss: { Task { await load() } }) { AddAddressView() }
+        .sheet(isPresented: $showAdd, onDismiss: { Task { await load() } }) {
+            AddressFormView(mode: .create, cityName: Session.shared.cityName ?? "",
+                            cityId: Session.shared.cityId, pointRule: .warn) { _ in }
+        }
+        .sheet(item: $editing, onDismiss: { Task { await load() } }) { a in
+            AddressFormView(mode: .edit(a), cityName: Session.shared.cityName ?? "",
+                            cityId: Session.shared.cityId, pointRule: .warn) { _ in }
+        }
         .task { await load() }
         .alert("Удалить адрес?", isPresented: Binding(
             get: { addressToDelete != nil }, set: { if !$0 { addressToDelete = nil } }
@@ -88,6 +101,31 @@ struct AddressesView: View {
         )) {
             Button("Понятно", role: .cancel) { deleteError = nil }
         } message: { Text(deleteError ?? "") }
+        .alert("Не удалось сделать основным", isPresented: Binding(
+            get: { defaultError != nil }, set: { if !$0 { defaultError = nil } }
+        )) {
+            Button("Понятно", role: .cancel) { defaultError = nil }
+        } message: { Text(defaultError ?? "") }
+    }
+
+    private func makeDefaultTapped(_ a: Address) {
+        Haptics.light()
+        let job: Task<Void, Never> = Task { @MainActor in await makeDefault(a) }
+        _ = job
+    }
+
+    @MainActor private func makeDefault(_ a: Address) async {
+        do {
+            try await AddressAPI.makeDefault(a.id)
+            await load()
+        } catch {
+            if (error as? APIError)?.rejectStatus == 404 {
+                // Адрес уже удалён в другом месте — просто перечитываем список.
+                await load()
+                return
+            }
+            defaultError = (error as? LocalizedError)?.errorDescription ?? "Попробуйте ещё раз"
+        }
     }
 
     /// П-25 №6: сервер хранит не больше 50 адресов — на пределе вместо кнопки
@@ -169,6 +207,7 @@ struct AddressesView: View {
 private struct AddressCard: View {
     let address: Address
     var onEdit: (() -> Void)? = nil
+    var onMakeDefault: (() -> Void)? = nil
     var onDelete: () -> Void = {}
 
     private var isMain: Bool { address.isDefaultBool }
@@ -215,6 +254,9 @@ private struct AddressCard: View {
                 if let onEdit {
                     Button { onEdit() } label: { Label("Изменить", systemImage: "pencil") }
                 }
+                if let onMakeDefault {
+                    Button { onMakeDefault() } label: { Label("Сделать основным", systemImage: "star") }
+                }
                 Button(role: .destructive) { onDelete() } label: { Label("Удалить", systemImage: "trash") }
             } label: {
                 Image(systemName: "ellipsis")
@@ -231,166 +273,16 @@ private struct AddressCard: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title)\(isMain ? ", основной" : ""), \(address.display)")
-    }
-}
-
-/// Тело создания адреса (POST api/v1/profile/addresses). camelCase → snake_case автоматически.
-private struct AddressBody: Encodable {
-    let label: String
-    let city: String?
-    let street: String
-    let house: String?
-    let apartment: String?
-    let entrance: String?
-    let floor: String?
-    let intercom: String?
-    let lat: Double?
-    let lng: Double?
-}
-
-/// Добавление адреса: живые подсказки Dadata (api/address/suggest), валидация координат.
-private struct AddAddressView: View {
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var label = "Дом"
-    @State private var street = ""
-    @State private var house = ""
-    @State private var apartment = ""
-    @State private var entrance = ""
-    @State private var floor = ""
-    @State private var intercom = ""
-    @State private var lat: Double?
-    @State private var lng: Double?
-    /// Адрес выбран из подсказки (даже если у неё нет координат).
-    @State private var picked = false
-    @State private var suggestions: [AddrSuggest] = []
-    @State private var suggestTask: Task<Void, Never>?
-    @State private var suppress = false
-    @State private var needHouse = false
-    @FocusState private var streetFocused: Bool
-    @State private var saving = false
-    @State private var error: String?
-
-    private var cityName: String { Session.shared.cityName ?? "" }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                // П-25 №6: пределы полей адреса — как хранит сервер (лишнее он режет молча).
-                Section { TextField("Название (Дом, Работа…)", text: $label).ymMaxLength($label, 100) }
-                Section("Адрес") {
-                    if !cityName.isEmpty {
-                        HStack { Text("Город"); Spacer(); Text(cityName).foregroundStyle(YMColor.muted) }
-                    }
-                    TextField("Улица и дом", text: $street)
-                        .focused($streetFocused)
-                        .onChange(of: street) { v in scheduleSuggest(v) }
-                        .onChange(of: streetFocused) { f in if !f { suggestions = [] } }
-                        .ymMaxLength($street, 190)
-                    if streetFocused && !suggestions.isEmpty {
-                        AddressSuggestRows(items: suggestions) { s in pick(s) }
-                    }
-                    if needHouse {
-                        Text("Укажите номер дома").font(YMFont.caption).foregroundStyle(YMColor.muted)
-                    }
-                    TextField("Дом", text: $house).ymMaxLength($house, 30)
-                    TextField("Квартира (по желанию)", text: $apartment).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($apartment, 30)
-                    TextField("Подъезд (по желанию)", text: $entrance).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($entrance, 20)
-                    TextField("Этаж (по желанию)", text: $floor).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($floor, 20)
-                    TextField("Домофон (по желанию)", text: $intercom).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($intercom, 50)
-                }
-                if let e = error { Text(e).foregroundStyle(YMColor.statusCancel).font(YMFont.caption) }
-                Section {
-                    Button(action: save) {
-                        HStack { Spacer()
-                            if saving { ProgressView() } else { Text("Сохранить").font(YMFont.golos(17, .bold, relativeTo: .body)) }
-                            Spacer() }
-                    }
-                    .disabled(saving)
-                }
-            }
-            .navigationTitle("Новый адрес")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() }.disabled(saving) } }
-        }
-        .tint(YMColor.accent)
-        // Пока адрес сохраняется, окно не закрывается: закрытое смахиванием
-        // перечитывало список раньше ответа — адреса в нём не было, и его
-        // добавляли второй раз (дубль), а ошибка сохранения терялась.
-        .interactiveDismissDisabled(saving)
-    }
-
-    private func scheduleSuggest(_ text: String) {
-        suggestTask?.cancel()
-        if suppress { suppress = false; suggestions = []; return }
-        // Улицу правят руками — координаты прежней подсказки больше не её.
-        // Раньше адрес сохранялся с новой улицей и старой точкой: зона, цена
-        // доставки и точка для курьера были от другого адреса.
-        lat = nil; lng = nil; picked = false; needHouse = false
-        let q = text.trimmingCharacters(in: .whitespaces)
-        guard q.count >= 3 else { suggestions = []; return }
-        let query = cityName.isEmpty ? q : "\(cityName), \(q)"
-        suggestTask = Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            if Task.isCancelled { return }
-            let res: [AddrSuggest] = await AddressSuggestService.shared.fetch(query) ?? []
-            if Task.isCancelled { return }
-            await MainActor.run { suggestions = res }
-        }
-    }
-    private func pick(_ s: AddrSuggest) {
-        // Флаг «не искать» ставим, только если улица реально сменится: иначе
-        // onChange не срабатывал, флаг оставался взведённым, и следующая ручная
-        // правка улицы не сбрасывала координаты подсказки (адрес уходил с
-        // точкой другого дома). Запоздавший ответ подсказок тоже гасим.
-        suggestTask?.cancel()
-        let newStreet = s.street ?? street
-        suppress = newStreet != street
-        street = newStreet
-        if let h = s.house, !h.isEmpty { house = h }
-        lat = s.lat; lng = s.lng; picked = true
-        suggestions = []
-        needHouse = s.house?.isEmpty ?? true
-        streetFocused = true
-    }
-    private func save() {
-        // Двойное нажатие до перерисовки кнопки сохраняло адрес дважды.
-        guard !saving else { return }
-        if street.trimmingCharacters(in: .whitespaces).isEmpty { error = "Укажите улицу и дом"; return }
-        // Подсказка Dadata бывает без координат (улица, новый дом): раньше её выбор
-        // всё равно отвечал «Выберите адрес из подсказок». Сервер сам находит точку
-        // по тексту адреса, если координат нет (POST profile/addresses, api_v1.php).
-        if !picked && (lat == nil || lng == nil) { error = "Выберите адрес из подсказок"; return }
-        saving = true; error = nil
-        let body = AddressBody(label: label,
-                               city: cityName.isEmpty ? nil : cityName,
-                               street: street,
-                               house: house.isEmpty ? nil : house,
-                               apartment: apartment.isEmpty ? nil : apartment,
-                               entrance: entrance.isEmpty ? nil : entrance,
-                               floor: floor.isEmpty ? nil : floor,
-                               intercom: intercom.isEmpty ? nil : intercom,
-                               lat: lat, lng: lng)
-        Task {
-            // Раньше ошибка (лимит 50 адресов, нет сети) глушилась, а окно
-            // закрывалось так, будто адрес сохранён.
-            do {
-                // П-27.14: ключ повтора — повтор после обрыва связи не создаёт второй адрес.
-                try await API.shared.postVoid("api/v1/profile/addresses", body: body, retryKey: true)
-                await MainActor.run { Haptics.success(); dismiss() }
-            } catch {
-                await MainActor.run {
-                    saving = false
-                    self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось сохранить адрес"
-                }
-            }
+        // Карточка читается одним элементом — пункты меню «…» доступны VoiceOver как действия.
+        .accessibilityActions {
+            if let onEdit { Button("Изменить") { onEdit() } }
+            if let onMakeDefault { Button("Сделать основным") { onMakeDefault() } }
+            Button("Удалить") { onDelete() }
         }
     }
 }
+
+// Форма нового адреса и правки — общая с оформлением: Features/Address/AddressFormView.swift.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MARK: - МОИ ЗАПИСИ (bookings)

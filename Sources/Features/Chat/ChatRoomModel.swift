@@ -188,6 +188,11 @@ final class ChatRoomModel: ObservableObject {
     private var reactionBusy = Set<String>()
     private var deleting = Set<Int>()
     private var committingEdit = false
+    /// П-93: идёт запрос «без звука» / «включить звук» (повторный выбор в меню игнорируется).
+    @Published private(set) var muteBusy = false
+    /// Решение сайта (П-92): реакцию отклонили 403 (запрет писать) — кнопки реакций прячем до снятия запрета.
+    @Published private(set) var reactBanned = false
+    private var muteRestoreTask: Task<Void, Never>?
 
     /// overviewFetchedAt — когда переданный overview получен с сервера (из кэша — .distantPast / nil):
     /// от этого считается «устарел» (mute, правила, лимиты), а не от момента входа в комнату.
@@ -288,6 +293,9 @@ final class ChatRoomModel: ObservableObject {
         countersPending = false
         mentionTask?.cancel(); mentionTask = nil
         jumping = false
+        muteRestoreTask?.cancel(); muteRestoreTask = nil
+        muteBusy = false
+        reactBanned = false
         composer.resetForAccount(roomId: roomId, cityKey: cacheCityKey)
         return true
     }
@@ -297,6 +305,19 @@ final class ChatRoomModel: ObservableObject {
     var me: ChatMe { overview?.me ?? ChatMe() }
     var limits: ChatLimits { overview?.limits ?? ChatLimits() }
     var isAdmin: Bool { me.isAdmin }
+
+    /// П-93: беззвучный режим комнаты сейчас (сервер или локальная запись запасного пути).
+    var muteState: CityChatMuteState { CityChatMuteStore.shared.state(room: room, cityId: cityId ?? cacheCityKey) }
+    /// «Без звука до 18:40» / «Без звука»; nil — звук включён.
+    var muteLabel: String? { CityChatMuteLogic.label(muteState) }
+
+    /// Реакции можно ставить: нет бана модератора (me.code muted / muted_until) и сервер не отказал 403.
+    /// can_write == false по другим причинам (новый аккаунт, правила) реакции сейчас не запрещает — не прячем.
+    var canReact: Bool {
+        if isAdmin { return true }
+        if reactBanned { return false }
+        return !(me.code == "muted" || me.mutedUntil != nil)
+    }
 
     var online: Int { onlineValue }
 
@@ -464,7 +485,9 @@ final class ChatRoomModel: ObservableObject {
         }
         if fresh {
             overviewAt = Date()
-            if ownsSession { CityChatCache.shared.putOverview(o) }
+            if ownsSession { CityChatCache.shared.putOverview(o, fromServer: true) }
+            // Свежий обзор: писать снова можно — запрет реакций (после 403) снят.
+            if reactBanned && o.me.canWrite { reactBanned = false }
         }
         if ChatLive.roomId == roomId, o.cityId > 0 { ChatLive.cityId = o.cityId }
     }
@@ -844,6 +867,7 @@ final class ChatRoomModel: ObservableObject {
             // .task мог закрыться только сейчас. guard rtTask == nil — лишних сокетов не будет.
             startRealtime()
             if Date().timeIntervalSince(overviewAt) > 120 { spawnOverviewRefresh() }
+            restoreMuteIfDue()
             let outcome = await pollStep()
             resumeFresh = false
             var again = false
@@ -922,6 +946,16 @@ final class ChatRoomModel: ObservableObject {
         if let sm = s.slowModeSec { r.slowModeSec = sm }
         if let cw = s.canWrite { r.canWrite = cw }
         r.slowModeLeftSec = s.slowModeLeftSec
+        // П-93: беззвучный режим, поставленный на другом телефоне / сайте.
+        if s.notifyMuteKnown {
+            r.notifyMuteKnown = true
+            r.notifyMuteUntil = s.notifyMuteUntil
+            r.notifyMuteForever = s.notifyMuteForever
+            if ownsSession {
+                CityChatMuteStore.shared.applyServer(roomId: roomId, cityId: cityId ?? cacheCityKey,
+                                                     forever: s.notifyMuteForever, until: s.notifyMuteUntil)
+            }
+        }
         setRoom(r)
         applySlowLeft(s.slowModeLeftSec)
         if s.pinnedKnown {
@@ -1589,6 +1623,18 @@ final class ChatRoomModel: ObservableObject {
             do {
                 let upd = try await ChatAPI.react(id: mid, emoji: emoji, on: on)
                 messages = ChatLogic.upsert(messages, [upd])
+            } catch let e as CityError where e.status == 403 {
+                // Решение сайта (П-92): житель с запретом писать — реакция 403. Откат, понятный текст,
+                // кнопки реакций прячем; обзор перечитать (бан в me — поле ввода тоже закроется).
+                if let i = messages.firstIndex(where: { $0.id == mid }) { messages[i].reactions = before }
+                if e.isRulesNotAccepted {
+                    overview?.rulesAccepted = false
+                    sheet = .rules
+                } else {
+                    reactBanned = true
+                    toast = e.isMuted || e.code.isEmpty ? "Вам временно запрещено писать в чат" : e.message
+                    refreshOverviewThrottled()
+                }
             } catch {
                 if let i = messages.firstIndex(where: { $0.id == mid }) { messages[i].reactions = before }
                 toast = CityAPI.message(error)
@@ -1697,6 +1743,8 @@ final class ChatRoomModel: ObservableObject {
                 let got = try await ChatAPI.setNotify(roomId: roomId, cityId: cityId, level: level)
                 guard ep == epoch else { return }
                 room.notifyLevel = got
+                // П-93: уровень выбран руками — беззвучный запасного пути (он держался на "none") снят.
+                if ownsSession { CityChatMuteStore.shared.removeLocal(roomId: roomId, cityId: cityId ?? cacheCityKey) }
                 if let i = overview?.rooms.firstIndex(where: { $0.id == roomId }) { overview?.rooms[i].notifyLevel = got }
                 if let o = overview, ownsSession { CityChatCache.shared.putOverview(o) }
                 toast = "Уведомления: \(ChatRoomModel.notifyTitle(got))"
@@ -1706,6 +1754,54 @@ final class ChatRoomModel: ObservableObject {
                 toast = CityAPI.message(error)
             }
         }
+    }
+
+    /// П-93: «Без звука на 1 час / 1 день / навсегда», «Включить звук». Сервер знает mute — его время;
+    /// старый сервер — запасной путь (level none + локальный срок). Ошибка — экран как был, текст причины.
+    func setMute(_ choice: CityChatMuteChoice) {
+        guard !muteBusy, ownsSession else { return }
+        muteBusy = true
+        let ep = epoch
+        let rid = roomId
+        let cid = cityId
+        let key = cityId ?? cacheCityKey
+        let level = room.notifyLevel
+        let t: Task<Void, Never> = Task { [weak self] in
+            let out = await CityChatMuteSync.apply(choice, roomId: rid, cityId: cid, cityKey: key, currentLevel: level)
+            guard let self else { return }
+            self.muteBusy = false
+            guard ep == self.epoch else { return }
+            self.applyMuteOutcome(out)
+        }
+        _ = t
+    }
+
+    private func applyMuteOutcome(_ out: CityChatMuteOutcome) {
+        guard out.ok else {
+            toast = out.error ?? "Не удалось выполнить действие"
+            return
+        }
+        room.applyMute(out)
+        if let i = overview?.rooms.firstIndex(where: { $0.id == roomId }) { overview?.rooms[i].applyMute(out) }
+        if let o = overview, ownsSession { CityChatCache.shared.putOverview(o) }
+        // Локальная запись живёт вне room — экран перечитать явно (уровень мог не измениться).
+        objectWillChange.send()
+        toast = out.toast
+    }
+
+    /// Срок локального «без звука» вышел — вернуть прежний уровень (в фоне, раз за раз не дублируется).
+    private func restoreMuteIfDue() {
+        guard muteRestoreTask == nil, ownsSession, !CityChatMuteStore.shared.expiredLocal().isEmpty else { return }
+        let t: Task<Void, Never> = Task { [weak self] in
+            let any = await CityChatMuteSync.restoreDue()
+            guard let self else { return }
+            self.muteRestoreTask = nil
+            if any {
+                self.objectWillChange.send()
+                self.spawnOverviewRefresh()
+            }
+        }
+        muteRestoreTask = t
     }
 
     /// Закрыли «Скрытые жители»: кого-то вернули — перечитать ленту (updates старые сообщения не пришлёт).

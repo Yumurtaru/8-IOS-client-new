@@ -122,7 +122,10 @@ final class Session: ObservableObject {
             // «Чат города»: кэш комнат и черновики в UserDefaults. Подписка кэша на выход
             // появляется только при первом открытии чата — без него черновики достались бы следующему.
             CityChatCache.shared.clear()
+            CityChatMuteStore.shared.resetMemory()   // П-93: беззвучные комнаты — только память; диск по uid (401 → вход того же человека)
             CityComposeDraftStore.clear()   // черновик записи «Мой город» — свой файл, не в кэше: стираем явно
+            // Последний использованный и выбранный адрес оформления — адреса прежнего человека.
+            AddressCheckoutMemo.clear()
             // Виджеты и Live Activity заказа прежнего аккаунта: раньше чистились только
             // вкладкой «Заказы» (создаётся лениво) — без её открытия оставались на экране блокировки.
             Task { @MainActor in OrderWidgetBridge.clear() }
@@ -133,6 +136,7 @@ final class Session: ObservableObject {
             Task { @MainActor in AppDelegate.clearBadge() }
         }
         if wasLoggedIn && clearLocalData {
+            CityChatMuteStore.clearAll()   // П-93: явный выход / удаление аккаунта — беззвучные комнаты и с диска
             Task { @MainActor in
                 Cart.shared.clear()
                 // AT-7: неотвеченную бронь жилья прежнего аккаунта не повторяем.

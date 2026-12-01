@@ -40,7 +40,9 @@ struct QtyStepper: View {
                 .accessibilityLabel("Количество \(qtyText)")
             key("plus", label: nameSuffix("Добавить ещё одну"), enabled: plusEnabled) { Haptics.selection(); onPlus() }
         }
-        .frame(height: height)
+        // minHeight: при крупном шрифте (AX-размеры) капсула растёт вместе с цифрой и
+        // значками, а не обрезает их и не наезжает на соседние строки (паритет с Android heightIn).
+        .frame(minHeight: height)
         .background(YMUi.stepperBg, in: Capsule())
     }
 
@@ -49,7 +51,7 @@ struct QtyStepper: View {
             Image(systemName: symbol)
                 .ymIcon(14, weight: .semibold)
                 .foregroundStyle(enabled ? YMUi.text : YMUi.disabledText)
-                .frame(width: height, height: height)
+                .frame(minWidth: height, minHeight: height)
                 // Зона нажатия не меньше 44 pt (вид не меняется; соседние кнопки разделяет число).
                 .contentShape(Rectangle().inset(by: -max(0, (44 - height) / 2)))
         }

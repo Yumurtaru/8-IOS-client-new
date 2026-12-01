@@ -37,6 +37,12 @@ final class DeepLinkRouter: ObservableObject {
             case "search": AppRoute.perform(.search); return true
             case "cart": AppRoute.perform(.cart); return true
             case "parcel": AppRoute.perform(.sendParcel); return true
+            // Возврат со страницы оплаты ЮKassa (return_url «yumurta://pay/return»): экран
+            // кошелька сам закрывает лист Safari и сразу проверяет статус. Раньше ссылка
+            // не узнавалась, и лист оставался открытым на странице банка.
+            case "pay":
+                DispatchQueue.main.async { NotificationCenter.default.post(name: .ymPayReturned, object: nil) }
+                return true
             default: break
             }
         }

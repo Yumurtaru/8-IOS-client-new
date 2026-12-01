@@ -19,15 +19,23 @@ enum CartV2Sheet: Identifiable {
 enum CartV2Menu {
     private static var bySlug: [String: [Product]] = [:]
 
-    static func remember(slug: String, items: [Product]) {
+    /// restart — загрузка меню с первой страницы: прежний список заменяется целиком (товары
+    /// выключенного раздела сервер в меню не отдаёт — так они уходят и из подсказок).
+    static func remember(slug: String, items: [Product], restart: Bool = false) {
         guard !slug.isEmpty, !items.isEmpty else { return }
-        var cur = bySlug[slug] ?? []
-        let known = Set(cur.map(\.id))
-        cur += items.filter { !known.contains($0.id) }
+        var cur = restart ? [] : (bySlug[slug] ?? [])
+        // Свежая загрузка меню ЗАМЕНЯЕТ запомненные позиции: раньше оставалась первая версия,
+        // и товар, который с тех пор закончился, всё ещё предлагался в «Добавьте к заказу».
+        var pos: [Int: Int] = [:]
+        for (i, p) in cur.enumerated() { pos[p.id] = i }
+        for p in items {
+            if let i = pos[p.id] { cur[i] = p } else { pos[p.id] = cur.count; cur.append(p) }
+        }
         bySlug[slug] = cur
     }
 
-    /// Недорогие товары заведения, которых нет в корзине (до 10 штук).
+    /// Недорогие товары заведения, которых нет в корзине (до 10 штук). Остановленные
+    /// не предлагаем; выключенный раздел отсеивает remember(restart:) (паритет с Android).
     static func suggestions(slug: String?, excluding inCart: Set<Int>) -> [Product] {
         guard let slug, let all = bySlug[slug] else { return [] }
         let ok = all.filter { !inCart.contains($0.id) && $0.stopped != true && Money.dec($0.price) > 0 }
@@ -123,8 +131,24 @@ struct CartV2Line: View {
     let locked: Bool
     var onDec: () -> Void
     var onInc: () -> Void
+    /// Сверка с магазином (cart/validate): nil — всё в порядке или ещё не сверяли.
+    var note: CartV2StockNote? = nil
+    /// false — «+» погашен: больше, чем есть у магазина, не набрать.
+    var plusEnabled: Bool = true
+    var onRemove: () -> Void = {}
+    var onKeep: (Double) -> Void = { _ in }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            mainRow
+            if let n = note {
+                CartV2StockNoteRow(note: n, line: line, locked: locked, onRemove: onRemove, onKeep: onKeep)
+            }
+        }
+        .padding(YMForm.cardPadding)
+    }
+
+    private var mainRow: some View {
         HStack(spacing: 12) {
             Color.clear
                 .frame(width: 60, height: 60)
@@ -153,14 +177,108 @@ struct CartV2Line: View {
             }
             Spacer(minLength: 6)
             QtyStepper(qtyText: line.isFractional ? fmtQty(line.qty) : "\(Int(line.qty.rounded()))",
+                       plusEnabled: plusEnabled,
                        itemName: line.name, isLast: line.qty - line.step <= 0,
                        onMinus: onDec, onPlus: onInc)
                 .fixedSize()
                 .disabled(locked)
                 .opacity(locked ? 0.45 : 1)
         }
-        .padding(YMForm.cardPadding)
     }
+}
+
+// MARK: - Сверка корзины с магазином (cart №3)
+
+/// Что показать под строкой после POST api/cart/validate.
+enum CartV2StockNote: Equatable {
+    /// Позиции нет совсем (стоп-лист, снята, остаток 0) — «Нет в наличии» и «Убрать».
+    case gone
+    /// Есть меньше, чем в строке: остаток `left`, по шагу строки можно оставить `keep`.
+    case short(left: Double, keep: Double)
+}
+
+/// Подпись «Нет в наличии / Осталось N» и кнопка «Убрать / Оставить N» под строкой корзины
+/// (новый и старый вид корзины).
+struct CartV2StockNoteRow: View {
+    let note: CartV2StockNote
+    let line: CartLine
+    let locked: Bool
+    var onRemove: () -> Void
+    var onKeep: (Double) -> Void
+
+    private var text: String {
+        switch note {
+        case .gone: return "Нет в наличии"
+        case .short(let left, _): return "Осталось \(fmtQty(left, line.unit))"
+        }
+    }
+    private var buttonText: String {
+        switch note {
+        case .gone: return "Убрать"
+        case .short(_, let keep): return "Оставить \(fmtQty(keep, line.unit))"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .ymIcon(14, weight: .semibold)
+                .foregroundStyle(YMColor.statusCancel)
+                .accessibilityHidden(true)
+            Text(text)
+                .ymText(YMText.caption)
+                .foregroundStyle(YMColor.statusCancel)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button(action: { act() }) {
+                Text(buttonText)
+                    .ymText(YMText.cardTitle)
+                    .foregroundStyle(YMColor.accent)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 32)
+                    .background(YMUi.stepperBg, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(locked)
+            .opacity(locked ? 0.45 : 1)
+            .accessibilityLabel("\(buttonText), \(line.name)")
+        }
+    }
+
+    private func act() {
+        Haptics.light()
+        switch note {
+        case .gone: onRemove()
+        case .short(_, let keep): onKeep(keep)
+        }
+    }
+}
+
+/// Карточка заведения для корзины: сама ShopDetail + единый тариф доставки (has_zones,
+/// delivery_flat — их нет в ShopDetail). Один и тот же ответ GET api/v1/shops/{slug}.
+struct CartV2ShopInfo: Decodable {
+    let shop: ShopDetail
+    let hasZones: Bool?
+    let flat: CartV2FlatTariff?
+
+    private enum Keys: String, CodingKey { case hasZones, deliveryFlat }
+
+    init(from decoder: Decoder) throws {
+        // Тот же объект целиком — как ShopDetail (через singleValueContainer, тем же декодером).
+        shop = try decoder.singleValueContainer().decode(ShopDetail.self)
+        let c = try decoder.container(keyedBy: Keys.self)
+        hasZones = (try? c.decodeIfPresent(LenientBool.self, forKey: .hasZones))?.wrappedValue
+        flat = try? c.decodeIfPresent(CartV2FlatTariff.self, forKey: .deliveryFlat)
+    }
+}
+
+/// Единый тариф по городу (delivery_flat): работает, когда у заведения нет зон.
+struct CartV2FlatTariff: Decodable {
+    @LenientDecimal var price: Decimal?
+    @LenientDecimal var freeFrom: Decimal?
+    @LenientDecimal var minOrder: Decimal?
 }
 
 // MARK: - Итоги
@@ -169,12 +287,21 @@ struct CartV2Totals: View {
     let count: Int
     let total: Decimal
     let fee: Decimal
+    /// cart №8: «До минимального заказа ещё N ₽» / «До бесплатной доставки ещё N ₽» (единый тариф).
+    var hints: [String] = []
 
     var body: some View {
         VStack(spacing: 9) {
             row("Товары (\(count))", Money.format(total), strong: true)
             row("Доставка", "рассчитается при оформлении", strong: false)
             if fee > 0 { row("Сервисный сбор", Money.format(fee), strong: false) }
+            ForEach(hints, id: \.self) { h in
+                Text(h)
+                    .ymText(YMText.caption)
+                    .foregroundStyle(YMColor.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(YMForm.cardPadding)
         .background(YMUi.card, in: RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))

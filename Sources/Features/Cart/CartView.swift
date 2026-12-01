@@ -38,18 +38,135 @@ struct CartView: View {
     @AppStorage(YMFlags.newOrderLookKey) private var newOrderLook = true
     @State private var v2Sheet: CartV2Sheet?
     @State private var quickBusy: Int?
+    /// cart №8: единый тариф доставки заведения (has_zones / delivery_flat) из той же карточки.
+    @State private var shopInfo: CartV2ShopInfo?
+    /// cart №3: сверка с магазином — пометки строк по ключу, потолок «+» (остаток) и
+    /// пометка «цены обновились».
+    @State private var stockNotes: [String: CartV2StockNote] = [:]
+    @State private var stockCaps: [String: Double] = [:]
+    @State private var priceNote: String?
 
     private var serviceFee: Decimal { Fees.service(subtotal: cart.total, shop: feeShop) }
     private var cartGrand: Decimal { cart.total + serviceFee }
 
     private func loadFeeShop() async {
         guard let slug = cart.shopSlug, !slug.isEmpty else {
-            await MainActor.run { feeShop = nil }
+            await MainActor.run { feeShop = nil; shopInfo = nil }
             return
         }
-        let d: ShopDetail? = try? await API.shared.get("api/v1/shops/\(slug)", fresh: true)
+        // Тот же запрос, что раньше (ShopDetail), плюс единый тариф доставки из того же ответа.
+        let d: CartV2ShopInfo? = try? await API.shared.get("api/v1/shops/\(slug)", fresh: true)
         // Пока грузили, корзина могла перейти к другому заведению — чужой сбор не кладём.
-        await MainActor.run { if cart.shopSlug == slug { feeShop = d } }
+        await MainActor.run { if cart.shopSlug == slug { feeShop = d?.shop; shopInfo = d } }
+    }
+
+    /// cart №8: при едином тарифе (зон нет) минимум и порог бесплатной доставки известны
+    /// до адреса — подсказываем сразу в корзине, а не только на оформлении.
+    private var deliveryHints: [String] {
+        guard let info = shopInfo, info.hasZones == false, let f = info.flat else { return [] }
+        // Заведение без доставки (только самовывоз / зал) — подсказки о доставке не нужны.
+        if let ful = info.shop.fulfillment, !ful.isEmpty, !ful.contains("delivery") { return [] }
+        let sum = cart.total
+        var out: [String] = []
+        if let m = f.minOrder, m > 0, sum < m {
+            out.append("До минимального заказа ещё \(Money.format(m - sum))")
+        }
+        if let free = f.freeFrom, free > 0, (f.price ?? 0) > 0, sum < free {
+            out.append("До бесплатной доставки ещё \(Money.format(free - sum))")
+        }
+        return out
+    }
+
+    // MARK: - cart №3: сверка корзины с магазином (POST api/cart/validate)
+
+    /// Состав корзины для сверки; "" — сверять нечего (пусто или неотвеченное оформление).
+    private var validateSig: String {
+        guard let sid = cart.shopId, !cart.isEmpty, cart.pendingOrder == nil else { return "" }
+        let parts = cart.lines.map { "\($0.key)x\($0.qty)" }.joined(separator: ";")
+        return "\(sid)|\(parts)"
+    }
+
+    /// Запускается task(id: validateSig): новый состав отменяет прошлую сверку вместе с запросом.
+    private func validateCart(_ sig: String) async {
+        guard !sig.isEmpty, let sid = cart.shopId else {
+            await MainActor.run { stockNotes = [:]; priceNote = nil }
+            return
+        }
+        // Пауза ~500 мс: быстрые «+»/«−» не шлют запрос на каждое нажатие.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        if Task.isCancelled { return }
+        let sent = cart.lines
+        let body = CartValidateBody(shopId: sid, items: sent.map {
+            PromoCartItem(productId: $0.productId, qty: $0.qty, modifiers: $0.modifierIds)
+        })
+        let v: CartValidateResult? = try? await API.shared.post("api/cart/validate", body: body)
+        if Task.isCancelled { return }
+        await MainActor.run { applyValidation(v, sent: sent, sig: sig) }
+    }
+
+    /// Ответ сверки — только к тому же составу, что отправляли.
+    private func applyValidation(_ v: CartValidateResult?, sent: [CartLine], sig: String) {
+        guard let rows = v?.items, sig == validateSig else { return }
+        var notes: [String: CartV2StockNote] = [:]
+        var caps: [String: Double] = stockCaps.filter { kv in sent.contains { $0.key == kv.key } }
+        var prices: [String: ServerLinePrice] = [:]
+        // Порции: сколько товара уже заняли строки выше (как считает сервер).
+        var taken: [Int: Double] = [:]
+        for (i, line) in sent.enumerated() {
+            guard let row = rows.first(where: { $0.row == i && $0.productId == line.productId }) else { continue }
+            if row.available == true {
+                taken[line.productId, default: 0] += line.qty
+                // Строка больше потолка прошла — остаток вырос, потолок «+» снимаем.
+                if let c = caps[line.key], line.qty > c + 0.0005 { caps[line.key] = nil }
+                // Набор добавок сервер урезал — цену такой строки не подменяем (как оформление).
+                let mods = Set((row.modifiers ?? []).compactMap { $0.id })
+                if mods == Set(line.modifierIds), let lp = row.linePrice {
+                    prices[line.key] = ServerLinePrice(unit: lp, retail: row.retailLinePrice, wholesale: row.wholesale)
+                }
+                continue
+            }
+            var left: Double? = row.stockLeft
+            if left == nil, let pl = row.portionsLeft {
+                left = max(0, Double(pl) - (taken[line.productId] ?? 0))
+            }
+            if let l = left, l > 0.0005 {
+                caps[line.key] = l
+                if let keep = cartKeepQty(line, upTo: l) {
+                    notes[line.key] = .short(left: l, keep: keep)
+                } else {
+                    notes[line.key] = .gone
+                }
+            } else {
+                caps[line.key] = 0
+                notes[line.key] = .gone
+            }
+        }
+        stockNotes = notes
+        stockCaps = caps
+        let before = cart.total
+        if cart.applyPrices(prices), cart.total != before {
+            priceNote = "Цены обновились по данным магазина: было \(Money.format(before)), стало \(Money.format(cart.total))"
+        } else {
+            priceNote = nil
+        }
+    }
+
+    /// «+» гаснет, когда следующий шаг больше остатка магазина (или позиции нет совсем).
+    private func plusEnabled(_ line: CartLine) -> Bool {
+        if stockNotes[line.key] == .gone { return false }
+        guard let cap = stockCaps[line.key] else { return true }
+        return line.qty + line.step <= cap + 0.0005
+    }
+
+    private func keepLine(_ key: String, _ q: Double) {
+        cart.setQty(key, q)
+        stockNotes[key] = nil
+    }
+
+    private func removeLine(_ key: String) {
+        cart.remove(key)
+        stockNotes[key] = nil
+        stockCaps[key] = nil
     }
 
     var body: some View { AnyView(rootScreenBody) }
@@ -72,6 +189,8 @@ struct CartView: View {
         }
         .navigationBarHidden(true)
         .task(id: cart.shopSlug) { await loadFeeShop() }
+        // cart №3: сверка состава с магазином (остатки, стоп-лист, цены).
+        .task(id: validateSig) { await validateCart(validateSig) }
         // AT-3: неотвеченное оформление старше суток — снимаем при открытии корзины.
         .onAppear { cart.expireStalePending() }
         // Корзина перешла к другому заведению (или опустела после заказа): комментарий прежнего
@@ -227,7 +346,7 @@ struct CartView: View {
 
                     VStack(spacing: YMSpace.md) {
                         ForEach(cart.lines) { line in
-                            CartRow(line: line)
+                            oldLine(line)
                         }
                     }
 
@@ -348,6 +467,20 @@ struct CartView: View {
             totalRow("Доставка", "рассчитается при оформлении")
             if serviceFee > 0 {
                 totalRow("Сервисный сбор", Money.format(serviceFee))
+            }
+            ForEach(deliveryHints, id: \.self) { h in
+                Text(h)
+                    .font(YMFont.caption)
+                    .foregroundStyle(YMColor.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let pn = priceNote {
+                Text(pn)
+                    .font(YMFont.caption)
+                    .foregroundStyle(YMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(YMSpace.lg)
@@ -486,11 +619,7 @@ struct CartView: View {
 
                     VStack(spacing: 0) {
                         ForEach(Array(cart.lines.enumerated()), id: \.element.id) { idx, line in
-                            CartV2Line(line: line,
-                                       lineTotal: Wholesale.lineTotal(line, in: cart.lines),
-                                       lines: cart.lines, locked: lineLocked,
-                                       onDec: { cart.dec(line.key) },
-                                       onInc: { cart.inc(line.key) })
+                            v2Line(line)
                             if idx < cart.lines.count - 1 { Divider().padding(.leading, YMForm.cardPadding) }
                         }
                     }
@@ -507,7 +636,8 @@ struct CartView: View {
                             .padding(.top, 6)
                     }
 
-                    CartV2Totals(count: cart.count, total: cart.total, fee: serviceFee)
+                    if let pn = priceNote { priceNoteView(pn) }
+                    CartV2Totals(count: cart.count, total: cart.total, fee: serviceFee, hints: deliveryHints)
                     if cart.pendingOrder == nil { SaveCartAsListButton() }
                     Color.clear.frame(height: YMSpace.lg)
                 }
@@ -522,6 +652,37 @@ struct CartView: View {
                              action: { Haptics.medium(); onCheckout() })
             }
         }
+    }
+
+    /// Строка нового вида (вынесено из body: длинный вызов с замыканиями тяжёл для проверки типов).
+    private func v2Line(_ line: CartLine) -> some View {
+        let key = line.key
+        return CartV2Line(line: line,
+                          lineTotal: Wholesale.lineTotal(line, in: cart.lines),
+                          lines: cart.lines, locked: lineLocked,
+                          onDec: { cart.dec(key) },
+                          onInc: { cart.inc(key) },
+                          note: stockNotes[key],
+                          plusEnabled: plusEnabled(line),
+                          onRemove: { removeLine(key) },
+                          onKeep: { q in keepLine(key, q) })
+    }
+
+    /// Строка старого вида корзины — с той же сверкой, что новый вид.
+    private func oldLine(_ line: CartLine) -> some View {
+        let key = line.key
+        return CartRow(line: line, note: stockNotes[key], plusEnabled: plusEnabled(line),
+                       onRemove: { removeLine(key) }, onKeep: { q in keepLine(key, q) })
+    }
+
+    /// «Цены обновились…» после сверки с магазином.
+    private func priceNoteView(_ text: String) -> some View {
+        Text(text)
+            .ymText(YMText.caption)
+            .foregroundStyle(YMUi.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
     }
 
     private var emptyStateV2: some View {
@@ -544,7 +705,9 @@ struct CartView: View {
         quickBusy = p.id
         Task { @MainActor in
             let needs = await QuickAdd.needsCard(p)
+            // Закончился / выключен (в т.ч. раздел меню) — карточка покажет «Нет в наличии».
             if needs == false, let d = await QuickAdd.detail(p.id), d.shopId == cart.shopId,
+               d.stopped != true, d.categoryOff != true, d.outOfStock != true,
                !QuickAdd.isWeighed(detail: d) {
                 let ok = Cart.shared.add(product: d, modifierIds: [], options: [],
                                          shopId: d.shopId ?? 0, shopName: d.shopName, qty: 1)
@@ -562,6 +725,11 @@ struct CartView: View {
 private struct CartRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let line: CartLine
+    /// cart №3: пометка сверки и потолок «+» (см. CartView.applyValidation).
+    var note: CartV2StockNote? = nil
+    var plusEnabled: Bool = true
+    var onRemove: () -> Void = {}
+    var onKeep: (Double) -> Void = { _ in }
     @ObservedObject private var cart = Cart.shared
 
     // Как Cart.total и сервер: строка округляется до копейки отдельно,
@@ -570,6 +738,16 @@ private struct CartRow: View {
     private var lineTotal: Decimal { Wholesale.lineTotal(line, in: cart.lines) }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            mainRow
+            if let n = note {
+                CartV2StockNoteRow(note: n, line: line, locked: cart.pendingOrder != nil,
+                                   onRemove: onRemove, onKeep: onKeep)
+            }
+        }
+    }
+
+    private var mainRow: some View {
         HStack(spacing: YMSpace.md) {
             PhotoPlaceholder(url: API.thumbURL(line.photoThumb, line.photo), label: "ФОТО", radius: 14, tone: line.productId, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                 .frame(width: 56, height: 56)
@@ -615,7 +793,7 @@ private struct CartRow: View {
                     .accessibilityLabel("Уменьшить количество, \(line.name)")
                     .ymIcon(14, weight: .semibold)
                     .foregroundStyle(YMColor.text)
-                    .frame(width: 26, height: 26)
+                    .frame(minWidth: 26, minHeight: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -632,13 +810,17 @@ private struct CartRow: View {
                     .accessibilityLabel("Увеличить количество, \(line.name)")
                     .ymIcon(14, weight: .semibold)
                     .foregroundStyle(YMColor.onAccent)
-                    .frame(width: 26, height: 26)
+                    .frame(minWidth: 26, minHeight: 26)
                     .background(YMColor.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .opacity(plusEnabled ? 1 : 0.4)
             }
             .buttonStyle(.plain)
+            // cart №3: больше остатка магазина не набрать.
+            .disabled(!plusEnabled)
         }
         .padding(.horizontal, 4)
-        .frame(height: 34)
+        // Крупный шрифт: капсула растёт вместе с цифрой и значками (stab №8).
+        .frame(minHeight: 34)
         .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         // AT-3: пока исход прошлого оформления неизвестен, состав не меняется
         // (плашка над списком объясняет почему).

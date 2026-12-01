@@ -132,6 +132,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             completionHandler([])
             return
         }
+        // П-93: беззвучная комната (сервер или локальная запись, срок не вышел) — ни баннера, ни звука, упоминания тоже.
+        if (info["type"] as? String) == "chat_reply", let rid = Self.intValue(info["room_id"]), rid > 0,
+           CityChatMuteStore.shared.isMuted(roomId: rid, cityId: Self.intValue(info["city_id"]) ?? 0) {
+            completionHandler([])
+            return
+        }
         completionHandler([.banner, .sound])
     }
 

@@ -62,10 +62,14 @@ struct LodgingUnitBrief: Codable, Hashable {
     @LenientInt var roomsCount: Int?
     @LenientInt var areaM2: Int?
     let address: String?
+    /// Решение сайта (П-92): частный дом до подтверждённой брони — адрес и точка приблизительные.
+    /// Нет поля (старый сервер) — адрес точный, как раньше.
+    @LenientBool var addressApprox: Bool?
 
     var subtypeText: String { (subtypeLabel?.isEmpty == false ? subtypeLabel! : "Жильё") }
     var maxGuestsValue: Int { max(1, maxGuests ?? 1) }
     var roomsValue: Int { max(1, roomsCount ?? 1) }
+    var isAddressApprox: Bool { addressApprox ?? false }
 }
 
 struct LodgingItem: Codable, Hashable, Identifiable {
@@ -167,6 +171,8 @@ struct LodgingUnitFull: Codable, Hashable {
     let address: String?
     @LenientDouble var lat: Double?
     @LenientDouble var lng: Double?
+    /// Решение сайта (П-92): до подтверждённой брони адрес и lat/lng приблизительные (частный дом).
+    @LenientBool var addressApprox: Bool?
     @LenientBool var instantBooking: Bool?
     let rules: LodgingRules?
     let registry: LodgingRegistry?
@@ -198,6 +204,7 @@ struct LodgingUnitFull: Codable, Hashable {
     var isDaily: Bool { rentDaily ?? false }
     var isLong: Bool { rentLong ?? false }
     var instant: Bool { instantBooking ?? false }
+    var isAddressApprox: Bool { addressApprox ?? false }
 }
 
 struct LodgingPhoto: Codable, Hashable, Identifiable {
@@ -237,6 +244,11 @@ struct LodgingUnitResp: Codable {
     let amenities: [LodgingAmenity]?
     let ratePlans: [LodgingRatePlan]?
     @LenientDecimal var priceFrom: Decimal?
+    /// То же address_approx, если сервер положит его рядом с unit, а не внутрь.
+    @LenientBool var addressApprox: Bool?
+
+    /// Адрес приблизительный: флаг у объекта или у ответа.
+    var isAddressApprox: Bool { (unit?.addressApprox ?? addressApprox) ?? false }
 
     var photosList: [LodgingPhoto] { photos ?? [] }
     var amenitiesList: [LodgingAmenity] { amenities ?? [] }
@@ -399,6 +411,10 @@ struct LodgingTripUnit: Codable, Hashable {
     let title: String?
     let subtypeLabel: String?
     let address: String?
+    /// Решение сайта (П-92): бронь ещё не подтверждена, частный дом — адрес приблизительный.
+    @LenientBool var addressApprox: Bool?
+
+    var isAddressApprox: Bool { addressApprox ?? false }
 }
 
 struct LodgingTripShop: Codable, Hashable {

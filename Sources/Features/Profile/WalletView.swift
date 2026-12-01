@@ -16,6 +16,11 @@
 
 import SwiftUI
 
+extension Notification.Name {
+    /// Пришла ссылка возврата со страницы оплаты (yumurta://pay/return, DeepLinkRouter).
+    static let ymPayReturned = Notification.Name("ym.payReturned")
+}
+
 @MainActor
 final class WalletViewModel: ObservableObject {
     @Published var info: WalletInfo?
@@ -28,6 +33,15 @@ final class WalletViewModel: ObservableObject {
 
     /// Опрос статуса. Держит self слабо, поэтому при уходе экрана прекращается сам.
     private var watchTask: Task<Void, Never>?
+
+    /// Человек вернулся со страницы оплаты, а платёж и через 30 с «ждёт» — скорее всего
+    /// закрыл, не заплатив. Показываем «Оплата не завершена» и «Открыть оплату снова»
+    /// вместо пяти минут «Ожидаем оплату…».
+    @Published var payUnfinished = false
+    /// Что выбирали в последнем пополнении со страницей оплаты: «Открыть оплату снова»
+    /// повторяет запрос — сервер на ту же сумму и способ отдаёт ту же ссылку (reused).
+    private(set) var lastChoice: TopupChoice?
+    private var unfinishedTask: Task<Void, Never>?
 
     var minTopup: Decimal { info?.minTopup ?? 100 }
     var maxTopup: Decimal { info?.maxTopup ?? 300_000 }
@@ -140,6 +154,7 @@ final class WalletViewModel: ObservableObject {
         creating = true
         defer { creating = false }
         notice = nil
+        clearUnfinished()
         do {
             let body = WalletTopupBody(amount: Money.wire(choice.amount), method: choice.savedId == nil ? choice.method.rawValue : nil,
                                        saveCard: (choice.saveCard && choice.savedId == nil) ? true : nil,
@@ -148,6 +163,7 @@ final class WalletViewModel: ObservableObject {
             let created: WalletTopupCreated = try await API.shared.post("api/v1/wallet/topup", body: body)
             // Автоплатёж сохранённой картой уже прошёл - страницы оплаты нет.
             if created.status == "confirmed", created.confirmationUrl == nil {
+                lastChoice = nil
                 notice = "Кошелёк пополнен на \(Money.format(created.amount ?? choice.amount))"
                 await load()
                 await loadMethods()
@@ -168,6 +184,7 @@ final class WalletViewModel: ObservableObject {
                 return
             }
             payLink = PayLink(url: url)
+            lastChoice = choice
             if let id = created.topupId, id > 0 {
                 awaitingTopupId = id
                 notice = "Ожидаем оплату. Баланс обновится сам, как только ЮKassa подтвердит платёж."
@@ -192,11 +209,13 @@ final class WalletViewModel: ObservableObject {
                 switch st.status {
                 case "confirmed":
                     self.awaitingTopupId = nil
+                    self.clearUnfinished(); self.lastChoice = nil
                     self.notice = "Кошелёк пополнен на \(Money.format(st.amount ?? 0))"
                     await self.load()
                     return
                 case "rejected":
                     self.awaitingTopupId = nil
+                    self.clearUnfinished()
                     self.notice = "Платёж не прошёл. Деньги не списаны, можно попробовать ещё раз."
                     await self.load()
                     return
@@ -206,8 +225,53 @@ final class WalletViewModel: ObservableObject {
             }
             guard let self, self.awaitingTopupId == id else { return }
             self.awaitingTopupId = nil
-            self.notice = "Платёж обрабатывается. Баланс обновится сам — деньги не потеряются."
+            // Вернулся со страницы, не заплатив: «обрабатывается… не потеряются» вводило в
+            // заблуждение — он не платил. Кнопка «Открыть оплату снова» остаётся.
+            self.notice = self.payUnfinished
+                ? WalletViewModel.unfinishedText
+                : "Платёж обрабатывается. Баланс обновится сам — деньги не потеряются."
             await self.load()
+        }
+    }
+
+    static let unfinishedText = "Оплата не завершена. Если вы уже оплатили — баланс обновится сам."
+
+    /// Вернулись со страницы оплаты, а статус ещё «ждёт»: через 30 с без подтверждения
+    /// считаем оплату незавершённой (лист оплаты закрыт — иначе человек ещё платит).
+    private func armUnfinished(id: Int) {
+        guard !payUnfinished, unfinishedTask == nil, lastChoice != nil else { return }
+        let t: Task<Void, Never> = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            // Отменённая задача ссылку не трогает: там уже может лежать новая.
+            guard let self, !Task.isCancelled else { return }
+            self.unfinishedTask = nil
+            guard self.awaitingTopupId == id, self.payLink == nil else { return }
+            self.payUnfinished = true
+            self.notice = WalletViewModel.unfinishedText
+        }
+        unfinishedTask = t
+    }
+
+    private func clearUnfinished() {
+        unfinishedTask?.cancel()
+        unfinishedTask = nil
+        payUnfinished = false
+    }
+
+    /// «Открыть оплату снова»: тот же запрос пополнения — сервер вернёт прежнюю ссылку
+    /// (или «уже оплачено», если вебхук ЮKassa опоздал).
+    func reopenPay() async {
+        guard let c = lastChoice, !creating else { return }
+        await topup(c)
+    }
+
+    /// yumurta://pay/return: закрываем лист Safari (его onDismiss сразу проверит статус);
+    /// листа нет — проверяем сами.
+    func payReturned() {
+        if payLink != nil {
+            payLink = nil
+        } else {
+            Task { await checkNow() }
         }
     }
 
@@ -219,11 +283,16 @@ final class WalletViewModel: ObservableObject {
             if st.status == "confirmed" {
                 awaitingTopupId = nil
                 payLink = nil
+                clearUnfinished(); lastChoice = nil
                 notice = "Кошелёк пополнен на \(Money.format(st.amount ?? 0))"
             } else if st.status == "rejected" {
                 awaitingTopupId = nil
                 payLink = nil
+                clearUnfinished()
                 notice = "Платёж не прошёл. Деньги не списаны, можно попробовать ещё раз."
+            } else if awaitingTopupId == id, payLink == nil {
+                // Страница оплаты закрыта, а платёж ещё ждёт — через 30 с скажем «не завершена».
+                armUnfinished(id: id)
             }
         }
         await load()
@@ -258,6 +327,9 @@ struct WalletView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active, vm.awaitingTopupId != nil { Task { await vm.checkNow() } }
         }
+        // Возврат со страницы оплаты по yumurta://pay/return: закрыть лист Safari и
+        // сразу проверить статус (раньше лист висел на странице банка до «Готово»).
+        .onReceive(NotificationCenter.default.publisher(for: .ymPayReturned)) { _ in vm.payReturned() }
         .sheet(item: $vm.payLink, onDismiss: { Task { await vm.checkNow() } }) { link in
             SafariSheet(url: link.url)
         }
@@ -295,11 +367,25 @@ struct WalletView: View {
 
                 if let n = vm.notice {
                     HStack(spacing: YMSpace.sm) {
-                        if vm.awaitingTopupId != nil { ProgressView().scaleEffect(0.8) }
+                        if vm.awaitingTopupId != nil, !vm.payUnfinished { ProgressView().scaleEffect(0.8) }
                         Text(n)
                             .font(YMFont.callout)
-                            .foregroundStyle(vm.awaitingTopupId != nil ? YMColor.muted : YMColor.text)
+                            .foregroundStyle(vm.awaitingTopupId != nil && !vm.payUnfinished ? YMColor.muted : YMColor.text)
                     }
+                }
+
+                // Закрыл страницу оплаты, не заплатив: открыть её снова (та же ссылка ЮKassa).
+                if vm.payUnfinished, vm.lastChoice != nil {
+                    Button { reopenPay() } label: {
+                        Text(vm.creating ? "Открываем оплату…" : "Открыть оплату снова")
+                            .font(YMFont.headline)
+                            .foregroundStyle(YMColor.accent)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .overlay(RoundedRectangle(cornerRadius: YMRadius.card, style: .continuous)
+                                .strokeBorder(YMColor.accent.opacity(0.5), lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.creating)
                 }
 
                 if vm.info?.enabled == true {
@@ -381,6 +467,10 @@ struct WalletView: View {
         } message: {
             Text("Прошлое пополнение ждёт подтверждения ЮKassa. Если вы его уже оплатили, баланс обновится сам — второй платёж не нужен.")
         }
+    }
+
+    private func reopenPay() {
+        Task { await vm.reopenPay() }
     }
 
     private var heroCard: some View {

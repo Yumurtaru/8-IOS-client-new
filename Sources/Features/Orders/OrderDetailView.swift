@@ -385,19 +385,27 @@ final class OrderDetailViewModel: ObservableObject {
             return
         }
         // Конвертация ReorderItem → CartLine (single-store: одна корзина = один магазин).
-        // Ключ строки — с индексом и модификаторами: две строки одного товара
-        // (разные добавки) раньше получали один ключ, и +/− меняли только первую.
+        // Ключ строки — как у обычного добавления (Cart.add): «<товар>-<добавки по
+        // возрастанию через запятую>». Раньше был свой «reorder-…-<индекс>», и тот же
+        // товар из карточки ложился второй строкой. Две строки одного товара с разными
+        // добавками ключи по-прежнему различают; одинаковые ключи сливаем суммой количества.
         // П-81 №3: qty_step сервер отдаёт в позициях заказа (orders/{id}), а /reorder его может не прислать —
         // берём шаг из уже загруженного заказа по товару (как Android).
         var stepByProduct: [Int: Double] = [:]
         for oi in order?.items ?? [] {
             if let p = oi.productId, let st = oi.qtyStep, st > 0 { stepByProduct[p] = st }
         }
-        let lines: [CartLine] = items.enumerated().compactMap { idx, it in
+        var lines: [CartLine] = []
+        for it in items {
             // Позиция без товара или с нулевым/отрицательным количеством — невалидна, в корзину не кладём.
-            guard let pid = it.productId, (it.qty ?? 1) > 0 else { return nil }
+            guard let pid = it.productId, (it.qty ?? 1) > 0 else { continue }
             let mods = it.modifierIds ?? []
-            var line = CartLine(key: "reorder-\(pid)-\(mods.map(String.init).joined(separator: "."))-\(idx)",
+            let key = OrderDetailViewModel.cartKey(pid, mods)
+            if let i = lines.firstIndex(where: { $0.key == key }) {
+                lines[i].qty = OrderDetailViewModel.addQty(lines[i].qty, it.qty ?? 1)
+                continue
+            }
+            var line = CartLine(key: key,
                                 productId: pid,
                                 name: it.name ?? "Товар",
                                 unitPrice: it.unitPrice ?? it.price ?? 0,
@@ -410,7 +418,7 @@ final class OrderDetailViewModel: ObservableObject {
             line.qtyFractional = it.qtyFractional
             line.qtyPresets = it.qtyPresets
             if let st = it.qtyStep, st > 0 { line.qtyStep = st } else if let st = stepByProduct[pid] { line.qtyStep = st }
-            return line
+            lines.append(line)
         }
         guard !lines.isEmpty else {
             Haptics.warning()
@@ -420,47 +428,104 @@ final class OrderDetailViewModel: ObservableObject {
         // Часть состава сервер отфильтровал (товар снят с продажи) — скажем об
         // этом, но ПОСЛЕ применения: иначе текст «добавили остальные» висел бы
         // под диалогом подтверждения, когда ещё ничего не добавлено.
-        let partial = lines.count < items.count
+        let partialText = reorderPartialText(lines: lines, served: items.count)
         // AT-3: неотвеченное оформление — сначала его исход (текст — на этом экране).
         if cart.checkLocked() {
             Haptics.warning()
             reorderError = OrderDetailViewModel.lockedText
             return
         }
-        if let cur = cart.shopId, cur != shopId, !cart.isEmpty {
-            pendingReorder = (lines, shopId, data.shopName, data.shopSlug, partial)
+        // Корзина не пуста — спрашиваем: другое заведение — заменить; то же —
+        // «Добавить к корзине» или «Заменить корзину». Раньше набранные товары того же
+        // заведения молча заменялись составом старого заказа.
+        if !cart.isEmpty {
+            pendingReorder = (lines, shopId, data.shopName, data.shopSlug, partialText)
             conflictShopName = data.shopName
+            reorderAskSameShop = cart.shopId == shopId
+            reorderAskShown = true
             return
         }
-        applyReorder(lines, shopId: shopId, shopName: data.shopName, shopSlug: data.shopSlug, partial: partial, cart: cart)
+        applyReorder(lines, shopId: shopId, shopName: data.shopName, shopSlug: data.shopSlug, partialText: partialText, cart: cart)
     }
 
-    /// Состав, ожидающий подтверждения смены заведения корзины.
-    @Published var conflictShopName: String?
-    var pendingReorder: (lines: [CartLine], shopId: Int, shopName: String?, shopSlug: String?, partial: Bool)?
+    /// «Добавлено N из M» — сравниваем с СОСТАВОМ ЗАКАЗА, как Android: /reorder сам
+    /// выкидывает снятые и закончившиеся товары, и сравнение с его ответом почти
+    /// никогда не замечало пропажу. Подарки (цена 0) и убранные позиции не считаем.
+    /// Состава заказа нет — по-старому: строк меньше, чем прислал сервер.
+    private func reorderPartialText(lines: [CartLine], served: Int) -> String? {
+        let wantedIds: [Int] = (order?.items ?? []).compactMap { oi -> Int? in
+            guard let pid = oi.productId, pid > 0 else { return nil }
+            let price: Decimal = oi.price ?? 0
+            let qty: Double = oi.qty ?? 1
+            return (price > 0 && qty > 0) ? pid : nil
+        }
+        let wanted = Set(wantedIds).count
+        let got = Set(lines.map { $0.productId }).count
+        if wanted > 0 {
+            return wanted > got ? "Добавлено \(got) из \(wanted) — остальных товаров сейчас нет в продаже." : nil
+        }
+        return lines.count < served ? "Часть позиций больше не продаётся — добавили остальные." : nil
+    }
 
-    func applyReorder(_ lines: [CartLine], shopId: Int, shopName: String?, shopSlug: String?, partial: Bool, cart: Cart) {
+    /// Ключ строки корзины — тот же, что строит Cart.add: товар + добавки по возрастанию через запятую.
+    static func cartKey(_ productId: Int, _ modifierIds: [Int]) -> String {
+        "\(productId)-\(modifierIds.sorted().map(String.init).joined(separator: ","))"
+    }
+
+    /// Сумма количеств с округлением до тысячных (как Cart.add: без хвостов Double).
+    static func addQty(_ a: Double, _ b: Double) -> Double {
+        ((a + b) * 1000).rounded() / 1000
+    }
+
+    /// «Добавить к корзине»: строки с тем же ключом складываются (как повторное
+    /// добавление из карточки), новые встают в конец. Цену пересчитает оформление.
+    static func mergeLines(_ current: [CartLine], with added: [CartLine]) -> [CartLine] {
+        var out = current
+        for l in added {
+            if let i = out.firstIndex(where: { $0.key == l.key }) {
+                out[i].qty = addQty(out[i].qty, l.qty)
+                out[i].serverWholesale = nil
+            } else {
+                out.append(l)
+            }
+        }
+        return out
+    }
+
+    /// Состав, ожидающий ответа «заменить / добавить» (корзина не пуста).
+    @Published var conflictShopName: String?
+    /// Показан вопрос о корзине. В set алерта гасим только этот флаг — состав живёт до кнопки.
+    @Published var reorderAskShown = false
+    /// true — в корзине то же заведение: «Добавить к корзине» / «Заменить корзину».
+    @Published var reorderAskSameShop = false
+    var pendingReorder: (lines: [CartLine], shopId: Int, shopName: String?, shopSlug: String?, partialText: String?)?
+
+    func applyReorder(_ lines: [CartLine], shopId: Int, shopName: String?, shopSlug: String?, partialText: String?, cart: Cart) {
         // AT-3: исход прошлого оформления неизвестен — корзину не заменяем.
         guard cart.setLines(lines, shopId: shopId, shopName: shopName, shopSlug: shopSlug) else {
             Haptics.warning()
             reorderError = OrderDetailViewModel.lockedText
             return
         }
-        reorderError = partial ? "Часть позиций больше не продаётся — добавили остальные." : nil
+        reorderError = partialText
         Haptics.success()
-        reorderDone = true
+        // Добавилось не всё — остаёмся на заказе, чтобы человек увидел «Добавлено N из M»
+        // (как Android); переход в корзину прятал этот текст.
+        reorderDone = partialText == nil
     }
 
     /// AT-3: корзину нельзя менять, пока исход прошлого оформления неизвестен.
     static let lockedText = "Прошлое оформление не завершилось — заказ мог создаться. Откройте корзину → «Оформить» и узнайте исход, потом повторяйте заказ."
 
-    func confirmPendingReorder(cart: Cart) {
+    /// add — «Добавить к корзине» (только то же заведение), иначе корзина заменяется.
+    func confirmPendingReorder(cart: Cart, add: Bool = false) {
         guard let p = pendingReorder else { return }
-        pendingReorder = nil; conflictShopName = nil
-        applyReorder(p.lines, shopId: p.shopId, shopName: p.shopName, shopSlug: p.shopSlug, partial: p.partial, cart: cart)
+        pendingReorder = nil; conflictShopName = nil; reorderAskShown = false
+        let lines = (add && cart.shopId == p.shopId) ? OrderDetailViewModel.mergeLines(cart.lines, with: p.lines) : p.lines
+        applyReorder(lines, shopId: p.shopId, shopName: p.shopName, shopSlug: p.shopSlug, partialText: p.partialText, cart: cart)
     }
 
-    func cancelPendingReorder() { pendingReorder = nil; conflictShopName = nil }
+    func cancelPendingReorder() { pendingReorder = nil; conflictShopName = nil; reorderAskShown = false }
 }
 
 // MARK: - OrderDetailView (screen: detail)
@@ -727,7 +792,12 @@ struct OrderDetailView: View {
         // paid — уже оплачен; refunded — деньги возвращены: повторную оплату не предлагаем.
         let ps = (o.paymentStatus ?? "").lowercased()
         let paid = ps == "paid" || ps == "refunded"
-        return isOnline && !paid && OrderFlow.isActive(o.status)
+        // Только активный заказ: у выполненного/отменённого плашка «Оплатить» бессмысленна.
+        guard !paid, OrderFlow.isActive(o.status) else { return false }
+        // Сервер прислал явный флаг can_pay_online — он главнее догадки по payment_type
+        // (онлайн-оплата заказов на сервере сейчас закрыта: pay-online отвечает 409).
+        if let can = o.canPayOnline { return can }
+        return isOnline
     }
 
     /// Отзыв/NPS: только для доставленного заказа.
@@ -976,9 +1046,17 @@ struct OrderDetailView: View {
                             .ymFont(14, weight: .heavy).foregroundStyle(YMColor.accent)
                         Text(it.name ?? "—").font(YMFont.body).foregroundStyle(YMColor.text)
                         Spacer(minLength: 8)
-                        Text(Money.format(Money.parse(it.price)))
-                            .font(YMFont.body).foregroundStyle(YMColor.muted)
+                        // Справа — сумма строки (как в чеке), под ней мелко цена единицы:
+                        // раньше стояла цена единицы, и «2× Пицца» не складывались в «Товары».
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(Money.format(itemLineSum(it)))
+                                .font(YMFont.body).foregroundStyle(YMColor.muted)
+                            if let per = itemUnitNote(it) {
+                                Text(per).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                            }
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                     OrderItemExtras(item: it)
                     if it.quantityChanged {
                         Text("изменено: было \(numText(it.qtyOrdered))\((it.unit ?? "").isEmpty ? "" : " " + (it.unit ?? ""))")
@@ -1078,6 +1156,22 @@ struct OrderDetailView: View {
         if q.isFinite, abs(q) < 1e15, q == q.rounded() { return String(Int(q)) }
         // Дробное — с запятой, как в русском тексте: «1,5 кг», а не «1.5 кг».
         return String(format: "%g", q).replacingOccurrences(of: ".", with: ",")
+    }
+
+    /// Сумма строки: items[].sum сервера; нет поля (старый сервер) — round(цена × кол-во, 2).
+    private func itemLineSum(_ it: OrderItem) -> Decimal {
+        if let s = it.sum { return s }
+        return Wholesale.lineTotal(unit: it.price ?? 0, qty: it.qty ?? 1)
+    }
+
+    /// Мелкая подпись цены единицы: «по 500 ₽» или «800 ₽/кг». При количестве 1 не нужна.
+    private func itemUnitNote(_ it: OrderItem) -> String? {
+        let q = it.qty ?? 1
+        guard q.isFinite, abs(q - 1) > 0.0005, let p = it.price else { return nil }
+        let u = (it.unit ?? "").trimmingCharacters(in: .whitespaces)
+        // Единица не «шт» (кг, л, м) — цена за единицу измерения: «800 ₽/кг».
+        if !u.isEmpty, !u.lowercased().hasPrefix("шт") { return "\(Money.format(p))/\(u)" }
+        return "по \(Money.format(p))"
     }
 
     private func qtyLabel(_ it: OrderItem) -> String {
@@ -1335,22 +1429,40 @@ struct OrderDetailView: View {
         // вместо молчаливой подмены состава. Алерт висит на ЭТОЙ вложенной вью,
         // а не на общем ScrollView: два одноимённых презентационных модификатора
         // на одной вью — известный способ получить «диалог не открывается».
-        .alert("Очистить корзину?", isPresented: Binding(
+        // Корзина того же заведения не пуста — «Добавить к корзине» / «Заменить корзину»
+        // (раньше набранное молча заменялось). Один алерт на оба случая (см. выше).
+        .alert(vm.reorderAskSameShop ? "В корзине уже есть товары" : "Очистить корзину?", isPresented: Binding(
             // ВАЖНО: в set гасим ТОЛЬКО флаг показа. Если чистить здесь и сам
             // состав, то к моменту выполнения действия кнопки он уже пуст —
             // SwiftUI сначала опускает isPresented и только потом зовёт action,
             // и «Очистить и повторить» срабатывало бы вхолостую.
-            get: { vm.conflictShopName != nil },
-            set: { if !$0 { vm.conflictShopName = nil } }
+            get: { vm.reorderAskShown },
+            set: { if !$0 { vm.reorderAskShown = false } }
         )) {
-            Button("Отмена", role: .cancel) { vm.cancelPendingReorder() }
-            Button("Очистить и повторить", role: .destructive) {
-                vm.confirmPendingReorder(cart: cart)
-                if vm.reorderDone { router.requestedTab = 2 }
+            if vm.reorderAskSameShop {
+                Button("Добавить к корзине") { confirmReorder(add: true) }
+                Button("Заменить корзину", role: .destructive) { confirmReorder(add: false) }
+            } else {
+                Button("Очистить и повторить", role: .destructive) { confirmReorder(add: false) }
             }
+            Button("Отмена", role: .cancel) { vm.cancelPendingReorder() }
         } message: {
-            Text("В корзине заказ из «\(cart.shopName ?? "другого заведения")». Повтор заменит его на заказ из «\(vm.conflictShopName ?? "этого заведения")».")
+            Text(reorderAskMessage)
         }
+    }
+
+    /// Текст вопроса о корзине перед повтором заказа.
+    private var reorderAskMessage: String {
+        if vm.reorderAskSameShop {
+            return "В корзине уже есть товары из «\(cart.shopName ?? "этого заведения")». Добавить к ним товары заказа или заменить корзину?"
+        }
+        return "В корзине заказ из «\(cart.shopName ?? "другого заведения")». Повтор заменит его на заказ из «\(vm.conflictShopName ?? "этого заведения")»."
+    }
+
+    /// Ответ на вопрос о корзине: применить повтор и, если добавилось всё, открыть корзину.
+    private func confirmReorder(add: Bool) {
+        vm.confirmPendingReorder(cart: cart, add: add)
+        if vm.reorderDone { router.requestedTab = 2 }
     }
 
     private var emptyBox: some View {

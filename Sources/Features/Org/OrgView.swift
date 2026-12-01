@@ -245,7 +245,9 @@ func fetchShopMenu(slug: String, pages: ClosedRange<Int> = 1...20) async throws 
         page += 1
     }
     let snapshot = all   // var в @Sendable-замыкании MainActor.run — ошибка компиляции; берём копию
-    await MainActor.run { CartV2Menu.remember(slug: slug, items: snapshot) }
+    // С первой страницы — список подсказок корзины заменяется (выключенный раздел уходит).
+    let restart = pages.lowerBound <= 1
+    await MainActor.run { CartV2Menu.remember(slug: slug, items: snapshot, restart: restart) }
     return (all, more)
 }
 
@@ -1045,6 +1047,13 @@ struct OrgView: View {
 
     // MARK: Bottom bar (StickyCartBar + чат-FAB)
 
+    /// cart №6: сумма на плавающей корзине — со сервисным сбором, как «К оплате» в корзине
+    /// (паритет с Android grandTotal). Сбор знаем только для корзины ЭТОГО заведения.
+    private var pillTotal: Decimal {
+        guard let d = vm.detail, cart.shopId == d.id else { return cart.total }
+        return cart.total + Fees.service(subtotal: cart.total, shop: d)
+    }
+
     private var bottomBar: some View {
         VStack(spacing: 12) {
             Spacer()
@@ -1079,7 +1088,7 @@ struct OrgView: View {
                 }
             ZStack(alignment: .trailing) {
                 if cart.count > 0 {
-                    StickyCartBar(count: cart.count, total: cart.total, lines: cart.lines) {
+                    StickyCartBar(count: cart.count, total: pillTotal, lines: cart.lines) {
                         // Открыть глобальный флоу корзины (Корзина → Оформление → Успех).
                         if nested { localCart = true } else { coord.openCart() }
                     }

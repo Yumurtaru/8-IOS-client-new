@@ -304,7 +304,14 @@ struct ChatRoomView: View {
 
     private var titleView: some View {
         VStack(spacing: 0) {
-            Text(model.room.title).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(1)
+            HStack(spacing: 4) {
+                Text(model.room.title).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(1)
+                // П-93: беззвучная комната — 🔕 рядом с названием.
+                if model.muteState.isOn {
+                    Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(YMColor.muted)
+                        .accessibilityLabel(model.muteLabel ?? "Без звука")
+                }
+            }
             if model.offline {
                 Text("Нет связи, обновляю…").font(YMFont.caption).foregroundStyle(YMColor.muted)
             } else {
@@ -379,6 +386,7 @@ struct ChatRoomView: View {
     private var roomMenu: some View {
         if model.fatal == nil && model.overview != nil {
             Menu {
+                muteSection
                 Section("Уведомления комнаты") {
                     ForEach(ChatRoom.notifyLevels, id: \.self) { level in
                         notifyItem(level)
@@ -390,6 +398,24 @@ struct ChatRoomView: View {
                 Image(systemName: "ellipsis.circle")
             }
             .accessibilityLabel("Меню комнаты")
+        }
+    }
+
+    /// П-93: как в Telegram — звук включён: «Без звука на 1 час / 1 день / навсегда»; беззвучно: подпись срока и «Включить звук».
+    @ViewBuilder
+    private var muteSection: some View {
+        if let label = model.muteLabel {
+            Section(label) {
+                Button { model.setMute(.off) } label: { Label(CityChatMuteChoice.off.title, systemImage: "bell") }
+                    .disabled(model.muteBusy)
+            }
+        } else {
+            Section("Звук") {
+                ForEach(CityChatMuteChoice.muteChoices, id: \.self) { c in
+                    Button { model.setMute(c) } label: { Label(c.title, systemImage: "bell.slash") }
+                        .disabled(model.muteBusy)
+                }
+            }
         }
     }
 
@@ -443,7 +469,8 @@ struct ChatRoomView: View {
             }
             var first = true
             if !forceFirst, let p = prev { first = !CityChatDates.continuesSeries(p, m) }
-            let info = CityChatBubbleInfo(isFirst: first, canEdit: model.canEditNow(m), highlighted: highlightId == m.id, canReply: canCompose)
+            let info = CityChatBubbleInfo(isFirst: first, canEdit: model.canEditNow(m), highlighted: highlightId == m.id, canReply: canCompose,
+                                          canReact: model.canReact)
             out.append(.msg(m, info))
             prev = m
             forceFirst = false
@@ -672,7 +699,7 @@ struct ChatRoomView: View {
         if m.isRejectedMine {
             CityChatRejectedBubble(message: m, model: model, onReuse: reuseAction)
         } else {
-            CityChatBubble(message: m, info: info, reactionChoices: model.limits.reactions, model: model,
+            CityChatBubble(message: m, info: info, reactionChoices: model.canReact ? model.limits.reactions : [], model: model,
                            onFocus: focusAction, onReply: replyAction, onEdit: editAction, onHint: showHint)
                 .equatable()
         }
@@ -770,7 +797,7 @@ private struct CityChatRejectedBubble: View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle")
                 .font(YMFont.caption).foregroundStyle(YMColor.muted)
-            Text(message.statusText ?? "")
+            Text(message.rejectedLabel)
                 .font(YMFont.callout).italic().foregroundStyle(YMColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -251,8 +251,36 @@ struct HomeView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { route = r }
     }
 
+    /// Выбор в шторке города. Вопрос про корзину готовим ДО смены (нужен прежний город),
+    /// город меняется сразу в любом случае — отказ от смены не нужен (решение владельца №1).
+    private func pickCity(_ id: Int, _ name: String) {
+        // Запасная строка «текущий город» без id (список не загрузился):
+        // раньше уходил city_id=0, и Главная грузила не тот город.
+        guard id > 0 else { showCitySheet = false; return }
+        if id != session.cityId {
+            cityCartQuestion = Cart.shared.cityChangeQuestion(to: id, from: session.cityId, fromName: session.cityName)
+        }
+        session.cityName = name
+        session.cityId = id            // смена cityId → onChange ниже перезагрузит данные
+        showCitySheet = false
+    }
+
+    /// Алерт — только когда шторка уже закрылась (два окна сразу iOS 16 не покажет).
+    private func showCityCartAlertIfNeeded() {
+        if cityCartQuestion != nil { cityCartAlert = true }
+    }
+
+    private func clearCartForCity() {
+        cityCartQuestion = nil
+        Cart.shared.clearForCityChange()
+    }
+
     // Смена города с шапки Главной.
     @State private var showCitySheet = false
+    /// Решение владельца №1: после смены города — «Очистить корзину?», если в ней товары
+    /// из другого города. Текст готовит Cart.cityChangeQuestion; алерт — после закрытия шторки.
+    @State private var cityCartQuestion: String?
+    @State private var cityCartAlert = false
     // Кнопка «Наверх»: прокручено дальше экрана / счётчик нажатий.
     @State private var showTop = false
     @State private var topTick = 0
@@ -400,18 +428,20 @@ struct HomeView: View {
                 }
             }
             // Смена города с шапки: выбор → Session (id/name) + перезагрузка данных.
-            .sheet(isPresented: $showCitySheet) {
+            .sheet(isPresented: $showCitySheet, onDismiss: { showCityCartAlertIfNeeded() }) {
                 CityPickerSheet(
                     currentId: session.cityId,
                     currentName: session.cityName
                 ) { id, name in
-                    // Запасная строка «текущий город» без id (список не загрузился):
-                    // раньше уходил city_id=0, и Главная грузила не тот город.
-                    guard id > 0 else { showCitySheet = false; return }
-                    session.cityName = name
-                    session.cityId = id            // смена cityId → onChange выше перезагрузит данные
-                    showCitySheet = false
+                    pickCity(id, name)
                 }
+            }
+            // Решение владельца №1: город уже сменён; «Оставить» — корзина остаётся как есть.
+            .alert("Очистить корзину?", isPresented: $cityCartAlert) {
+                Button("Очистить", role: .destructive) { clearCartForCity() }
+                Button("Оставить", role: .cancel) { cityCartQuestion = nil }
+            } message: {
+                Text(cityCartQuestion ?? "")
             }
             // Профиль модально (вкладки профиля больше нет — доступ из шапки).
             .sheet(isPresented: $coord.profileOpen) {

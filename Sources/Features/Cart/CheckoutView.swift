@@ -12,7 +12,8 @@ import SwiftUI
 //    POST api/v1/delivery/quote            -> DeliveryQuote   (расчёт доставки по адресу)
 //    GET  api/v1/profile/addresses         -> [Address]       (сохранённые адреса)
 //    GET  api/address/suggest?q=…          -> [AddrSuggest]   (Dadata-прокси, токен на сервере)
-//    POST api/v1/profile/addresses         -> (создание адреса, AddressBody)
+//    POST api/v1/profile/addresses         -> {id, lat, lng}  (создание адреса — AddressFormView)
+//    PUT  api/v1/profile/addresses/{id}    -> правка адреса, «Сделать основным» (is_default)
 //    GET  api/v1/shops/{slug}              -> ShopDetail      (сервисный сбор)
 //    POST api/v1/orders                    -> OrderCreateResult (создание заказа)
 //
@@ -93,6 +94,10 @@ private struct OrderBody: Codable {
     var leaveAtDoor: Bool? = nil
     var recipientName: String? = nil
     var recipientPhone: String? = nil
+    /// checkout №1 (П-92): итог, который видел человек («1234.00»). Сервер с П-92 сверяет
+    /// его со своим итогом и при расхождении отвечает 409 total_changed (заказ не создан);
+    /// старый сервер поле игнорирует. nil — в JSON не попадает; в отпечаток повтора не входит.
+    var expectedTotal: String? = nil
     enum CodingKeys: String, CodingKey {
         case shopId = "shop_id", items, deliveryType = "delivery_type", paymentType = "payment_type",
              address, comment, deliveryPrice = "delivery_price", lat, lng,
@@ -100,7 +105,8 @@ private struct OrderBody: Codable {
              tableNumber = "table_number", promoCode = "promo_code", preorderAt = "preorder_at",
              changeFrom = "change_from", expectedSubtotal = "expected_subtotal",
              substitutionDefault = "substitution_default", tip,
-             leaveAtDoor = "leave_at_door", recipientName = "recipient_name", recipientPhone = "recipient_phone"
+             leaveAtDoor = "leave_at_door", recipientName = "recipient_name", recipientPhone = "recipient_phone",
+             expectedTotal = "expected_total"
     }
 }
 /// Ответ POST api/v1/promo/check.
@@ -135,21 +141,6 @@ private struct QuoteBody: Encodable { let shopId: Int; let lat: Double; let lng:
         try c.encode(Money.wireNumber(subtotal), forKey: .subtotal)
         try c.encodeIfPresent(address, forKey: .address)
     }
-}
-
-// Тело создания адреса (POST api/v1/profile/addresses). camelCase → snake_case автоматически.
-// Совпадает 1:1 с AddressBody профиля и AddressReq Android.
-private struct NewAddressBody: Encodable {
-    let label: String
-    let city: String?
-    let street: String
-    let house: String?
-    let apartment: String?
-    let entrance: String?
-    let floor: String?
-    let intercom: String?
-    let lat: Double?
-    let lng: Double?
 }
 
 // Способ получения (в макете 3 сегмента; delivery/pickup + за столик = dine_in).
@@ -269,6 +260,10 @@ struct CheckoutView: View {
     /// товаров уходит в заказ как expected_subtotal, только если совпадает с текущим.
     @State private var promoFor: String?
     @State private var showAddAddress = false
+    /// П-92 / решение владельца №2: адрес в форме правки (та же форма, что в профиле).
+    @State private var editingAddress: Address?
+    /// «Сделать основным» не прошло — коротко под списком адресов.
+    @State private var addressActionError: String?
     // «За столик»: номер стола уходит в заказ (раньше не отправлялся вовсе).
     @State private var tableNumber = ""
     // Промокод: проверка через api/v1/promo/check, код уходит в заказ.
@@ -295,13 +290,59 @@ struct CheckoutView: View {
     @State private var recipientPhone = ""
     /// Поле ввода в фокусе (клавиатура открыта): тогда нижняя панель сжимается
     /// до «Готово», чтобы не закрывать поле над клавиатурой.
-    private enum Field: Hashable { case table, promo, comment, change }
+    /// stab №6: телефон и имя получателя, своя сумма чаевых и комментарий к блюду (по
+    /// ключу строки) — тоже здесь (раньше над phonePad/decimalPad висела вся панель).
+    /// Не private: поля живут в CheckoutDoor/CheckoutExtras и получают $field.
+    enum Field: Hashable { case table, promo, comment, change, recipientName, recipientPhone, tip, dish(String) }
     @FocusState private var field: Field?
+    /// checkout №3: номер последнего расчёта доставки — опоздавший ответ прежнего не кладём.
+    @State private var quoteToken = 0
+    /// checkout №4: пометки под позициями по сверке строк (ключ строки → «Осталось 2 порции»…).
+    @State private var lineIssues: [String: String] = [:]
+    /// checkout №10: тик раз в минуту, пока нужно время — слоты предзаказа пересчитываются.
+    @State private var minuteTick = 0
+    /// stab: тумблер «Оплатить баллами» был включён до выхода по 401 — после входа включаем снова.
+    @State private var reapplySpend = false
+    /// Дополнение П-92: 422 bad_table — «Стол не найден» прямо под полем стола.
+    @State private var tableError: String?
+    /// checkout №1: после 409 total_changed — какой итог отправили и какой назвал сервер.
+    /// Пересчёт итог не сдвинул — шлём итог сервера (как Android CheckoutTotal.expected + totalAck).
+    @State private var totalAckSent: String?
+    @State private var totalAckServer: String?
     /// Редизайн, этап 10 (ТЗ 5.9): новый вид оформления. false — прежний вид без изменений.
     @AppStorage(YMFlags.newOrderLookKey) private var newOrderLook = true
 
     // Город из настроек — клиент его НЕ вводит (шапка «Ваш город»).
     private var cityName: String { Session.shared.cityName ?? "" }
+
+    /// П-92 №3: новый адрес — в городе заведения, а не шапки (корзина могла остаться из
+    /// другого города). Город заведения: карточка (city_name, если сервер пришлёт), иначе
+    /// город единого тарифа из расчёта доставки, иначе — город шапки, как раньше.
+    private var addressFormCity: String {
+        if let c = shop?.cityName?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { return c }
+        // Запасной: город, в котором клали товары в корзину (Cart, решение владельца №1).
+        if let c = cart.cityName?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { return c }
+        if quote?.flat == true, let c = quote?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { return c }
+        return cityName
+    }
+    /// id этого города для подписи места и карты; другой город без id — nil (форма проверит сама).
+    private var addressFormCityId: Int? {
+        let c = addressFormCity
+        if !cityName.isEmpty, c.caseInsensitiveCompare(cityName) == .orderedSame { return Session.shared.cityId }
+        if let n = shop?.cityName?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty,
+           n.caseInsensitiveCompare(c) == .orderedSame { return shop?.cityId }
+        if let n = cart.cityName?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty,
+           n.caseInsensitiveCompare(c) == .orderedSame { return cart.cityId }
+        return nil
+    }
+    /// Заведение не в городе шапки — говорим прямо, куда возможна доставка.
+    private var shopCityHint: String? {
+        let c = addressFormCity
+        guard !c.isEmpty, !cityName.isEmpty, c.caseInsensitiveCompare(cityName) != .orderedSame else { return nil }
+        return "Заведение в городе \(c) — доставка только туда"
+    }
+    /// Без точки адрес годится, только если у заведения нет зон (единый тариф по городу).
+    private var addressPointRule: AddressPointRule { shopNoZones ? .optional : .required }
 
     // MARK: - Деньги (всё Decimal)
 
@@ -327,6 +368,19 @@ struct CheckoutView: View {
         guard !promoPending, let p = promo, promoFor == cartSig, p.cartHasIssues != true,
               let s = p.subtotal, s > 0 else { return nil }
         return Money.wire(s)
+    }
+
+    /// checkout №1 (П-92): expected_total — итог на кнопке («1234.00»). Шлём только когда он
+    /// посчитан по свежему ответу сервера (тот же признак, что у expected_subtotal) и доставка
+    /// посчитана от текущей суммы: иначе локальная оценка дала бы ложный total_changed.
+    private var expectedTotalWire: String? {
+        guard expectedSubtotalWire != nil, !quoteStale, !quoteMissing else { return nil }
+        let shown = Money.wire(grandTotal)
+        // Защита от зацикливания: после total_changed пересчёт итог не сдвинул (расчёт приложения
+        // стабильно расходится с сервером) — шлём итог сервера, его человек видел в «было X, стало Y».
+        // Иначе каждое «Оформить» получало бы тот же отказ.
+        if let sent = totalAckSent, let server = totalAckServer, shown == sent { return server }
+        return shown
     }
 
     // Стоимость доставки — ТОЛЬКО из серверного расчёта по адресу. До адреса / при
@@ -448,8 +502,9 @@ struct CheckoutView: View {
                 promoFor = r == nil ? nil : sig
                 promoPending = false
                 reconcilePrices(r)
-                // Списывать нечего — тумблер сам гаснет.
-                if (r?.pointsSpendMax ?? 0) <= 0 { spendPoints = false }
+                // Списывать нечего — тумблер сам гаснет. checkout №7: только по пришедшему
+                // предпросмотру — обрыв связи (r == nil) настройку человека не выключает (как Android, К-57).
+                if let r, (r.pointsSpendMax ?? 0) <= 0 { spendPoints = false }
                 // Скидка/баллы изменили оплачиваемую сумму — пересчитываем доставку:
                 // «бесплатно от» и минимум считаются от неё (как на сервере).
                 if fulfillment == .delivery, quote != nil, let qg = quotedGoods, abs(qg - goodsForQuote) >= Decimal(sign: .plus, exponent: -2, significand: 1) {
@@ -488,6 +543,14 @@ struct CheckoutView: View {
     // добавлял цену зоны — человек платил больше, чем подтвердил.
     private var quoteMissing: Bool {
         fulfillment == .delivery && !noAddress && quote == nil
+    }
+    /// checkout №3 (паритет с Android quoteStale): доставка посчитана от другой оплачиваемой
+    /// суммы (применили промокод, баллы, акцию) — новый расчёт ещё идёт. «Бесплатно от 1000»
+    /// по старой сумме, а сервер считает от новой и берёт доставку сверх показанного.
+    private var quoteStale: Bool {
+        guard fulfillment == .delivery, quote != nil, quoteError == nil else { return false }
+        guard let qg = quotedGoods else { return true }
+        return abs(qg - goodsForQuote) >= Decimal(sign: .plus, exponent: -2, significand: 1)
     }
     /// Способы получения, которые заведение реально принимает. Сервер отдаёт
     /// их в карточке (`fulfillment`), а раньше экран всегда рисовал все три и
@@ -538,7 +601,8 @@ struct CheckoutView: View {
     private var needTime: Bool { shopClosed || byTime }
     /// Дни и время — по графику заведения.
     private var preorderDays: [PreorderDay] {
-        needTime ? PreorderSlots.build(shop?.statusSchedule, tz: ShopTime.zone(shop?.timezone)) : []
+        _ = minuteTick   // checkout №10: пересчёт по минутному тику, а не только при перерисовке
+        return needTime ? PreorderSlots.build(shop?.statusSchedule, tz: ShopTime.zone(shop?.timezone)) : []
     }
     /// Выбранное время ещё есть в графике (день мог смениться, пока экран открыт).
     private var preorderValid: Bool {
@@ -561,6 +625,7 @@ struct CheckoutView: View {
         // Заведение закрыто — заказ уходит предзаказом (preorder_at); без
         // выбранного времени сервер откажет, поэтому кнопка ждёт выбора.
         !placing && !tipInvalid && !recipientInvalid && !cart.isEmpty && !shopPaused && !outOfZone && !noAddress && !belowMin && !quoteMissing
+            && !quoteStale
             && (!needTime || preorderValid)
             && (cart.shopSlug == nil || shop != nil) && !promoPending
             && !fulfillmentNone && !paymentNone && !tableMissing
@@ -592,7 +657,7 @@ struct CheckoutView: View {
         if paymentNone { return "Заведение сейчас не принимает оплату при получении" }
         if tableMissing { return "Укажите номер стола" }
         if noAddress {
-            return selectedAddress == nil ? "Выберите или добавьте адрес доставки" : "У адреса нет точки на карте — добавьте его заново"
+            return selectedAddress == nil ? "Выберите или добавьте адрес доставки" : "У адреса нет точки на карте — уточните её: «…» у адреса → «Изменить»"
         }
         if outOfZone { return "Доставка по этому адресу недоступна" }
         if belowMin {
@@ -602,6 +667,7 @@ struct CheckoutView: View {
         if quoteMissing {
             return quoteError == nil ? "Считаем стоимость доставки…" : "Не удалось рассчитать доставку — нажмите «повторить» выше"
         }
+        if quoteStale { return "Пересчитываем стоимость доставки…" }
         if needTime && !preorderValid {
             if preorderDays.isEmpty { return "В ближайшие 7 дней заведение не работает" }
             return shopClosed ? "Заведение закрыто — выберите время предзаказа выше" : "Выберите время выше"
@@ -648,33 +714,29 @@ struct CheckoutView: View {
             Text("Прежний заказ мог уже создаться — сначала проверьте «Мои заказы». Если изменить заказ и оформить его снова, может получиться второй заказ.")
         }
         .sheet(isPresented: $showAddAddress, onDismiss: { Task { await loadAddresses() } }) {
-            AddAddressSheet(cityName: cityName) { newAddr in
-                // Свежесозданный адрес выбираем и сразу считаем доставку.
-                selectedAddress = newAddr
-                quote = nil; quotedGoods = nil; quoteError = nil
-                Task { await loadAddresses(selectAfter: newAddr) }
+            // Общая форма адреса (профиль и оформление): город заведения, точка, «основной».
+            AddressFormView(mode: .create, cityName: addressFormCity, cityId: addressFormCityId,
+                            cityHint: shopCityHint, pointRule: addressPointRule) { newAddr in
+                addressSaved(newAddr, created: true)
             }
         }
-        .task {
-            await loadAddresses()
-            if let slug = cart.shopSlug {
-                await loadShop(slug)
-                // Если заведение не принимает выбранный по умолчанию способ
-                // (доставка/наличные) — сразу переключаемся на доступный, а не
-                // ведём человека через весь экран к отказу сервера.
-                await MainActor.run {
-                    let fs = allowedFulfillment
-                    if !fs.contains(fulfillment), let first = fs.first { fulfillment = first }
-                    let ps = allowedPayments
-                    if !ps.contains(payment), let first = ps.first { payment = first }
-                }
-                // Адреса считались до загрузки карточки заведения — тогда ещё не было
-                // известно, что зон нет. Пересчитываем: иначе у заведения без зон и
-                // адреса без координат висело «Считаем стоимость…», а кнопка молчала.
-                await quoteDelivery()
+        .sheet(item: $editingAddress, onDismiss: { Task { await loadAddresses() } }) { a in
+            AddressFormView(mode: .edit(a), cityName: addressFormCity, cityId: addressFormCityId,
+                            cityHint: nil, pointRule: addressPointRule) { upd in
+                addressSaved(upd, created: false)
             }
-            refreshPromo()
         }
+        .task { await initialLoad() }
+        // checkout №2: долгий фон (часы) — перечитываем условия. Раньше обработчик висел на
+        // header старого вида, а новый (headerV2) его не имел — не срабатывало никогда.
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { backgroundedAt = Date() }
+            else if phase == .active { refreshAfterLongBackground() }
+        }
+        // checkout №10: пока нужно время — раз в минуту пересчитываем слоты, протухшее время снимаем.
+        .task(id: needTime) { await preorderTicker() }
+        // checkout №6 / stab №2–3: черновик полей — на диск при каждом изменении.
+        .onChange(of: draftSnapshot) { s in saveDraft(s) }
         .onChange(of: fulfillment) { _ in errorText = nil; Task { await quoteDelivery() }; refreshPromo() }
         // Корзина перешла к другому заведению, пока оформление было открыто во
         // вкладке «Корзина» (ушли в каталог, «Очистить и начать новую»): раньше
@@ -703,6 +765,8 @@ struct CheckoutView: View {
         // AT-2: состав корзины сменился (без учёта цен) — пометка прошлой сверки к нему не относится.
         .onChange(of: cart.lines.map { "\($0.key)x\($0.qty)" }.joined(separator: ";")) { comp in
             if let done = pricesCheckedFor, done != comp { priceNote = nil; pricesCheckedFor = nil }
+            // Пометки «осталось N порций» относились к прежнему составу — их даст следующая сверка.
+            if !lineIssues.isEmpty { lineIssues = [:] }
         }
         .onChange(of: selectedAddress?.id) { _ in refreshPromo() }
     }
@@ -733,12 +797,8 @@ struct CheckoutView: View {
         .padding(.horizontal, YMSpace.xl)
         .padding(.top, YMSpace.xs)
         .padding(.bottom, YMSpace.md)
-        // Долгий фон (часы): условия заведения, цена доставки, скидка кода и цены строк могли
-        // устареть, а экран показывал их как текущие. Перепроверяем при возврате.
-        .onChange(of: scenePhase) { phase in
-            if phase == .background { backgroundedAt = Date() }
-            else if phase == .active { refreshAfterLongBackground() }
-        }
+        // Долгий фон (часы): перепроверка условий — обработчик scenePhase на rootScreenBody
+        // (checkout №2), чтобы работал и в новом виде, и на панели «исход неизвестен».
     }
 
     /// Возврат после фона дольше 10 минут: заново условия заведения, доставка, код и сверка цен.
@@ -755,6 +815,51 @@ struct CheckoutView: View {
         if let slug = cart.shopSlug { await loadShop(slug) }
         await quoteDelivery()
         if let c = appliedCode { await applyCode(c, silent: true) }
+    }
+
+    /// checkout №8 / stab №9: открытие экрана. Адреса и карточка заведения — параллельно
+    /// (раньше цепочкой), доставка — один раз после обоих (раньше дважды подряд), акции —
+    /// сразу: зависят только от корзины, а после расчёта доставки quoteDelivery пересчитает их сам.
+    private func initialLoad() async {
+        refreshPromo()
+        let slug = cart.shopSlug
+        async let addrs: Void = loadAddresses(andQuote: false)
+        async let card: Void = loadShopIfAny(slug)
+        await addrs
+        await card
+        // Если заведение не принимает выбранный по умолчанию способ (доставка/наличные) —
+        // сразу переключаемся на доступный, а не ведём человека к отказу сервера.
+        if slug != nil { await MainActor.run { applyShopMethods() } }
+        // После карточки: только тогда известно, есть ли у заведения зоны (адрес без
+        // координат у заведения без зон тоже считается).
+        await quoteDelivery()
+    }
+
+    private func loadShopIfAny(_ slug: String?) async {
+        guard let slug else { return }
+        await loadShop(slug)
+    }
+
+    /// Способ получения и оплаты — из тех, что принимает заведение.
+    private func applyShopMethods() {
+        let fs = allowedFulfillment
+        if !fs.contains(fulfillment), let first = fs.first { fulfillment = first }
+        let ps = allowedPayments
+        if !ps.contains(payment), let first = ps.first { payment = first }
+    }
+
+    /// checkout №10 (паритет с Android): пока нужно время, раз в минуту пересчитываем слоты;
+    /// выбранного времени больше нет в графике — снимаем выбор (кнопка скажет «Выберите время»).
+    private func preorderTicker() async {
+        guard needTime else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            if Task.isCancelled { return }
+            await MainActor.run {
+                minuteTick &+= 1
+                if let p = preorderAt, !PreorderSlots.contains(preorderDays, p) { preorderAt = nil }
+            }
+        }
     }
 
     // MARK: - Scroll content
@@ -831,7 +936,7 @@ struct CheckoutView: View {
                     // была серой без единого слова — человек не понимал, что не так.
                     // Только после карточки заведения: без неё неизвестно, есть ли зоны.
                     if selectedAddress != nil && noAddress && (shop != nil || cart.shopSlug == nil) {
-                        Text("У этого адреса нет точки на карте — зону доставки не определить. Добавьте адрес заново, выбрав улицу из подсказок.")
+                        Text("У этого адреса нет точки на карте — зону доставки не определить. Нажмите «…» у адреса → «Изменить» и уточните точку на карте.")
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
@@ -844,10 +949,11 @@ struct CheckoutView: View {
                     ForEach(cart.lines) { line in
                         VStack(alignment: .leading, spacing: YMSpace.xs) {
                             CheckoutRow(line: line, lines: cart.lines)
+                            lineIssueNote(line.key)
                             DishCommentField(text: Binding(
                                 get: { dishComments[line.key] ?? "" },
                                 set: { dishComments[line.key] = $0 }
-                            ))
+                            ), lineKey: line.key, focus: $field)
                             if shop?.mode != "service" {
                                 ItemSubstitutionMenu(value: Binding(
                                     get: { itemSubst[line.key] },
@@ -868,8 +974,9 @@ struct CheckoutView: View {
                     SubstitutionPickerBlock()
                     if fulfillment == .delivery {
                         SectionKicker("Чаевые курьеру").padding(.top, YMSpace.lg).padding(.bottom, YMSpace.sm)
-                        TipPickerBlock(choice: $tipChoice, custom: $tipCustom, invalid: tipInvalid)
-                        DoorRecipientBlock(leave: $leaveAtDoor, name: $recipientName, phone: $recipientPhone, phoneInvalid: recipientInvalid)
+                        TipPickerBlock(choice: $tipChoice, custom: $tipCustom, invalid: tipInvalid, focus: $field)
+                        DoorRecipientBlock(leave: $leaveAtDoor, name: $recipientName, phone: $recipientPhone,
+                                           phoneInvalid: recipientInvalid, focus: $field)
                             .padding(.top, YMSpace.sm)
                     }
                 }
@@ -953,12 +1060,22 @@ struct CheckoutView: View {
                     .padding(.horizontal, 10).padding(.vertical, 10)
             } else {
                 ForEach(addresses) { a in
-                    Button(action: { Haptics.light(); selectAddress(a) }) {
-                        addressRow(a)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selectedAddress?.id == a.id ? .isSelected : [])
+                    addressLine(a)
                 }
+            }
+            if let e = addressActionError {
+                Text(e)
+                    .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 2)
+            }
+            // П-92 №3: корзина из заведения другого города — новый адрес только там.
+            if let h = shopCityHint {
+                Text(h)
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.vertical, 2)
             }
 
             // ＋ Добавить новый адрес. П-25 №6: сервер хранит не больше 50 —
@@ -1020,6 +1137,21 @@ struct CheckoutView: View {
         return "\(lo)–\(hi) мин"
     }
 
+    /// Строка адреса: выбор (радио) + меню «…» — «Изменить», «Сделать основным»
+    /// (решение владельца №2). Меню — рядом с кнопкой выбора, а не внутри неё.
+    private func addressLine(_ a: Address) -> some View {
+        let isSel = selectedAddress?.id == a.id
+        return HStack(spacing: 0) {
+            Button(action: { Haptics.light(); selectAddress(a) }) {
+                addressRow(a)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSel ? .isSelected : [])
+            addressMenu(a)
+        }
+        .background(isSel ? YMColor.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private func addressRow(_ a: Address) -> some View {
         let isSel = selectedAddress?.id == a.id
         return HStack(spacing: YMSpace.md) {
@@ -1030,32 +1162,93 @@ struct CheckoutView: View {
             }
             .frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 2) {
-                Text(a.label?.isEmpty == false ? a.label! : "Адрес")
-                    .ymFont(15, weight: .semibold).foregroundStyle(YMColor.text)
+                HStack(spacing: 6) {
+                    Text(a.label?.isEmpty == false ? a.label! : "Адрес")
+                        .ymFont(15, weight: .semibold).foregroundStyle(YMColor.text)
+                    if a.isDefaultBool {
+                        Text("Основной").ymFont(11, weight: .bold).foregroundStyle(YMColor.accent)
+                    }
+                }
                 Text(a.display.isEmpty ? "Адрес без деталей" : a.display)
                     .font(YMFont.caption).foregroundStyle(YMColor.muted).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 10)
-        .background(isSel ? YMColor.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.leading, 10).padding(.vertical, 10)
         .contentShape(Rectangle())
     }
 
-    private var tableField: some View {
-        HStack(spacing: YMSpace.sm) {
-            Image(systemName: "number").font(.system(size: 15)).foregroundStyle(YMColor.muted)
-            // П-27.1: заведение требует номер стола — так и пишем в поле.
-            TextField(shop?.dineInTableRequired == true ? "Номер стола (обязательно)" : "Номер стола", text: $tableNumber)
-                .focused($field, equals: .table)
-                .ymFont(13.5)
-                .foregroundStyle(YMColor.text)
-                .tint(YMColor.accent)
-                .onChange(of: tableNumber) { v in CheckoutDraft.shopId = cart.shopId; CheckoutDraft.table = v }
-                // П-25 №6: table_number сервер хранит до 20 знаков.
-                .ymMaxLength($tableNumber, 20)
+    private func addressMenu(_ a: Address) -> some View {
+        let title: String = a.label?.isEmpty == false ? (a.label ?? "Адрес") : "Адрес"
+        return Menu {
+            Button { editingAddress = a } label: { Label("Изменить", systemImage: "pencil") }
+            if !a.isDefaultBool {
+                Button { makeDefaultAddress(a) } label: { Label("Сделать основным", systemImage: "star") }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(YMColor.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .modifier(CheckoutFieldBox(v2: newOrderLook))
+        .accessibilityLabel("Действия с адресом «\(title)»")
+    }
+
+    private func makeDefaultAddress(_ a: Address) {
+        Haptics.light()
+        addressActionError = nil
+        let job: Task<Void, Never> = Task { @MainActor in
+            do {
+                try await AddressAPI.makeDefault(a.id)
+                await loadAddresses(andQuote: false)
+            } catch {
+                addressActionError = (error as? LocalizedError)?.errorDescription ?? "Не удалось сделать адрес основным"
+            }
+        }
+        _ = job
+    }
+
+    /// Форма адреса сохранила (создала или поправила) адрес: выбираем его и считаем
+    /// доставку заново — точка могла смениться.
+    private func addressSaved(_ a: Address, created: Bool) {
+        addressActionError = nil
+        if created || selectedAddress?.id == a.id {
+            selectedAddress = a
+            AddressCheckoutMemo.pick(a.id)
+            quote = nil; quotedGoods = nil; quoteError = nil
+            errorText = nil
+            let job: Task<Void, Never> = Task { @MainActor in await loadAddresses(selectAfter: a) }
+            _ = job
+        } else {
+            let job: Task<Void, Never> = Task { @MainActor in await loadAddresses(andQuote: false) }
+            _ = job
+        }
+    }
+
+    private var tableField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: YMSpace.sm) {
+                Image(systemName: "number").font(.system(size: 15))
+                    .foregroundStyle(tableError == nil ? YMColor.muted : YMColor.statusCancel)
+                // П-27.1: заведение требует номер стола — так и пишем в поле.
+                TextField(shop?.dineInTableRequired == true ? "Номер стола (обязательно)" : "Номер стола", text: $tableNumber)
+                    .focused($field, equals: .table)
+                    .ymFont(13.5)
+                    .foregroundStyle(YMColor.text)
+                    .tint(YMColor.accent)
+                    // Черновик пишет onChange(draftSnapshot); правка номера снимает «Стол не найден».
+                    .onChange(of: tableNumber) { _ in if tableError != nil { tableError = nil } }
+                    // П-25 №6: table_number сервер хранит до 20 знаков.
+                    .ymMaxLength($tableNumber, 20)
+            }
+            .modifier(CheckoutFieldBox(v2: newOrderLook))
+            // 422 bad_table: сервер не нашёл стол — подсказка у самого поля, введённое не стираем.
+            if let te = tableError {
+                Text(te).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     /// Самовывоз: «Заберёте заказ в заведении» и адрес заведения (как Android).
@@ -1171,7 +1364,7 @@ struct CheckoutView: View {
                     .foregroundStyle(appliedCode != nil ? YMColor.accent : YMColor.statusCancel)
             }
         }
-        .onChange(of: appliedCode) { c in CheckoutDraft.shopId = cart.shopId; CheckoutDraft.promo = c }
+        // Промокод в черновик пишет onChange(draftSnapshot) на корне экрана.
     }
 
     private var commentField: some View {
@@ -1182,7 +1375,7 @@ struct CheckoutView: View {
                 .ymFont(13.5)
                 .foregroundStyle(YMColor.text)
                 .tint(YMColor.accent)
-                .onChange(of: comment) { v in CheckoutDraft.shopId = cart.shopId; CheckoutDraft.comment = v }
+                // Комментарий в черновик (на диск) пишет onChange(draftSnapshot) на корне экрана.
                 // П-25 №6: comment заказа сервер молча режет до 490 знаков.
                 .ymMaxLength($comment, 490)
         }
@@ -1480,7 +1673,7 @@ struct CheckoutView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         if selectedAddress != nil && noAddress && (shop != nil || cart.shopSlug == nil) {
-            Text("У этого адреса нет точки на карте — зону доставки не определить. Добавьте адрес заново, выбрав улицу из подсказок.")
+            Text("У этого адреса нет точки на карте — зону доставки не определить. Нажмите «…» у адреса → «Изменить» и уточните точку на карте.")
                 .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1595,10 +1788,11 @@ struct CheckoutView: View {
                     ForEach(cart.lines) { line in
                         VStack(alignment: .leading, spacing: YMSpace.xs) {
                             CheckoutRow(line: line, lines: cart.lines)
+                            lineIssueNote(line.key)
                             DishCommentField(text: Binding(
                                 get: { dishComments[line.key] ?? "" },
                                 set: { dishComments[line.key] = $0 }
-                            ))
+                            ), lineKey: line.key, focus: $field)
                             if shop?.mode != "service" {
                                 ItemSubstitutionMenu(value: Binding(
                                     get: { itemSubst[line.key] },
@@ -1616,8 +1810,9 @@ struct CheckoutView: View {
                 if shop?.mode != "service" {
                     SubstitutionPickerBlock()
                     if fulfillment == .delivery {
-                        TipPickerBlock(choice: $tipChoice, custom: $tipCustom, invalid: tipInvalid)
-                        DoorRecipientBlock(leave: $leaveAtDoor, name: $recipientName, phone: $recipientPhone, phoneInvalid: recipientInvalid)
+                        TipPickerBlock(choice: $tipChoice, custom: $tipCustom, invalid: tipInvalid, focus: $field)
+                        DoorRecipientBlock(leave: $leaveAtDoor, name: $recipientName, phone: $recipientPhone,
+                                           phoneInvalid: recipientInvalid, focus: $field)
                     }
                 }
 
@@ -1645,13 +1840,16 @@ struct CheckoutView: View {
 
     /// Дни для листа «Ко времени» в новом виде: независимо от needTime (preorderDays при byTime=false пуст).
     private var allPreorderDaysV2: [PreorderDay] {
-        PreorderSlots.build(shop?.statusSchedule, tz: ShopTime.zone(shop?.timezone))
+        _ = minuteTick   // checkout №10: слоты листа — тоже по минутному тику
+        return PreorderSlots.build(shop?.statusSchedule, tz: ShopTime.zone(shop?.timezone))
     }
 
     private var ctaTitleV2: String {
         let sum = Money.format(grandTotal)
         if shopClosed { return "Оформить предзаказ · " + sum }
-        return (payment == .cash ? "Оформить заказ · " : "Оплатить · ") + sum
+        // checkout №9: онлайн-оплаты заказа нет (картой/СБП — при получении), «Оплатить»
+        // обещало форму оплаты сейчас. Для всех способов — «Оформить заказ» (как старый вид).
+        return "Оформить заказ · " + sum
     }
 
     @ViewBuilder private var ctaContentV2: some View {
@@ -1697,7 +1895,8 @@ struct CheckoutView: View {
     // MARK: - Загрузка / расчёт
 
     // Загрузка списка адресов. selectAfter — если задан, выбрать именно его (после создания).
-    private func loadAddresses(selectAfter: Address? = nil) async {
+    /// andQuote: false — расчёт доставки сделает вызывающий (открытие экрана: один раз после карточки).
+    private func loadAddresses(selectAfter: Address? = nil, andQuote: Bool = true) async {
         do {
             let list: [Address] = try await API.shared.list("api/v1/profile/addresses")
             await MainActor.run {
@@ -1706,12 +1905,20 @@ struct CheckoutView: View {
                 if let want = selectAfter,
                    let match = list.first(where: { $0.id == want.id }) ?? list.max(by: { $0.id < $1.id }) {
                     selectedAddress = match
-                } else if selectedAddress == nil {
-                    // По умолчанию — основной адрес (с координатами) → сразу считается доставка.
-                    selectedAddress = list.first(where: { $0.isDefaultBool }) ?? list.first
+                } else if let cur = selectedAddress, let fresh = list.first(where: { $0.id == cur.id }) {
+                    // Адрес поправили (здесь или в профиле): берём свежую версию; точка
+                    // сменилась — прежняя цена доставки к нему не относится.
+                    if fresh.lat != cur.lat || fresh.lng != cur.lng { quote = nil; quotedGoods = nil; quoteError = nil }
+                    selectedAddress = fresh
+                } else {
+                    // Решение владельца №3: выбранный в этом запуске (пережил возврат в корзину),
+                    // иначе адрес последнего заказа, иначе основной. Выбранный удалён — так же.
+                    if selectedAddress != nil { quote = nil; quotedGoods = nil; quoteError = nil }
+                    selectedAddress = AddressCheckoutMemo.preferred(in: list)
+                        ?? list.first(where: { $0.isDefaultBool }) ?? list.first
                 }
             }
-            await quoteDelivery()
+            if andQuote { await quoteDelivery() }
         } catch is CancellationError {
         } catch {
             // Список не пришёл: показываем причину и «повторить», а не «Нет
@@ -1722,6 +1929,7 @@ struct CheckoutView: View {
 
     private func selectAddress(_ a: Address) {
         selectedAddress = a
+        AddressCheckoutMemo.pick(a.id)   // выбор переживает возврат в корзину
         // Цена доставки прежнего адреса не должна висеть для нового: раньше,
         // пока считался новый адрес, можно было оформить заказ по старой цене,
         // а сервер брал цену своей зоны.
@@ -1732,6 +1940,12 @@ struct CheckoutView: View {
 
     // Серверный расчёт доставки по координатам адреса. shop_id — из корзины.
     private func quoteDelivery() async {
+        // checkout №3: каждый новый расчёт отменяет прошлый — ответ прежнего (по старой сумме
+        // или адресу), пришедший позже, на экран не кладём.
+        let token = await MainActor.run { () -> Int in
+            quoteToken &+= 1
+            return quoteToken
+        }
         guard fulfillment == .delivery,
               let a = selectedAddress,
               let sid = cart.shopId else {
@@ -1764,7 +1978,7 @@ struct CheckoutView: View {
             // ответ клал цену и зону прежнего адреса на новый.
             // И заведение корзины то же: ответ по прежнему заведению (корзину
             // сменили, пока шёл расчёт) мог прийти последним и лечь на новое.
-            let current = await MainActor.run { selectedAddress?.id == a.id && fulfillment == .delivery && cart.shopId == sid }
+            let current = await MainActor.run { quoteToken == token && selectedAddress?.id == a.id && fulfillment == .delivery && cart.shopId == sid }
             guard current else { return }
             // Пересчёт акций — ПОСЛЕ расчёта доставки: движок должен видеть её цену
             // (иначе акция «бесплатная доставка от N» не сработает).
@@ -1773,7 +1987,7 @@ struct CheckoutView: View {
             // Экран ушёл (смена вкладки) — это не ошибка. Раньше под адресом
             // появлялось английское «The operation couldn’t be completed…».
         } catch {
-            let current = await MainActor.run { selectedAddress?.id == a.id && fulfillment == .delivery && cart.shopId == sid }
+            let current = await MainActor.run { quoteToken == token && selectedAddress?.id == a.id && fulfillment == .delivery && cart.shopId == sid }
             guard current else { return }
             await MainActor.run {
                 quote = nil
@@ -1843,7 +2057,9 @@ struct CheckoutView: View {
 
     /// Часть оплаты баллами — списание: сначала Face ID / Touch ID / код-пароль (отмена — ничего не списываем).
     private func placeOrder() {
-        guard ctaEnabled else { return }
+        // checkout №10: кнопка выглядела активной (экран не перерисовался), а нажатие молча
+        // ничего не делало — теперь называем причину над кнопкой.
+        guard ctaEnabled else { explainDisabledTap(); return }
         guard spendPoints, pointsSpent > 0, PayConfirm.isRequired else {
             performPlaceOrder()
             return
@@ -1854,8 +2070,15 @@ struct CheckoutView: View {
         }
     }
 
+    /// Нажатие при неактивной кнопке: причина текстом (ctaHint), а не тишина.
+    private func explainDisabledTap() {
+        if placing || cart.isEmpty { return }
+        errorText = ctaHint ?? "Подождите — пересчитываем заказ"
+    }
+
     private func performPlaceOrder() {
-        guard ctaEnabled, let shopId = cart.shopId, !cart.isEmpty else { return }
+        guard ctaEnabled else { explainDisabledTap(); return }
+        guard let shopId = cart.shopId, !cart.isEmpty else { return }
         if fulfillment == .delivery {
             if selectedAddress == nil { errorText = "Выберите адрес доставки"; return }
             if let q = quote, !q.available { errorText = q.reason ?? "Доставка по этому адресу недоступна"; return }
@@ -1882,7 +2105,9 @@ struct CheckoutView: View {
             deliveryPrice: dp,
             lat: fulfillment == .delivery ? selectedAddress?.lat : nil,
             lng: fulfillment == .delivery ? selectedAddress?.lng : nil,
-            spendPointsAll: spendPoints,
+            // checkout №7 (как Android): без пришедшего предпросмотра баллы не списываем — иначе
+            // сервер списал бы их мимо Face ID (проверка в placeOrder смотрит на pointsSpent > 0).
+            spendPointsAll: spendPoints && pointsSpent > 0,
             // Ключ живёт в корзине, а не в экране: после таймаута человек
             // возвращался в корзину и снова в оформление — новый экран слал
             // новый ключ, и создавался второй заказ.
@@ -1898,7 +2123,8 @@ struct CheckoutView: View {
             tip: tipShown ? TipLogic.wire(tipAmount) : nil,
             leaveAtDoor: (tipShown && leaveAtDoor) ? true : nil,
             recipientName: tipShown ? DoorLogic.nameWire(recipientName) : nil,
-            recipientPhone: tipShown ? DoorLogic.phoneWire(recipientPhone) : nil
+            recipientPhone: tipShown ? DoorLogic.phoneWire(recipientPhone) : nil,
+            expectedTotal: expectedTotalWire
         )
         // П-72 п.3: повтор неотвеченного оформления общего заказа уйдёт на тот же адрес.
         if let gc = groupCode { GroupCheckoutMemo.set(gc, for: body.idempotencyKey) }
@@ -1926,6 +2152,16 @@ struct CheckoutView: View {
         send(body, retry: false)
     }
 
+    /// checkout №4: «Осталось 2 порции» / «Нет в наличии…» под позицией (по последней сверке строк).
+    @ViewBuilder
+    private func lineIssueNote(_ lineKey: String) -> some View {
+        if let t = lineIssues[lineKey] {
+            Text(t).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     /// Комментарий к блюду для тела заказа: обрезан до 200, пусто — nil.
     private func dishCommentWire(_ lineKey: String) -> String? {
         let t = (dishComments[lineKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1950,11 +2186,18 @@ struct CheckoutView: View {
         let key = body.idempotencyKey
         let gcode = groupCode ?? GroupCheckoutMemo.code(for: key)
         let apiPath = gcode.map { "api/v1/group-carts/\($0)/checkout" } ?? "api/v1/orders"
+        // stab №4: заблокировал телефон сразу после «Оформить» — iOS даёт дослать запрос.
+        let bg = CheckoutBgTask(name: "order")
+        // Решение владельца №3: адрес успешного заказа с доставкой — выбор по умолчанию в следующий раз.
+        let usedAddressId: Int? = body.deliveryType == "delivery" ? selectedAddress?.id : nil
         Task {
             do {
                 let r: OrderCreateResult = try await API.shared.post(apiPath, body: body)
                 await MainActor.run {
+                    bg.end()
+                    if let u = usedAddressId { AddressCheckoutMemo.rememberUsed(u) }
                     GroupCheckoutMemo.clear(key)
+                    totalAckSent = nil; totalAckServer = nil
                     Haptics.success()
                     Track.orderCreated(id: r.resolvedId ?? 0)
                     // Первый оформленный заказ: самое понятное место спросить про уведомления (.denied не переспрашиваем).
@@ -1975,6 +2218,7 @@ struct CheckoutView: View {
                 }
             } catch {
                 await MainActor.run {
+                    bg.end()
                     Haptics.error()
                     let keep = Self.outcomeUnknown(error) || (retry && Self.beforeDupCheck(error))
                     if keep { cart.markOrderUnknown(key: key) } else { cart.dropPendingOrder(key: key); GroupCheckoutMemo.clear(key) }
@@ -2000,9 +2244,52 @@ struct CheckoutView: View {
                         // Текст сервера показан; следующий «Оформить» — с новым ключом,
                         // иначе каждое нажатие получало бы тот же отказ.
                         cart.renewCheckoutKey(ifCurrent: key)
+                    } else {
+                        // П-92 и checkout №1, №4, №5: новые коды и отказы без кода.
+                        handleOrderReject(api, sentTotal: body.expectedTotal)
                     }
                 }
             }
+        }
+    }
+
+    /// Отказ оформления, который не разобран выше (price_changed, paused, idempotency_key_reused).
+    /// Текст сервера уже в errorText; здесь — что перечитать, чтобы повтор не дал тот же отказ.
+    private func handleOrderReject(_ api: APIError?, sentTotal: String?) {
+        guard let api else { return }
+        let status = api.rejectStatus ?? 0
+        let code = api.errorCode
+        if status == 409 && code == "total_changed" {
+            // checkout №1 (П-92): итог сервера разошёлся с показанным (акция кончилась, сменился
+            // тариф доставки или сбор) — заказ НЕ создан. Как price_changed, плюс заново карточка
+            // (сбор), доставка и код; новый итог уйдёт следующим нажатием.
+            // Запоминаем пару «отправили / сервер» (expectedTotalWire — защита от зацикливания).
+            let serverRaw = (api.rejectDetails?["total"] ?? "").trimmingCharacters(in: .whitespaces)
+            if let sent = sentTotal, let was = Decimal(string: sent), let now = Decimal(string: serverRaw) {
+                totalAckSent = sent
+                totalAckServer = Money.wire(now)
+                errorText = "Итог изменился: было \(Money.format(was)), стало \(Money.format(now)) — проверьте"
+            }
+            pricesCheckedFor = nil
+            Task { await reloadAfterLongBackground() }
+            refreshPromo()
+        } else if code == "bad_table" {
+            // П-92 (422 bad_table): такого стола нет. Номер не стираем — подсказка у поля и фокус в нём.
+            let t = "Стол не найден — проверьте номер стола"
+            errorText = t
+            tableError = t
+            if fulfillment == .dineIn { field = .table }
+        } else if status == 409 && (code == "items_unavailable" || (code == nil && api.idempotencyCode == nil)) {
+            // checkout №4: «Часть товаров закончилась» (сейчас без кода, П-92 — items_unavailable).
+            // Перезапускаем пересчёт и сверку строк: под позициями появится, что закончилось
+            // («Осталось 2 порции», «Нет в наличии»), а не тот же отказ по кругу.
+            pricesCheckedFor = nil
+            refreshPromo()
+        } else if code == "shop_closed" || (status == 422 && code == nil) {
+            // checkout №5: заведение закрылось, пока экран был открыт (422 «…оформите предзаказ»;
+            // П-92 — shop_closed). Перечитываем карточку — экран сам переходит в предзаказ
+            // («Оформить предзаказ», выбор времени).
+            if let slug = cart.shopSlug { Task { await loadShop(slug) } }
         }
     }
 
@@ -2065,8 +2352,13 @@ struct CheckoutView: View {
                 var gone: [String] = []
                 var cut: [String] = []
                 var need: [String] = []
+                // checkout №4 (паритет с Android portions_left): пометка под самой позицией.
+                var issues: [String: String] = [:]
                 for (i, line) in sent.enumerated() {
                     guard let row = v?.items?.first(where: { $0.row == i && $0.productId == line.productId }) else { continue }
+                    if let t = CheckoutLineIssue.text(available: row.available, portionsLeft: row.portionsLeft) {
+                        issues[line.key] = t
+                    }
                     if row.available != true { gone.append(line.name); continue }
                     // Группа добавок стала обязательной: сервер такой заказ не примет.
                     if let mm = row.modsMissing, !mm.isEmpty { need.append("«\(mm)» для «\(line.name)»") }
@@ -2078,6 +2370,7 @@ struct CheckoutView: View {
                 }
                 let changed = v != nil && cart.applyPrices(prices)
                 let now = cart.total
+                if v != nil { lineIssues = issues }
                 // Причину называем точно: недоступная позиция или урезанные добавки —
                 // это не «цены изменились».
                 var parts: [String] = []
@@ -2200,7 +2493,8 @@ extension CheckoutView {
         shop = nil; shopLoadError = nil
         quote = nil; quotedGoods = nil; quoteError = nil
         promo = nil; spendPoints = false; errorText = nil
-        tableNumber = ""
+        tableNumber = ""; tableError = nil
+        totalAckSent = nil; totalAckServer = nil   // итог сервера прежнего заведения к новому не относится
         // Комментарий («подъезд 3», «без лука») и комментарии к блюдам относились к
         // прежнему заведению — в заказ нового не переносим (паритет с Android).
         comment = ""; dishComments = [:]; itemSubst = [:]
@@ -2227,6 +2521,9 @@ extension CheckoutView {
     fileprivate func resetForAccount() {
         if appliedCode != nil { reapplyCode = appliedCode }
         if let id = selectedAddress?.id { reselectAddressId = id }
+        // stab: «Оплатить баллами» был включён — после повторного входа включаем снова
+        // (раньше гас, и человек оформлял без баллов, хотя включал их; Android держит).
+        if spendPoints { reapplySpend = true }
         addresses = []; addressesError = nil; selectedAddress = nil
         quote = nil; quotedGoods = nil; quoteError = nil
         promo = nil; spendPoints = false; promoPending = false; promoTask?.cancel()
@@ -2237,6 +2534,7 @@ extension CheckoutView {
         reapplyCode = nil
         let keep = reselectAddressId
         reselectAddressId = nil
+        if reapplySpend { spendPoints = true; reapplySpend = false }
         Task {
             await loadAddresses()
             if let keep {
@@ -2251,196 +2549,154 @@ extension CheckoutView {
         }
     }
 
-    /// Ушли в корзину поправить количество и вернулись — комментарий, номер
-    /// стола и промокод раньше пропадали (экран создаётся заново).
+    /// Ушли в корзину поправить количество и вернулись (или iOS выгрузила приложение в
+    /// фоне) — комментарий, стол, промокод, комментарии к блюдам, оплата, время, чаевые и
+    /// получатель раньше пропадали: экран создаётся заново, черновик жил только в памяти.
     fileprivate func restoreDraft() {
-        guard CheckoutDraft.shopId != nil, CheckoutDraft.shopId == cart.shopId else { return }
-        if comment.isEmpty { comment = CheckoutDraft.comment }
-        if tableNumber.isEmpty { tableNumber = CheckoutDraft.table }
-        if appliedCode == nil, promoInput.isEmpty, let c = CheckoutDraft.promo, !c.isEmpty {
+        let d = CheckoutDraft.state
+        guard let sid = d.shopId, sid == cart.shopId else { return }
+        if comment.isEmpty { comment = d.comment ?? "" }
+        if tableNumber.isEmpty { tableNumber = d.table ?? "" }
+        if dishComments.isEmpty, let dc = d.dishComments {
+            // Только для строк, которые есть в корзине сейчас.
+            let keys = Set(cart.lines.map { $0.key })
+            dishComments = dc.filter { keys.contains($0.key) }
+        }
+        if let raw = d.payment, let p = Payment.allCases.first(where: { $0.rawValue == raw }) { payment = p }
+        if let b = d.byTime { byTime = b }
+        if preorderAt == nil, let p = d.preorderAt { preorderAt = p }
+        if let t = d.tipChoice { tipChoice = t }
+        if tipCustom.isEmpty { tipCustom = d.tipCustom ?? "" }
+        if let l = d.leaveAtDoor { leaveAtDoor = l }
+        if recipientName.isEmpty { recipientName = d.recipientName ?? "" }
+        if recipientPhone.isEmpty { recipientPhone = d.recipientPhone ?? "" }
+        if appliedCode == nil, promoInput.isEmpty, let c = d.promo, !c.isEmpty {
             promoInput = c
             Task { await applyCode(c) }
         }
     }
+
+    /// checkout №6 / stab №2–3: то, что сейчас на экране, — для черновика на диске.
+    /// Одно сравнение вместо onChange на каждое поле.
+    fileprivate var draftSnapshot: CheckoutDraftState {
+        var s = CheckoutDraftState()
+        s.shopId = cart.shopId
+        s.comment = comment
+        s.table = tableNumber
+        s.promo = appliedCode
+        s.dishComments = dishComments.filter { !$0.value.isEmpty }
+        s.payment = payment.rawValue
+        s.byTime = byTime
+        s.preorderAt = preorderAt
+        s.tipChoice = tipChoice
+        s.tipCustom = tipCustom
+        s.leaveAtDoor = leaveAtDoor
+        s.recipientName = recipientName
+        s.recipientPhone = recipientPhone
+        return s
+    }
+
+    /// Пустая корзина (заказ оформлен, корзину очистили) — не пишем: черновик уже стёрт
+    /// (CheckoutDraft.clear), и данные прошлого заказа не должны лечь на диск снова.
+    fileprivate func saveDraft(_ s: CheckoutDraftState) {
+        guard s.shopId != nil, !cart.isEmpty else { return }
+        CheckoutDraft.state = s
+    }
 }
 
-/// Черновик полей оформления — в памяти, пока приложение живо. Привязан к
-/// заведению корзины; стирается после заказа и при выходе из аккаунта.
+/// Черновик полей оформления на диске (checkout №6, stab №2–3). Все поля необязательные:
+/// черновик прежней версии без нового поля читается, а не теряется целиком.
+struct CheckoutDraftState: Codable, Equatable {
+    var uid: Int?
+    var shopId: Int?
+    var comment: String?
+    var table: String?
+    var promo: String?
+    /// Комментарии к блюдам по ключу строки корзины (К-56 К3).
+    var dishComments: [String: String]?
+    var payment: String?
+    var byTime: Bool?
+    var preorderAt: String?
+    var tipChoice: String?
+    var tipCustom: String?
+    var leaveAtDoor: Bool?
+    var recipientName: String?
+    var recipientPhone: String?
+    var savedAt: Double?
+}
+
+/// Черновик полей оформления. Раньше — только в памяти: iOS выгружала приложение в фоне,
+/// и комментарий «подъезд 3, домофон 45» пропадал, заказ уходил без него (Android хранит
+/// на диске). Теперь — UserDefaults, с id вошедшего: привязан к заведению корзины;
+/// стирается после заказа, при выходе из аккаунта и при входе другого человека
+/// (AuthLastUser.switchTo, Session.signOut, Cart — через clear()). Старше 3 суток не подставляем.
+/// Прежний доступ (shopId/comment/table/promo) сохранён — им пользуется корзина.
 enum CheckoutDraft {
-    static var shopId: Int?
-    static var comment = ""
-    static var table = ""
-    static var promo: String?
-    static func clear() { shopId = nil; comment = ""; table = ""; promo = nil }
+    private static let storeKey = "checkout_draft_v1"
+    private static let maxAge: Double = 3 * 24 * 3600
+    private static var loaded: CheckoutDraftState?
+
+    private static var currentUid: Int { UserDefaults.standard.integer(forKey: AuthLastUser.key) }
+
+    static var state: CheckoutDraftState {
+        get {
+            if let s = loaded { return s }
+            let s = read()
+            loaded = s
+            return s
+        }
+        set {
+            var v = newValue
+            v.uid = currentUid
+            v.savedAt = Date().timeIntervalSince1970
+            loaded = v
+            if let data = try? JSONEncoder().encode(v) {
+                UserDefaults.standard.set(data, forKey: storeKey)
+            }
+        }
+    }
+
+    private static func read() -> CheckoutDraftState {
+        guard let data = UserDefaults.standard.data(forKey: storeKey),
+              let s = try? JSONDecoder().decode(CheckoutDraftState.self, from: data) else { return CheckoutDraftState() }
+        // Черновик другого вошедшего или слишком старый — не подставляем.
+        let me = currentUid
+        if let u = s.uid, u != 0, me != 0, u != me { return CheckoutDraftState() }
+        if let at = s.savedAt, Date().timeIntervalSince1970 - at > maxAge { return CheckoutDraftState() }
+        return s
+    }
+
+    static var shopId: Int? {
+        get { state.shopId }
+        set {
+            // Другое заведение («Очистить и начать новую» — Cart.clear черновик не стирает):
+            // промокод, чаевые, оплата, время, стол и получатель прежнего не переносятся.
+            if newValue != state.shopId {
+                var fresh = CheckoutDraftState()
+                fresh.shopId = newValue
+                state = fresh
+            }
+        }
+    }
+    static var comment: String {
+        get { state.comment ?? "" }
+        set { state.comment = newValue }
+    }
+    static var table: String {
+        get { state.table ?? "" }
+        set { state.table = newValue }
+    }
+    static var promo: String? {
+        get { state.promo }
+        set { state.promo = newValue }
+    }
+    static func clear() {
+        loaded = CheckoutDraftState()
+        UserDefaults.standard.removeObject(forKey: storeKey)
+    }
 }
 
-// MARK: - Форма нового адреса (шторка). Город НЕ вводится — из Session.cityName.
-//         Улица — Dadata-подсказки строго по выбранному городу.
-
-private struct AddAddressSheet: View {
-    let cityName: String
-    var onSaved: (Address) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var label = "Дом"
-    @State private var street = ""
-    @State private var house = ""
-    @State private var apartment = ""
-    @State private var entrance = ""
-    @State private var floor = ""
-    @State private var intercom = ""
-    @State private var lat: Double?
-    @State private var lng: Double?
-
-    @State private var suggestions: [AddrSuggest] = []
-    @State private var suggestTask: Task<Void, Never>?
-    @State private var suppressSuggest = false
-    @State private var needHouse = false
-    @FocusState private var streetFocused: Bool
-    @State private var saving = false
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                // П-25 №6: пределы полей адреса — как хранит сервер (лишнее он режет молча).
-                Section { TextField("Название (Дом, Работа…)", text: $label).ymMaxLength($label, 100) }
-                Section("Адрес") {
-                    // Город берётся из настроек — не поле ввода.
-                    if !cityName.isEmpty {
-                        HStack { Text("Город"); Spacer(); Text(cityName).foregroundStyle(YMColor.muted) }
-                    }
-                    TextField("Улица", text: $street)
-                        .focused($streetFocused)
-                        .onChange(of: street) { v in scheduleSuggest(v) }
-                        .onChange(of: streetFocused) { f in if !f { suggestions = [] } }
-                        .ymMaxLength($street, 190)
-                    // Подсказки (серверный прокси), отфильтрованные по выбранному городу.
-                    if streetFocused && !suggestions.isEmpty {
-                        AddressSuggestRows(items: suggestions) { s in pick(s) }
-                    }
-                    if needHouse {
-                        Text("Укажите номер дома").font(YMFont.caption).foregroundStyle(YMColor.muted)
-                    }
-                    TextField("Дом", text: $house).ymMaxLength($house, 30)
-                    TextField("Квартира (по желанию)", text: $apartment).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($apartment, 30)
-                    TextField("Подъезд (по желанию)", text: $entrance).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($entrance, 20)
-                    TextField("Этаж (по желанию)", text: $floor).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($floor, 20)
-                    TextField("Домофон (по желанию)", text: $intercom).keyboardType(.numbersAndPunctuation)
-                        .ymMaxLength($intercom, 50)
-                }
-                if let e = error { Text(e).foregroundStyle(YMColor.statusCancel).font(YMFont.caption) }
-                Section {
-                    Button(action: save) {
-                        HStack { Spacer()
-                            if saving { ProgressView() } else { Text("Сохранить").font(YMFont.golos(17, .bold, relativeTo: .body)) }
-                            Spacer() }
-                    }
-                    .disabled(saving)
-                }
-            }
-            .navigationTitle("Новый адрес")
-            .navigationBarTitleDisplayMode(.inline)
-            // Пока адрес сохраняется, шторку не закрыть: смахнул — ошибка
-            // сохранения пропадала вместе со шторкой, а введённый адрес терялся.
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() }.disabled(saving) } }
-        }
-        .tint(YMColor.accent)
-        .presentationDetents([.large])
-        .interactiveDismissDisabled(saving)
-    }
-
-    private func suggestLine(_ s: AddrSuggest) -> String {
-        var line = s.street ?? ""
-        if let h = s.house, !h.isEmpty { line += (line.isEmpty ? "" : ", ") + "д. \(h)" }
-        return line.isEmpty ? (s.value ?? "") : line
-    }
-
-    // Подсказки адреса (Dadata через сервер). Дебаунс 300 мс. Только выбранный город.
-    private func scheduleSuggest(_ text: String) {
-        suggestTask?.cancel()
-        // ВАЖНО: сначала проверяем suppressSuggest. pick() меняет street → сюда прилетает onChange;
-        // если сбросить lat/lng ДО этой проверки — обнулим только что выбранные координаты (баг
-        // «Выберите адрес из подсказок» после выбора). Обнуляем ТОЛЬКО при ручном вводе.
-        if suppressSuggest { suppressSuggest = false; suggestions = []; return }
-        needHouse = false
-        lat = nil; lng = nil   // ручной ввод улицы — координаты недействительны, пока не выбрана подсказка
-        let q = text.trimmingCharacters(in: .whitespaces)
-        guard q.count >= 3 else { suggestions = []; return }
-        // Запрос строим как «<Город>, <ввод>» — Dadata приоритезирует этот город.
-        let query = cityName.isEmpty ? q : "\(cityName), \(q)"
-        suggestTask = Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            if Task.isCancelled { return }
-            let res: [AddrSuggest] = await AddressSuggestService.shared.fetch(query) ?? []
-            if Task.isCancelled { return }
-            // Дополнительная фильтрация: остаются только адреса выбранного города
-            // (или без города — если прокси не вернул city), чтобы улицы других городов не лезли.
-            let filtered = res.filter { s in
-                cityName.isEmpty || (s.city?.isEmpty ?? true) || s.city?.caseInsensitiveCompare(cityName) == .orderedSame
-            }
-            await MainActor.run { suggestions = filtered }
-        }
-    }
-
-    // Выбор подсказки: заполняем улицу/дом/координаты.
-    private func pick(_ s: AddrSuggest) {
-        let newStreet = s.street?.isEmpty == false ? s.street! : (s.value ?? street)
-        // Улица не меняется — onChange не придёт; взведённый флаг съел бы следующую ручную правку
-        // (не сбросил бы lat/lng и подсказки).
-        suppressSuggest = newStreet != street
-        street = newStreet
-        if let h = s.house, !h.isEmpty { house = h }
-        lat = s.lat; lng = s.lng
-        suggestions = []
-        needHouse = s.house?.isEmpty ?? true
-        streetFocused = true   // курсор остаётся в поле
-    }
-
-    private func save() {
-        // Двойное нажатие до перерисовки кнопки сохраняло адрес дважды.
-        guard !saving else { return }
-        if street.trimmingCharacters(in: .whitespaces).isEmpty { error = "Укажите улицу"; return }
-        if house.trimmingCharacters(in: .whitespaces).isEmpty { error = "Укажите номер дома"; return }
-        // Координаты могут отсутствовать (подсказка без geo) — сервер догеокодирует адрес при сохранении.
-        saving = true; error = nil
-        let body = NewAddressBody(
-            label: label.trimmingCharacters(in: .whitespaces).isEmpty ? "Адрес" : label,
-            city: cityName.isEmpty ? nil : cityName,
-            street: street,
-            house: house.isEmpty ? nil : house,
-            apartment: apartment.isEmpty ? nil : apartment,
-            entrance: entrance.isEmpty ? nil : entrance,
-            floor: floor.isEmpty ? nil : floor,
-            intercom: intercom.isEmpty ? nil : intercom,
-            lat: lat, lng: lng
-        )
-        // Локальный объект — чтобы сразу выбрать созданный адрес (id уточнится при перезагрузке списка).
-        let optimistic = Address(
-            id: Int.min, label: label, city: cityName.isEmpty ? nil : cityName,
-            street: street, house: house.isEmpty ? nil : house,
-            apartment: apartment.isEmpty ? nil : apartment, entrance: entrance.isEmpty ? nil : entrance,
-            floor: floor.isEmpty ? nil : floor, intercom: intercom.isEmpty ? nil : intercom,
-            lat: lat, lng: lng, isDefault: nil
-        )
-        Task {
-            do {
-                // П-27.14: ключ повтора — повтор после обрыва связи не создаёт второй адрес.
-                try await API.shared.postVoid("api/v1/profile/addresses", body: body, retryKey: true)
-                // Перечитываем список — сервер догеокодировал координаты; берём созданный адрес (макс. id).
-                let list: [Address] = (try? await API.shared.list("api/v1/profile/addresses")) ?? []
-                let created = list.max(by: { $0.id < $1.id }) ?? optimistic
-                await MainActor.run { Haptics.success(); onSaved(created); dismiss() }
-            } catch {
-                await MainActor.run { Haptics.error(); self.error = error.localizedDescription; saving = false }
-            }
-        }
-    }
-}
+// Форма нового адреса и правки — общая с профилем: Features/Address/AddressFormView.swift.
 
 // MARK: - Строка товара (read-only, без степпера — как в макете checkout)
 

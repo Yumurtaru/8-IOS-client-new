@@ -138,6 +138,29 @@ func snapCartQty(_ line: CartLine, _ q: Double) -> Double {
     return max(0.001, r3(q))
 }
 
+/// Сверка корзины: сколько можно оставить при остатке `limit` — вниз по шагу строки
+/// (штучный — целое, один размер / шаг продавца — кратно ему). nil — меньше одного шага
+/// или не меньше, чем уже в строке (уменьшать нечего).
+func cartKeepQty(_ line: CartLine, upTo limit: Double) -> Double? {
+    guard limit.isFinite, limit > 0 else { return nil }
+    func r3(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+    let q: Double
+    if !line.isFractional {
+        q = (limit + 1e-9).rounded(.down)
+    } else {
+        let ps = line.presets
+        if ps.count >= 2 {
+            q = r3((limit * 1000 + 1e-6).rounded(.down) / 1000)
+            if q < (ps.first ?? 0.001) { return nil }
+        } else {
+            let s: Double = ps.count == 1 ? ps[0] : ((line.qtyStep ?? 0) > 0 ? (line.qtyStep ?? 0.001) : 0.001)
+            q = r3((limit / s + 1e-9).rounded(.down) * s)
+        }
+    }
+    guard q > 0, q < line.qty - 0.0005 else { return nil }
+    return q
+}
+
 
 /// AT-1/AT-3: заказ отправлен, окончательного ответа нет. Хранит ТО ЖЕ тело
 /// запроса (JSON, с ключом повтора), что ушло на сервер, и состав, который видел
@@ -204,6 +227,13 @@ final class Cart: ObservableObject {
     @Published private(set) var shopId: Int?
     @Published private(set) var shopName: String?
     @Published private(set) var shopSlug: String?
+    /// Решение владельца №1 (01.12): город, в котором клали товары (Session.cityId на момент
+    /// первого добавления в пустую корзину / смены заведения). nil — пустая корзина или
+    /// корзина, сохранённая до этой версии (город тогда берём из прежнего города шапки).
+    @Published private(set) var cityId: Int?
+    private(set) var cityName: String?
+    private static let cityStore = "cart_city_id"
+    private static let cityNameStore = "cart_city_name"
 
     var count: Int { lines.reduce(0) { $0 + ($1.isFractional ? 1 : Cart.badgeUnits($1.qty)) } }
     /// Сколько единиц строка даёт в значке корзины. Не число / бесконечность — 1 (раньше Int(inf) ронял приложение).
@@ -360,8 +390,12 @@ final class Cart: ObservableObject {
     @discardableResult
     func setLines(_ newLines: [CartLine], shopId: Int, shopName: String?, shopSlug: String?) -> Bool {
         if checkLocked() { return false }
+        // Город корзины — только для новой корзины (была пуста или другое заведение);
+        // повтор заказа того же заведения поверх непустой корзины город не переписывает.
+        let freshCart = lines.isEmpty || self.shopId != shopId
         lines = newLines
         self.shopId = shopId; self.shopName = shopName; self.shopSlug = shopSlug
+        if freshCart { stampCity() }
         save()
         return true
     }
@@ -370,8 +404,11 @@ final class Cart: ObservableObject {
     @discardableResult
     func add(product: ProductDetail, modifierIds: [Int], options: [ModifierOption], shopId: Int, shopName: String?, qty: Double = 1, seed: Product? = nil) -> Bool {
         if checkLocked() { return false }
+        // Новая корзина (была пуста или другое заведение) — запоминаем город, где кладут.
+        let freshCart = lines.isEmpty || self.shopId != shopId
         if self.shopId != nil && self.shopId != shopId { lines = [] } // корзина из одного заведения
         self.shopId = shopId; self.shopName = shopName; self.shopSlug = product.shopSlug
+        if freshCart { stampCity() }
         let chosen = options.filter { modifierIds.contains($0.id) }
         // П-91: превью берём у списочного товара, только если это то же фото, что первое в карточке.
         let thumb: String? = (seed?.photo != nil && seed?.photo == product.photos?.first?.pathWebp) ? seed?.imageThumb : nil
@@ -424,6 +461,61 @@ final class Cart: ObservableObject {
             save()
         }
     }
+    /// Сверка корзины (cart/validate): позиции нет в наличии — «Убрать» строку целиком.
+    func remove(_ key: String) {
+        if checkLocked() { return }
+        guard let i = lines.firstIndex(where: { $0.key == key }) else { return }
+        lines.remove(at: i)
+        if lines.isEmpty { shopId = nil; shopName = nil; shopSlug = nil }
+        save()
+    }
+    /// Сверка корзины: «Оставить N» — количество уже по шагу строки (cartKeepQty).
+    func setQty(_ key: String, _ q: Double) {
+        if checkLocked() || !q.isFinite || q <= 0 { return }
+        guard let i = lines.firstIndex(where: { $0.key == key }), abs(lines[i].qty - q) > 0.0005 else { return }
+        lines[i].qty = (q * 1000).rounded() / 1000
+        lines[i].serverWholesale = nil
+        save()
+    }
+
+    /// Решение владельца №1: город в шапке меняется на newCity. Если в корзине товары,
+    /// положенные в другом городе, — текст вопроса «Очистить корзину?», иначе nil.
+    /// Старая корзина без города: считаем, что клали в прежнем городе шапки, и запоминаем его.
+    /// При неотвеченном оформлении корзину чистить нельзя — не спрашиваем.
+    func cityChangeQuestion(to newCity: Int, from oldCity: Int?, fromName oldName: String?) -> String? {
+        guard !lines.isEmpty, pendingOrder == nil else { return nil }
+        if cityId == nil, let oc = oldCity, oc > 0 {
+            cityId = oc
+            cityName = oldName
+            storeCity()
+        }
+        guard let cc = cityId, cc != newCity else { return nil }
+        let shop = (shopName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let shopPart = shop.isEmpty ? "из прежнего города" : "из «\(shop)»"
+        let city = (cityName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cityPart = city.isEmpty ? "" : " (город \(city))"
+        return "В корзине товары \(shopPart)\(cityPart). Очистить корзину?"
+    }
+    /// «Очистить» после смены города. false — корзина заперта неотвеченным оформлением.
+    @discardableResult
+    func clearForCityChange() -> Bool {
+        if checkLocked() { return false }
+        lines = []; shopId = nil; shopName = nil; shopSlug = nil
+        save()
+        // Комментарий, стол и промокод прежнего заведения новой корзине не нужны.
+        CheckoutDraft.clear()
+        return true
+    }
+    private func stampCity() {
+        let c = Session.shared.cityId
+        cityId = (c ?? 0) > 0 ? c : nil
+        cityName = cityId == nil ? nil : Session.shared.cityName
+    }
+    private func storeCity() {
+        if let c = cityId { UserDefaults.standard.set(c, forKey: Cart.cityStore) }
+        else { UserDefaults.standard.removeObject(forKey: Cart.cityStore) }
+        UserDefaults.standard.set(cityName, forKey: Cart.cityNameStore)
+    }
     /// Заказ создан или смена/выход из аккаунта: неотвеченное оформление больше не нужно.
     func clear() {
         pendingOrder = nil; storePending()
@@ -436,6 +528,8 @@ final class Cart: ObservableObject {
         UserDefaults.standard.set(shopId ?? 0, forKey: "cart_shop")
         UserDefaults.standard.set(shopName, forKey: "cart_shop_name")
         UserDefaults.standard.set(shopSlug, forKey: "cart_shop_slug")
+        if lines.isEmpty { cityId = nil; cityName = nil }
+        storeCity()
         // Пустая корзина — ключ не нужен (после заказа clear() его и сменит).
         if lines.isEmpty {
             UserDefaults.standard.removeObject(forKey: Cart.checkoutKeyStore)
@@ -464,8 +558,11 @@ final class Cart: ObservableObject {
         let s = UserDefaults.standard.integer(forKey: "cart_shop"); shopId = s == 0 ? nil : s
         shopName = UserDefaults.standard.string(forKey: "cart_shop_name")
         shopSlug = UserDefaults.standard.string(forKey: "cart_shop_slug")
+        // Город корзины: ключа нет (сохранено до этой версии) — nil, корзина читается как раньше.
+        let cc = UserDefaults.standard.integer(forKey: Cart.cityStore); cityId = cc > 0 ? cc : nil
+        cityName = cityId == nil ? nil : UserDefaults.standard.string(forKey: Cart.cityNameStore)
         // 25-BI-1: строк нет (повреждены/пусто), а магазин остался — корзина «привязана» к чужому магазину.
-        if lines.isEmpty { shopId = nil; shopName = nil; shopSlug = nil }
+        if lines.isEmpty { shopId = nil; shopName = nil; shopSlug = nil; cityId = nil; cityName = nil }
         // AT-3: после перезапуска ответа на прошлую отправку уже не будет — исход неизвестен.
         if let d = UserDefaults.standard.data(forKey: Cart.pendingStore),
            var p = try? JSONDecoder().decode(PendingOrder.self, from: d), !p.key.isEmpty {

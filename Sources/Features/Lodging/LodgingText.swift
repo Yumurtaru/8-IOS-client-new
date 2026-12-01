@@ -127,8 +127,14 @@ enum LodgingText {
     }
 
     static func place(_ item: LodgingItem) -> String {
-        join(placeParts(item.unit?.address ?? item.shop?.address, item.shop?.city))
+        let s = join(placeParts(item.unit?.address ?? item.shop?.address, item.shop?.city))
+        // Решение сайта (П-92): частный дом — до подтверждённой брони адрес приблизительный.
+        guard item.unit?.isAddressApprox == true, !s.isEmpty else { return s }
+        return "\(s) (примерно)"
     }
+
+    /// Частный дом до подтверждённой брони: адрес и точка на карте приблизительные.
+    static let approxAddressNote = "Примерное расположение, точный адрес — после подтверждения брони"
 
     /// Город и адрес без повтора: у многих организаций адрес уже начинается с
     /// города, и «Миллерово · Миллерово ул. Российская 69» читается как сбой
@@ -232,7 +238,11 @@ enum LodgingText {
 
     static func tripStay(_ t: LodgingTrip) -> String {
         var s = stay(checkIn: t.checkInFrom, checkOut: t.checkOutUntil)
-        if let a = t.unit?.address, !a.isEmpty { s += " · " + a }
+        if let a = t.unit?.address, !a.isEmpty {
+            s += " · " + a
+            // Бронь ещё не подтверждена (частный дом) — адрес приблизительный.
+            if t.unit?.isAddressApprox == true { s += " (примерно, точный — после подтверждения брони)" }
+        }
         return s
     }
 

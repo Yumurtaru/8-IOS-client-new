@@ -93,6 +93,8 @@ struct YumurtaApp: App {
                         // Виджеты и Live Activity заказа берут свежие данные при возврате в приложение
                         // (applicationDidBecomeActive в приложении со сценами не вызывается).
                         Task { await OrderWidgetBridge.syncOnActive() }
+                        // П-93: срок «без звука» в чате города вышел (старый сервер) — вернуть прежний уровень.
+                        Task { await CityChatMuteSync.restoreDue() }
                     }
                 }
                 .task {

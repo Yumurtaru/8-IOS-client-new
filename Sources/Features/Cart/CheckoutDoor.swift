@@ -55,6 +55,8 @@ struct DoorRecipientBlock: View {
     @Binding var name: String
     @Binding var phone: String
     let phoneInvalid: Bool
+    /// stab №6: имя и телефон получателя — в общем фокусе экрана (у phonePad нет клавиши «Скрыть»).
+    var focus: FocusState<CheckoutView.Field?>.Binding
     @State private var open = false
 
     var body: some View {
@@ -89,6 +91,7 @@ struct DoorRecipientBlock: View {
 
     @ViewBuilder private var fields: some View {
         TextField("Имя получателя", text: $name)
+            .focused(focus, equals: .recipientName)
             .font(YMFont.body)
             .textContentType(.name)
             .padding(.horizontal, YMSpace.md).padding(.vertical, 10)
@@ -97,6 +100,7 @@ struct DoorRecipientBlock: View {
                 if v.count > DoorLogic.nameMax { name = String(v.prefix(DoorLogic.nameMax)) }
             }
         TextField("+7 900 000-00-00", text: $phone)
+            .focused(focus, equals: .recipientPhone)
             .font(YMFont.body)
             .keyboardType(.phonePad)
             .padding(.horizontal, YMSpace.md).padding(.vertical, 10)
