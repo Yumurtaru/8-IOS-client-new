@@ -149,6 +149,7 @@ struct CityChatBubble: View, Equatable {
 
     /// Сдвиг при свайпе: GestureState сбрасывается сам, в т.ч. при отмене жеста (onEnded тогда не зовётся).
     @GestureState private var dragX: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     nonisolated static func == (a: CityChatBubble, b: CityChatBubble) -> Bool {
         a.message == b.message && a.info == b.info && a.reactionChoices == b.reactionChoices
@@ -265,20 +266,29 @@ struct CityChatBubble: View, Equatable {
         }
     }
 
+    /// Крупный шрифт: реакции переносятся по строкам (FlexibleWrap, Layout iOS 16), иначе уезжают за край пузыря.
+    @ViewBuilder
     private var reactionsRow: some View {
-        HStack(spacing: 4) {
-            ForEach(m.reactions, id: \.emoji) { r in
-                Button { Haptics.selection(); model.toggleReaction(m, emoji: r.emoji) } label: {
-                    Text("\(r.emoji) \(r.count)")
-                        .font(YMFont.caption)
-                        .foregroundStyle(YMColor.text)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(r.mine ? YMColor.accent.opacity(0.25) : YMColor.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(r.mine ? YMColor.accent : YMColor.hairline, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(reactionLabel(r))
+        if dynamicTypeSize.isAccessibilitySize {
+            FlexibleWrap(spacing: 4) { reactionButtons }
+        } else {
+            HStack(spacing: 4) { reactionButtons }
+        }
+    }
+
+    @ViewBuilder
+    private var reactionButtons: some View {
+        ForEach(m.reactions, id: \.emoji) { r in
+            Button { Haptics.selection(); model.toggleReaction(m, emoji: r.emoji) } label: {
+                Text("\(r.emoji) \(r.count)")
+                    .font(YMFont.caption)
+                    .foregroundStyle(YMColor.text)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(r.mine ? YMColor.accent.opacity(0.25) : YMColor.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(r.mine ? YMColor.accent : YMColor.hairline, lineWidth: 1))
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(reactionLabel(r))
         }
     }
 
@@ -465,6 +475,8 @@ struct CityChatComposerView: View {
                 Image(systemName: composer.editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 34))
                     .foregroundStyle(canSend ? YMColor.accent : YMColor.muted.opacity(0.5))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .disabled(!canSend)
             .keyboardShortcut(.return, modifiers: .command)

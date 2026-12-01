@@ -23,6 +23,9 @@ private struct CityChatBottomAnchor: ViewModifier {
 
 struct ChatRoomView: View {
     @StateObject private var model: ChatRoomModel
+    /// onChange по сети, а не onReceive: тот срабатывает при появлении и при каждом пересчёте body
+    /// и сбрасывал бы backoff опроса при падающем сервере.
+    @ObservedObject private var net = NetworkMonitor.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     /// «Повторить» после ошибки — перезапуск задачи экрана (загрузка + опрос), а не отдельный Task.
@@ -317,6 +320,8 @@ struct ChatRoomView: View {
                     .font(YMFont.subhead).foregroundStyle(YMColor.accent)
                 Button { blockedId = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(YMColor.muted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Закрыть")
             }
@@ -514,6 +519,9 @@ struct ChatRoomView: View {
             .scrollDismissesKeyboard(.interactively)
             .onAppear { firstScroll(proxy) }
             .onChange(of: model.scrollTo) { req in handleScroll(req, proxy) }
+            .onChange(of: net.online) { on in
+                if on { model.networkBack() }   // сеть вернулась: сбросить backoff опроса и обновить сразу
+            }
             .onChange(of: model.messages.last?.id) { _ in model.noteVisible() }
             .onChange(of: model.room.unread) { u in
                 if u < entryUnread { entryUnread = max(0, u) }

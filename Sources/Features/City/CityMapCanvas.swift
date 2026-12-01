@@ -490,7 +490,7 @@ struct CityMapCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, @preconcurrency MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: CityMapCanvas
         var lastStyle: URL?
         private var loaded = false

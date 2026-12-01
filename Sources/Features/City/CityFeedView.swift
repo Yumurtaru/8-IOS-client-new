@@ -29,6 +29,8 @@ struct CityFeedView: View {
     @State private var moreFailed = false
     /// scopeKey, для которого заполнен items (пусто — ещё не грузили).
     @State private var shownScope = ""
+    /// Тихое обновление не удалось, а на экране записи с диска: «Сохранённые записи от HH:mm».
+    @State private var staleNote: String?
 
     private static let tabs: [FeedTopic] = [
         FeedTopic(code: "all", label: "Все"),
@@ -50,6 +52,9 @@ struct CityFeedView: View {
                     unavailable
                 } else {
                     if !mineOnly { controls }
+                    if let n = staleNote {
+                        Text(n).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    }
                     listContent
                 }
             }
@@ -167,6 +172,7 @@ struct CityFeedView: View {
         moreFailed = false
         loadingMore = false   // старая догрузка отброшена по gen и сама флаг не снимет
         loading = true
+        staleNote = nil
     }
 
     // MARK: Список
@@ -313,7 +319,7 @@ struct CityFeedView: View {
             }
             error = nil
             moreFailed = false
-            if reset { loadedKey = keyAtStart; loadedAt = Date() }
+            if reset { loadedKey = keyAtStart; loadedAt = Date(); staleNote = nil }
         } catch is CancellationError {
             // Обновление прервано — оставляем прежнее.
         } catch {
@@ -327,10 +333,32 @@ struct CityFeedView: View {
             self.error = CityAPI.message(error)
             // Список уже на экране: ошибку не прячем — внизу «Повторить» или короткое сообщение.
             if !items.isEmpty {
-                if reset { actions.toast = CityAPI.message(error) } else { moreFailed = true }
+                if reset, loadedKey != keyAtStart, let at = cachedFeedTime() {
+                    // На экране снимок с диска (в этом запуске лента ещё не грузилась) — говорим, от какого он времени.
+                    staleNote = "Сохранённые записи от \(CityFeedView.clockText(at))"
+                } else if reset {
+                    actions.toast = CityAPI.message(error)
+                } else {
+                    moreFailed = true
+                }
             }
         }
         if myGen == gen { loading = false; loadingMore = false }
+    }
+
+    /// Время снимка первой страницы на диске (ключ как в CityAPI.feedCacheKey).
+    private func cachedFeedTime() -> Date? {
+        if mineOnly { return nil }
+        let who = session.isLoggedIn ? "u" : "g"
+        let key = "cityfeed|\(who)|\(session.cityId ?? 0)|\(tab)|\(topic)"
+        return OfflineCache.shared.readKeyed(key: key)?.at
+    }
+
+    private static func clockText(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "HH:mm"
+        return f.string(from: d)
     }
 
     /// Закреплённые — сверху (приходят на первой странице вкладки «Все»).
@@ -641,6 +669,8 @@ struct CityPostScreen: View {
                     Spacer(minLength: 0)
                     Button { replyTo = nil } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Отменить ответ")
@@ -663,6 +693,8 @@ struct CityPostScreen: View {
                         .foregroundStyle(YMPalette.goldInk)
                         .frame(width: 42, height: 42)
                         .background(canSend ? YMUi.accentFill : YMUi.disabledBg, in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
@@ -692,50 +724,81 @@ struct CityPostScreen: View {
         guard !sending else { return }
         sending = true
         let parent = replyTo
+        let startedAt = Date()
         Task {
             do {
                 let c = try await CityAPI.addComment(postId: postId, text: text, parentId: parent?.id)
-                // Сервер считает в счётчиках только опубликованные (на проверке — не считаются).
-                let counted = c.status == "published"
-                if let pr = parent {
-                    if replies[pr.id] != nil {
-                        var list = replies[pr.id] ?? []
-                        list.append(c)
-                        replies[pr.id] = list
-                    }
-                    if counted {
-                        if let i = comments.firstIndex(where: { $0.id == pr.id }) {
-                            comments[i].repliesCount += 1
-                        } else if let j = ownComments.firstIndex(where: { $0.id == pr.id }) {
-                            ownComments[j].repliesCount += 1
-                        }
-                    }
-                    // Ответы родителя ещё не загружены: подтягиваем, чтобы свой ответ был на месте.
-                    if replies[pr.id] == nil,
-                       let par = comments.first(where: { $0.id == pr.id }) ?? ownComments.first(where: { $0.id == pr.id }) {
-                        loadReplies(par)
-                    }
-                } else if commentsNext == nil {
-                    comments.append(c)
-                    scrollTarget = c.id
-                } else {
-                    // Не все страницы загружены: свой — отдельно, ниже «Показать ещё».
-                    ownComments.append(c)
-                    scrollTarget = c.id
-                }
-                if counted, var p = post {
-                    p.commentsCount += 1
-                    setPost(p)
-                }
-                draft = ""
-                replyTo = nil
-                inputFocused = false
-                Haptics.success()
+                applyNewComment(c, parent: parent)
             } catch {
-                actions.handle(error, retry: { doSend(text) })
+                if let c = await recoverSentComment(error, text: text, parent: parent, since: startedAt) {
+                    // Ответ потерялся, а комментарий уже на сервере — не даём отправить дубль.
+                    applyNewComment(c, parent: parent)
+                } else {
+                    actions.handle(error, retry: { doSend(text) })
+                }
             }
             sending = false
         }
+    }
+
+    /// После обрыва/таймаута/429/5xx: перечитываем комментарии (до 3 страниц) и ищем свой с тем же текстом,
+    /// созданный после начала отправки (сервер пока без client_id — заявка П-91).
+    private func recoverSentComment(_ error: Error, text: String, parent: FeedComment?, since: Date) async -> FeedComment? {
+        let ce = error as? CityError
+        if ce?.needsLogin == true || ce?.isRulesNotAccepted == true { return nil }
+        let st = ce?.status ?? 0
+        guard st == 0 || st == 429 || st >= 500 else { return nil }
+        var cursor: String?
+        for _ in 0..<3 {
+            guard let r = try? await CityAPI.comments(postId: postId, cursor: cursor, parentId: parent?.id) else { return nil }
+            for c in r.items where c.author.isMe && c.text.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                if let d = CityJSON.date(c.createdAt), d.timeIntervalSince(since) > -60 { return c }
+            }
+            guard let n = r.next, n != cursor else { return nil }
+            cursor = n
+        }
+        return nil
+    }
+
+    private func applyNewComment(_ c: FeedComment, parent: FeedComment?) {
+        // Сервер считает в счётчиках только опубликованные (на проверке — не считаются).
+        let counted = c.status == "published"
+        if let pr = parent {
+            if replies[pr.id] != nil {
+                var list = replies[pr.id] ?? []
+                if !list.contains(where: { $0.id == c.id }) { list.append(c) }
+                replies[pr.id] = list
+            }
+            if counted {
+                if let i = comments.firstIndex(where: { $0.id == pr.id }) {
+                    comments[i].repliesCount += 1
+                } else if let j = ownComments.firstIndex(where: { $0.id == pr.id }) {
+                    ownComments[j].repliesCount += 1
+                }
+            }
+            // Ответы родителя ещё не загружены: подтягиваем, чтобы свой ответ был на месте.
+            if replies[pr.id] == nil,
+               let par = comments.first(where: { $0.id == pr.id }) ?? ownComments.first(where: { $0.id == pr.id }) {
+                loadReplies(par)
+            }
+        } else if comments.contains(where: { $0.id == c.id }) || ownComments.contains(where: { $0.id == c.id }) {
+            scrollTarget = c.id
+        } else if commentsNext == nil {
+            comments.append(c)
+            scrollTarget = c.id
+        } else {
+            // Не все страницы загружены: свой — отдельно, ниже «Показать ещё».
+            ownComments.append(c)
+            scrollTarget = c.id
+        }
+        if counted, var p = post {
+            p.commentsCount += 1
+            setPost(p)
+        }
+        draft = ""
+        replyTo = nil
+        inputFocused = false
+        Haptics.success()
     }
 
     // MARK: Загрузка

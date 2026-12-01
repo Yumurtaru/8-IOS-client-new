@@ -197,6 +197,7 @@ struct HomeView: View {
     @EnvironmentObject private var router: DeepLinkRouter
     @EnvironmentObject private var coord: NavCoordinator
     @StateObject private var vm = HomeViewModel()
+    @ObservedObject private var net = NetworkMonitor.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Избранное — с сервером, как в Поиске и разделе «Избранное». Раньше
@@ -433,7 +434,17 @@ struct HomeView: View {
             .onChange(of: session.token) { _ in
                 Task { await vm.reloadRecommendations(session: session) }
             }
+            // Сеть вернулась: если экран остался на сохранённых данных или с ошибкой — обновляем сами.
+            .onChange(of: net.online) { online in
+                if online { reloadAfterNetworkBack() }
+            }
         }
+    }
+
+    private func reloadAfterNetworkBack() {
+        guard !vm.loading else { return }
+        guard OfflineCache.shared.staleAt != nil || vm.error != nil else { return }
+        Task { await vm.load(session: session) }
     }
 
     // MARK: Header (kicker «ВАШ ГОРОД» + город ▾ + аватар)

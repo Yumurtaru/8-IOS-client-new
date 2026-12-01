@@ -126,6 +126,11 @@ final class Session: ObservableObject {
             // Виджеты и Live Activity заказа прежнего аккаунта: раньше чистились только
             // вкладкой «Заказы» (создаётся лениво) — без её открытия оставались на экране блокировки.
             Task { @MainActor in OrderWidgetBridge.clear() }
+            // Уведомления и значок прежнего аккаунта («заказ готов», текст переписки) — при ЛЮБОМ
+            // выходе вошедшего, в том числе по 401: иначе следующий вошедший читал бы их на экране
+            // блокировки. Гостевой 401 сюда не попадает (wasLoggedIn = false).
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            Task { @MainActor in AppDelegate.clearBadge() }
         }
         if wasLoggedIn && clearLocalData {
             Task { @MainActor in
@@ -138,11 +143,6 @@ final class Session: ObservableObject {
                 // Комментарий к заказу и номер стола прежнего человека (черновик
                 // оформления) не должны подставиться следующему.
                 CheckoutDraft.clear()
-                // Паритет с Android (App.kt, onLoggedOut): уведомления прежнего
-                // аккаунта («заказ готов», текст переписки) оставались на экране
-                // блокировки и в центре уведомлений — их читал следующий человек.
-                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-                AppDelegate.clearBadge()
             }
         }
     }

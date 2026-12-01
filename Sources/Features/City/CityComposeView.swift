@@ -61,6 +61,9 @@ struct CityComposeView: View {
     // Время загрузки фото (id → секунды с 1970): сервер удаляет неприкреплённые фото старше суток.
     @State private var photoTimes: [Int: Double] = [:]
     @State private var draftHint: String?
+    // Круг 3: эпоха аккаунта и uid владельца черновика (смена аккаунта не должна переносить чужой текст).
+    @State private var startEpoch = -1
+    @State private var ownerUid = 0
     private static let draftKey = "cityfeed-compose-draft"
     private static let photoMaxAge: Double = 20 * 3600
     // А5457: место на карте
@@ -177,9 +180,17 @@ struct CityComposeView: View {
         }
     }
 
+    /// Черновик пишем только тому, кто его начал: после 401 и входа другого человека форма
+    /// ещё может жить, и её onDisappear вернул бы на диск чужой текст/фото/место.
+    private var draftWritable: Bool {
+        Session.shared.isLoggedIn && Session.shared.accountEpoch == startEpoch
+    }
+
     private func prepare() {
         if started { return }
         started = true
+        startEpoch = Session.shared.accountEpoch
+        ownerUid = UserDefaults.standard.integer(forKey: AuthLastUser.key)
         if let p = editing {
             topic = p.topic
             text = p.text
@@ -223,7 +234,7 @@ struct CityComposeView: View {
     }
 
     private func scheduleDraftSave() {
-        if isEdit || finished { return }
+        if isEdit || finished || !draftWritable { return }
         draftTask?.cancel()
         let t: Task<Void, Never> = Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -235,7 +246,7 @@ struct CityComposeView: View {
 
     /// Черновик живёт в Application Support (не в кэше): смена города его не стирает, выход из аккаунта — стирает.
     private func saveDraftIfNeeded() {
-        if isEdit || finished || busy { return }
+        if isEdit || finished || busy || !draftWritable { return }
         if !isDirty {
             CityComposeDraftStore.clear()
             return
@@ -253,6 +264,7 @@ struct CityComposeView: View {
             "topic": topic, "text": text, "photos": photoList,
             "poll_on": pollOn, "poll_options": pollOptions, "poll_days": pollDays,
         ]
+        if ownerUid > 0 { obj["uid"] = ownerUid }
         if let la = placeLat, let lo = placeLng {
             obj["lat"] = la
             obj["lng"] = lo
@@ -269,6 +281,9 @@ struct CityComposeView: View {
             ?? OfflineCache.shared.readKeyed(key: CityComposeView.draftKey)?.data
         guard let bytes = raw,
               let d = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] else { return }
+        // Черновик другого аккаунта не поднимаем (старый формат без uid — как раньше).
+        let draftUid = CityJSON.int(d["uid"])
+        if draftUid > 0 && ownerUid > 0 && draftUid != ownerUid { return }
         let code = CityJSON.str(d["topic"])
         if topics.contains(where: { $0.code == code }) { topic = code }
         text = CityJSON.str(d["text"])
@@ -493,7 +508,7 @@ struct CityComposeView: View {
                         ForEach(photos) { p in photoThumb(p) }
                         ForEach(pending) { u in pendingThumb(u) }
                     }
-                    .padding(.top, 6)
+                    .padding(.top, 8)
                 }
             }
             if photos.count + pending.count < CityComposeView.maxPhotos {
@@ -524,9 +539,11 @@ struct CityComposeView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 22))
                     .foregroundStyle(.white, Color.black.opacity(0.6))
+                    .frame(width: 44, height: 44)   // зона касания 44×44, значок прежнего размера
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .offset(x: 6, y: -6)
+            .offset(x: 14, y: -8)
             .accessibilityLabel("Убрать фото")
         }
     }
@@ -561,9 +578,11 @@ struct CityComposeView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 22))
                     .foregroundStyle(.white, Color.black.opacity(0.6))
+                    .frame(width: 44, height: 44)   // зона касания 44×44, значок прежнего размера
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .offset(x: 6, y: -6)
+            .offset(x: 14, y: -8)
             .accessibilityLabel("Убрать фото")
         }
     }
@@ -651,6 +670,7 @@ struct CityComposeView: View {
         let editTarget = editing
         let usePoll = pollOn && !isEdit
         let placeArg: FeedPlaceChange = usePoll ? .unchanged : placeChange()
+        let startedAt = Date()
         Task {
             do {
                 let saved: FeedPost
@@ -661,31 +681,69 @@ struct CityComposeView: View {
                     saved = try await CityAPI.createPost(text: body, topic: chosenTopic, cityId: Session.shared.cityId,
                                                          photoIds: usePoll ? [] : ids, poll: poll, place: placeArg)
                 }
-                finished = true
-                draftTask?.cancel()
-                CityComposeDraftStore.clear()
-                actions.onPostSaved?(saved)
-                actions.sheet = nil
-                if saved.status == "pending" {
-                    actions.toast = "Запись отправлена на проверку. Она появится в ленте после проверки"
-                }
-                Haptics.success()
+                finishSaved(saved)
             } catch {
                 if let c = error as? CityError, c.needsLogin {
                     actions.sheet = .login
                 } else if handleRulesNotAccepted(error) {
                     // Лист правил открыт; после принятия форма откроется снова с черновиком.
+                } else if let saved = await recoverPublished(error, text: body, since: startedAt, isNew: editTarget == nil) {
+                    // Ответ потерялся, а запись на сервере уже есть — это успех, а не повод публиковать второй раз.
+                    finishSaved(saved)
                 } else if let c = error as? CityError, c.status == 422, c.message.contains("Фотограф") {
-                    // Фото удалены сервером (не прикреплены больше суток): убираем их, просим добавить заново.
-                    photos = []
-                    photoTimes = [:]
-                    draftHint = "Фото из черновика устарели — добавьте заново"
-                    self.error = "Фотографии больше не хранятся на сервере. Добавьте их заново и опубликуйте"
+                    dropStalePhotos()
                 } else {
                     self.error = CityAPI.message(error)
                 }
             }
             busy = false
         }
+    }
+
+    private func finishSaved(_ saved: FeedPost) {
+        finished = true
+        draftTask?.cancel()
+        CityComposeDraftStore.clear()
+        actions.onPostSaved?(saved)
+        actions.sheet = nil
+        if saved.status == "pending" {
+            actions.toast = "Запись отправлена на проверку. Она появится в ленте после проверки"
+        }
+        Haptics.success()
+    }
+
+    /// После обрыва, таймаута, 429, 5xx или 422 про фото: запись могла дойти до сервера (заявка П-91: client_id
+    /// пока нет). Смотрим свои последние записи — такой же текст, созданный после начала отправки, считаем успехом.
+    private func recoverPublished(_ error: Error, text: String, since: Date, isNew: Bool) async -> FeedPost? {
+        guard isNew else { return nil }
+        let st = (error as? CityError)?.status ?? 0
+        let ambiguous = st == 0 || st == 429 || st >= 500 || (st == 422 && ((error as? CityError)?.message.contains("Фотограф") ?? false))
+        guard ambiguous, Session.shared.isLoggedIn else { return nil }
+        guard let page = try? await CityAPI.myPosts(cursor: nil) else { return nil }
+        for p in page.items {
+            guard p.text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
+                  let d = CityJSON.date(p.createdAt) else { continue }
+            if d.timeIntervalSince(since) > -60 && Date().timeIntervalSince(d) < 900 { return p }
+        }
+        return nil
+    }
+
+    /// 422 «фото»: сервер удалил неприкреплённые фото старше суток. Убираем только устаревшие (из черновика);
+    /// загруженные в этой сессии не трогаем — после обрыва сети они на сервере целы.
+    private func dropStalePhotos() {
+        let now = Date().timeIntervalSince1970
+        let fresh = photos.filter { p in
+            if let t = photoTimes[p.id] { return now - t <= CityComposeView.photoMaxAge }
+            return false
+        }
+        if fresh.count == photos.count {
+            self.error = "Не удалось опубликовать с фото. Проверьте соединение и попробуйте ещё раз"
+            return
+        }
+        let keepIds = Set(fresh.map { $0.id })
+        photos = fresh
+        photoTimes = photoTimes.filter { keepIds.contains($0.key) }
+        draftHint = "Фото из черновика устарели — добавьте заново"
+        self.error = "Фотографии больше не хранятся на сервере. Добавьте их заново и опубликуйте"
     }
 }

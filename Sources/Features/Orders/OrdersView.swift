@@ -318,6 +318,7 @@ struct OrdersView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var coord: NavCoordinator
     @StateObject private var vm = OrdersViewModel()
+    @ObservedObject private var net = NetworkMonitor.shared
     @State private var tab: Tab = .active
     // Деталь заказа пушится внутри собственного стека таба (self-contained).
     @State private var pushedOrder: Int?
@@ -363,6 +364,10 @@ struct OrdersView: View {
                 wasBg = false
                 if session.isLoggedIn, !vm.orders.isEmpty, !vm.loading { Task { await vm.load() } }
             }
+            // Сеть вернулась: список остался из кэша или с ошибкой — обновляем без жеста.
+            .onChange(of: net.online) { online in
+                if online { reloadAfterNetworkBack() }
+            }
             .onChange(of: session.isLoggedIn) { logged in
                 vm.reset()
                 // Сессия кончилась / выход: открытая деталь заказа прежнего
@@ -396,6 +401,12 @@ struct OrdersView: View {
         // уже оформили («Следить за заказом») или приложение запустили из пуша,
         // значение выставлено ДО появления экрана, и onChange не срабатывает.
         .onAppear { if let id = coord.pendingOrderDetail { consumePending(id) } }
+    }
+
+    private func reloadAfterNetworkBack() {
+        guard session.isLoggedIn, !vm.loading else { return }
+        guard OfflineCache.shared.staleAt != nil || vm.loadFailed else { return }
+        Task { await vm.load() }
     }
 
     private func consumePending(_ id: Int) {

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import CoreLocation
 
@@ -95,6 +96,8 @@ struct CityMapView: View {
 
     @ObservedObject private var features = FeaturesStore.shared
     @ObservedObject private var session = Session.shared
+    /// onChange по сети, а не onReceive: тот срабатывает при появлении и при каждом пересчёте body.
+    @ObservedObject private var net = NetworkMonitor.shared
     @StateObject private var locator = CityLocator()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -141,6 +144,8 @@ struct CityMapView: View {
     /// Когда данные карты успешно загружены в последний раз (обновление при возврате из фона — не чаще 30 с).
     @State private var lastLoadAt = Date.distantPast
     @State private var wentBackground = false
+    /// Когда получены показанные данные карты (ответ сервера или время файла кэша) — для «данные от …».
+    @State private var dataAt: Date?
 
     private var styleURL: URL {
         CityMapAPI.styleURL(features.current.cityMapStyle, dark: colorScheme == .dark)
@@ -186,6 +191,10 @@ struct CityMapView: View {
         .onChange(of: filterKey) { _ in filtersChanged() }
         .onChange(of: locator.failStamp) { _ in locateFailed() }
         .onChange(of: scenePhase) { phase in scenePhaseChanged(phase) }
+        .onChange(of: net.online) { on in
+            // Сеть вернулась: не ждём 90-секундного круга — обновляем сразу (но не чаще раза в 5 с).
+            if on && !disabled && Date().timeIntervalSince(lastLoadAt) > 5 { reload() }
+        }
     }
 
     /// «Где я» не смогла определить место: сбрасываем флаг (иначе позже камера сама уедет) и говорим об этом.
@@ -499,10 +508,12 @@ struct CityMapView: View {
 
     private var staleBanner: some View {
         HStack(spacing: 10) {
-            Text("Не удалось обновить карту").font(YMFont.caption).foregroundStyle(YMColor.text)
+            Text(staleText).font(YMFont.caption).foregroundStyle(YMColor.text)
             Spacer(minLength: 0)
             Button { reload() } label: {
                 Text("Повторить").font(YMFont.caption).foregroundStyle(YMColor.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -511,12 +522,23 @@ struct CityMapView: View {
         .shadow(color: Color.black.opacity(0.10), radius: 4, y: 1)
     }
 
+    /// «Не удалось обновить карту · данные от 14:05» (другой день — с датой).
+    private var staleText: String {
+        guard let at = dataAt else { return "Не удалось обновить карту" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = Calendar.current.isDateInToday(at) ? "HH:mm" : "d MMM, HH:mm"
+        return "Не удалось обновить карту · данные от \(f.string(from: at))"
+    }
+
     private var mapFailedBanner: some View {
         HStack(spacing: 10) {
             Text("Карта не загрузилась").font(YMFont.caption).foregroundStyle(YMColor.text)
             Spacer(minLength: 0)
             Button { retryMapStyle() } label: {
                 Text("Повторить").font(YMFont.caption).foregroundStyle(YMColor.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -667,6 +689,8 @@ struct CityMapView: View {
             Text("Ничего не подходит под фильтры").font(YMFont.caption).foregroundStyle(YMColor.text)
             Button { resetFilters() } label: {
                 Text("Сбросить").font(YMFont.caption).foregroundStyle(YMColor.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -930,6 +954,7 @@ struct CityMapView: View {
             }.value
             if data == nil, !disabled, session.cityId == cid, let c = cached {
                 applyData(c, cityKey: key)
+                dataAt = CityMapView.cacheFileDate(cityId: cid)
             }
         }
         while !Task.isCancelled {
@@ -947,6 +972,7 @@ struct CityMapView: View {
             if session.cityId != requestedCity { return }
             applyData(d, cityKey: requestedCity ?? 0)
             lastLoadAt = Date()
+            dataAt = lastLoadAt
             failed = false
             disabled = false
             loading = false
@@ -958,6 +984,14 @@ struct CityMapView: View {
                 failed = true
             }
         }
+    }
+
+    /// Время файла кэша карты (имя файла как в CityMapCache.fileURL).
+    private static func cacheFileDate(cityId: Int?) -> Date? {
+        guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let path = dir.appendingPathComponent("yumurta-citymap-\(cityId ?? 0).json").path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        return attrs?[.modificationDate] as? Date
     }
 
     private func applyData(_ d: CityMapData, cityKey: Int) {

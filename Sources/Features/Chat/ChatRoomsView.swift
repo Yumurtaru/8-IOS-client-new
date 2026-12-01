@@ -121,8 +121,10 @@ struct ChatRoomsView: View {
 
     private func load(silent: Bool) async {
         if !silent { loading = true }
+        let epoch = session.accountEpoch   // поздний ответ прежнего аккаунта не должен лечь в кэш и на экран
         do {
             let o = try await ChatAPI.overview(cityId: session.cityId)
+            guard epoch == session.accountEpoch else { return }   // loading уже принадлежит новой загрузке
             overview = o
             overviewFetchedAt = Date()
             CityChatCache.shared.putOverview(o)

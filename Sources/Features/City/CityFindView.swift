@@ -1117,7 +1117,7 @@ struct CityMyReservationsView: View {
         .navigationTitle("Мои брони")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: session.isLoggedIn) { await load() }
-        .refreshable { await load() }
+        .refreshable { await load(gesture: true) }
         .onChange(of: scenePhase) { phase in
             // Вернулись в приложение: брони могли истечь, пока оно было свёрнуто.
             if phase == .active { Task { await load() } }
@@ -1213,7 +1213,8 @@ struct CityMyReservationsView: View {
         .ymCard(radius: 20)
     }
 
-    private func load() async {
+    /// gesture — обновление жестом: без сети список остаётся, но человек должен увидеть, что не обновилось.
+    private func load(gesture: Bool = false) async {
         guard session.isLoggedIn else { list = nil; return }
         error = nil
         do {
@@ -1221,7 +1222,7 @@ struct CityMyReservationsView: View {
         } catch is CancellationError {
             // Обновление прервано.
         } catch {
-            if list == nil { self.error = CityAPI.message(error) }
+            if list == nil { self.error = CityAPI.message(error) } else if gesture { toast = CityAPI.message(error) }
         }
     }
 

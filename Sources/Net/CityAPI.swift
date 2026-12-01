@@ -205,7 +205,7 @@ enum CityAPI {
         do {
             result = try await API.shared.raw("POST", "api/v1/feed/photos", json: body,
                                               headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"],
-                                              long: true)
+                                              upload: true)
         } catch let e as APIError {
             switch e {
             case .guestNeedsLogin, .unauthorized:

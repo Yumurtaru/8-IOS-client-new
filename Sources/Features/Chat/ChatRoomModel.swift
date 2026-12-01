@@ -529,7 +529,11 @@ final class ChatRoomModel: ObservableObject {
     func requestScroll(_ id: String, anchor: UnitPoint, animated: Bool, delay: Double = 0.05) {
         scrollToken += 1
         let req = ChatScroll(id: id, anchor: anchor, animated: animated, token: scrollToken)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.scrollTo = req }
+        // Task на главном акторе вместо DispatchQueue.main.asyncAfter: безопасно для строгой конкурентности Swift 6.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            self?.scrollTo = req
+        }
     }
 
     /// Список стал видим. pendingOlderCheck не сбрасываем: до показа его не ставят (guard listShown
@@ -819,6 +823,15 @@ final class ChatRoomModel: ObservableObject {
         }
         wakeRequested = false
         return !Task.isCancelled
+    }
+
+    /// Сеть вернулась (NetworkMonitor.online → true): сбросить backoff ошибок и разбудить опрос,
+    /// иначе после авиарежима ждали бы паузу до 30 с.
+    func networkBack() {
+        if errorStreak > 0 { errorStreak = 0 }
+        retryAfterMs = 0
+        emptyStreak = 0
+        wakeRequested = true
     }
 
     /// Человек что-то делает в чате (печатает, листает, отправил): вернуть частый опрос и разбудить долгую паузу.

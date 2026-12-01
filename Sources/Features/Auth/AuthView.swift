@@ -83,6 +83,9 @@ enum AuthLastUser {
             // Черновик оформления (комментарий, стол, промокод) прежнего
             // человека не должен достаться новому.
             CheckoutDraft.clear()
+            // Другой человек: черновик записи «Мой город» и кэш чата города прежнего не показываем.
+            CityComposeDraftStore.clear()
+            CityChatCache.shared.clear()
         }
         UserDefaults.standard.set(uid, forKey: key)
     }

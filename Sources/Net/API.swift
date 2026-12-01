@@ -905,18 +905,33 @@ extension API {
     /// создание и действия, их повторяет сам экран с тем же ключом.
     /// long: true — сессия с ожиданием ответа до 60 с (помощник, А100).
     func raw(_ method: String, _ path: String, json: Data?, headers: [String: String] = [:],
-             query: [String: String] = [:], long: Bool = false) async throws -> (status: Int, data: Data) {
+             query: [String: String] = [:], long: Bool = false, upload: Bool = false) async throws -> (status: Int, data: Data) {
         var req = try makeRequest(method, path, query: query)
         req.httpBody = json
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         if long { req.timeoutInterval = 60 }
-        return try await rawPerform(req, isRetryAfterRefresh: false, long: long)
+        // GET идемпотентен: повтор по обрыву, как в send(); остальные методы - одна попытка.
+        let attempts = method == "GET" ? maxRetries + 1 : 1
+        var lastError: Error = APIError.network
+        for attempt in 0..<attempts {
+            do {
+                return try await rawPerform(req, isRetryAfterRefresh: false, long: long, upload: upload)
+            } catch let e as APIError where e.isRetryableGet && attempt < attempts - 1 {
+                lastError = e
+                if await API.offlineNow() { throw e }
+                let delay = pow(2.0, Double(attempt)) * 0.5 + Double.random(in: 0...0.3)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+        }
+        throw lastError
     }
 
-    private func rawPerform(_ req: URLRequest, isRetryAfterRefresh: Bool, long: Bool = false) async throws -> (status: Int, data: Data) {
+    private func rawPerform(_ req: URLRequest, isRetryAfterRefresh: Bool, long: Bool = false, upload: Bool = false) async throws -> (status: Int, data: Data) {
+        // Нет сети: не ждём связь до 40 с (waitsForConnectivity) - сразу «не отправлено».
+        if await API.offlineNow() { throw APIError.notConnected }
         let data: Data; let resp: URLResponse
         do {
-            (data, resp) = try await (long ? longSession : session).data(for: req)
+            (data, resp) = try await (upload ? uploadSession : (long ? longSession : session)).data(for: req)
         } catch let urlError as URLError {
             if urlError.code == .cancelled { throw CancellationError() }
             if urlError.code == .timedOut {
@@ -940,13 +955,13 @@ extension API {
                    req.value(forHTTPHeaderField: "Authorization") != "Bearer \(current)" {
                     var retry = req
                     retry.setValue("Bearer \(current)", forHTTPHeaderField: "Authorization")
-                    return try await rawPerform(retry, isRetryAfterRefresh: false, long: long)
+                    return try await rawPerform(retry, isRetryAfterRefresh: false, long: long, upload: upload)
                 }
                 switch await refreshAccessToken() {
                 case .token(let newToken):
                     var retry = req
                     retry.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
-                    return try await rawPerform(retry, isRetryAfterRefresh: true, long: long)
+                    return try await rawPerform(retry, isRetryAfterRefresh: true, long: long, upload: upload)
                 case .unavailable:
                     throw APIError.network
                 case .rejected:
