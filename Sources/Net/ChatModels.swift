@@ -92,7 +92,9 @@ struct CityChatMessage: Identifiable, Hashable {
 
     var isPending: Bool { status == "pending" }
     /// Сообщение надо убрать у себя: удалено, скрыто или текста нет.
-    var isGone: Bool { status == "deleted" || status == "hidden" || text == nil }
+    var isGone: Bool { !isRejectedMine && (status == "deleted" || status == "hidden" || text == nil) }
+    /// Своё сообщение, не прошедшее проверку / скрытое: показываем серой плашкой со status_text.
+    var isRejectedMine: Bool { mine && status == "hidden" && !(statusText ?? "").isEmpty }
 }
 
 struct ChatLastMessage: Hashable {
@@ -270,7 +272,7 @@ enum ChatLogic {
     /// Id первого чужого сообщения после last_read_id — перед ним рисуется «Новые сообщения».
     static func firstNewId(_ list: [CityChatMessage], lastReadId: Int) -> Int? {
         guard lastReadId > 0 else { return nil }
-        return list.first(where: { $0.id > lastReadId && !$0.mine })?.id
+        return list.first(where: { $0.id > lastReadId && !$0.mine && !$0.isRejectedMine })?.id
     }
 
     /// Показывать счётчик символов: от 70 % лимита.

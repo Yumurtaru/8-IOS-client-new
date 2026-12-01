@@ -270,11 +270,16 @@ final class ChatRoomModel: ObservableObject {
         }
     }
 
+    /// «Удалить у себя» для своего не прошедшего проверку сообщения: локально, без запроса.
+    func dropLocal(_ m: CityChatMessage) {
+        messages.removeAll { $0.id == m.id }
+    }
+
     // MARK: Чтение
 
     /// Последнее сообщение видно: через ~1 с отметить прочитанным, только если last_id вырос.
     func noteVisible() {
-        guard started, atBottom, let last = messages.last?.id, last > lastReadSent else { return }
+        guard started, atBottom, let last = messages.last(where: { !$0.isRejectedMine })?.id, last > lastReadSent else { return }
         readTask?.cancel()
         readTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }

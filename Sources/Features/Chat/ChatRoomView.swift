@@ -229,7 +229,11 @@ struct ChatRoomView: View {
         case .divider:
             dividerView
         case .msg(let m):
-            ChatBubble(message: m, model: model)
+            if m.isRejectedMine {
+                CityChatRejectedBubble(message: m, model: model)
+            } else {
+                ChatBubble(message: m, model: model)
+            }
         case .out(let o):
             ChatOutgoingBubble(item: o, model: model)
         }
@@ -324,6 +328,34 @@ struct ChatRoomView: View {
                 .foregroundStyle(count > max ? Color.red : YMColor.muted)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+}
+
+// MARK: - Своё сообщение, не прошедшее проверку
+
+private struct CityChatRejectedBubble: View {
+    let message: CityChatMessage
+    let model: ChatRoomModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 48)
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text(message.statusText ?? "")
+                    .font(YMFont.callout).italic().foregroundStyle(YMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(YMColor.muted.opacity(0.15), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contextMenu {
+                Button(role: .destructive) { model.dropLocal(message) } label: {
+                    Label("Удалить у себя", systemImage: "trash")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 
