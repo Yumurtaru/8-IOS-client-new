@@ -133,6 +133,22 @@ private struct StoryCircle: View {
 // MARK: - Полноэкранный просмотр
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Заполняющаяся полоска текущего кадра: стартует с нуля в onAppear (линейно за duration).
+private struct StoryProgressFill: View {
+    let width: CGFloat
+    let duration: Double
+    let still: Bool
+    @State private var p: CGFloat = 0
+
+    var body: some View {
+        Capsule().fill(Color.white)
+            .frame(width: width * p)
+            .onAppear {
+                if still { p = 1 } else { withAnimation(.linear(duration: duration)) { p = 1 } }
+            }
+    }
+}
+
 /// Просмотр сторис: прогресс-полоски, авто-продвижение 5с, тап-зоны, свайп-вниз/крестик.
 private struct StoriesPlayer: View {
     let banners: [Banner]
@@ -191,8 +207,14 @@ private struct StoriesPlayer: View {
                         GeometryReader { geo in
                             Capsule().fill(Color.white.opacity(0.3))
                                 .overlay(alignment: .leading) {
-                                    Capsule().fill(Color.white)
-                                        .frame(width: geo.size.width * fill(for: i))
+                                    if i == index {
+                                        // Новый подвид на каждый запуск (.id): рост с нуля с первого кадра.
+                                        StoryProgressFill(width: geo.size.width, duration: perStory, still: reduceMotion)
+                                            .id(startToken)
+                                    } else {
+                                        Capsule().fill(Color.white)
+                                            .frame(width: geo.size.width * fill(for: i))
+                                    }
                                 }
                         }
                         .frame(height: 3)

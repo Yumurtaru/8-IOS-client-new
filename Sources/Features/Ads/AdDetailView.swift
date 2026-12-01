@@ -191,7 +191,7 @@ struct AdDetailView: View {
                         HStack(spacing: YMSpace.sm) {
                             ForEach(photos) { p in
                                 if let u = API.imageURL(p.thumb ?? p.card) {
-                                    CachedAsyncImage(url: u) { phase in
+                                    CachedAsyncImage(url: u, maxPixel: 200) { phase in
                                         if let img = phase.image { img.resizable().aspectRatio(contentMode: .fill) }
                                         else { Rectangle().fill(YMColor.surface2) }
                                     }

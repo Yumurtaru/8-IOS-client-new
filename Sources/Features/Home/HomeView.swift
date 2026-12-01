@@ -821,12 +821,16 @@ struct HomeView: View {
         guard session.isLoggedIn else { favShops = []; favPopular = []; return }
         // Для id с запросом «в пути» оставляем локальную отметку — ответ
         // сервера мог быть снят до этого нажатия.
-        if let ids: [Int] = try? await API.shared.list("api/v1/product-favorites/ids") {
+        // Два независимых запроса — параллельно (раньше шли друг за другом).
+        async let idsReq: [Int]? = try? await API.shared.list("api/v1/product-favorites/ids")
+        async let favsReq: [Shop]? = try? await API.shared.list("api/v1/favorites")
+        let (idsRes, favsRes) = await (idsReq, favsReq)
+        if let ids = idsRes {
             var next = Set(ids)
             for b in favBusyProducts { if favPopular.contains(b) { next.insert(b) } else { next.remove(b) } }
             favPopular = next
         }
-        if let favs: [Shop] = try? await API.shared.list("api/v1/favorites") {
+        if let favs = favsRes {
             var next = Set(favs.map { $0.id })
             for b in favBusyShops { if favShops.contains(b) { next.insert(b) } else { next.remove(b) } }
             favShops = next

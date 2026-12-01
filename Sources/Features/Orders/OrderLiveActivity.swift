@@ -108,6 +108,11 @@ enum OrderActivityController {
     private static let lock = NSLock()
     private static var observedTokens = Set<String>()
     private static var observingPush = false
+    /// Заказы, чья активность обновляется прямо сейчас, и время последнего обновления (под lock).
+    private static var refreshing = Set<Int>()
+    private static var lastRefresh = [Int: Date]()
+    /// Пуш пришёл, пока этот заказ уже обновлялся — после текущего прохода нужен ещё один.
+    private static var refreshAgain = Set<Int>()
 
     // MARK: Запуск
 
@@ -142,10 +147,43 @@ enum OrderActivityController {
         let ids = liveActivities().map { $0.attributes.orderId }
         guard !ids.isEmpty else { return }
         observePushNotifications()
-        for id in ids { Task { await refresh(orderId: id) } }
+        // Массовое обновление (возврат из фона, загрузка заказов) — не чаще раза в 12 с на заказ.
+        for id in ids { Task { await refresh(orderId: id, throttle: true) } }
     }
 
-    static func refresh(orderId: Int) async {
+    /// Захват слота обновления (синхронно: NSLock нельзя держать в async-контексте).
+    /// Один заказ не обновляется параллельно; с throttle — ещё и не чаще раза в 12 с.
+    private static func claimRefresh(_ orderId: Int, throttle: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if refreshing.contains(orderId) {
+            if !throttle { refreshAgain.insert(orderId) }
+            return false
+        }
+        if throttle, let t = lastRefresh[orderId], Date().timeIntervalSince(t) < 12 { return false }
+        refreshing.insert(orderId)
+        lastRefresh[orderId] = Date()
+        return true
+    }
+
+    /// true — за время обновления пришёл пуш по этому заказу: нужен ещё один проход.
+    @discardableResult
+    private static func releaseRefresh(_ orderId: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        refreshing.remove(orderId)
+        return refreshAgain.remove(orderId) != nil
+    }
+
+    /// Пуш-обновления (throttle: false) идут всегда, кроме случая «этот заказ уже обновляется».
+    static func refresh(orderId: Int, throttle: Bool = false) async {
+        guard find(orderId) != nil, claimRefresh(orderId, throttle: throttle) else { return }
+        await refreshClaimed(orderId)
+        // Пуш о смене статуса мог прийти, когда GET текущего прохода уже ушёл, — ещё один проход.
+        if releaseRefresh(orderId), !Task.isCancelled { await refresh(orderId: orderId, throttle: false) }
+    }
+
+    private static func refreshClaimed(_ orderId: Int) async {
         guard let activity = find(orderId) else { return }
         observeToken(activity)
         guard let o: OrderDetail = try? await API.shared.get("api/v1/orders/\(orderId)") else { return }

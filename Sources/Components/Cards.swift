@@ -62,7 +62,7 @@ struct OrgCard: View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
                 // ── Фото + оверлеи ──
-                PhotoPlaceholder(url: photoURL, label: "ОБЛОЖКА", radius: 0, tone: tone, maxPixel: 1600)
+                PhotoPlaceholder(url: photoURL, label: "ОБЛОЖКА", radius: 0, tone: tone, maxPixel: ImagePipeline.screenMaxPixel)
                     .frame(height: 150)
                     .frame(maxWidth: .infinity)
                     .clipped()

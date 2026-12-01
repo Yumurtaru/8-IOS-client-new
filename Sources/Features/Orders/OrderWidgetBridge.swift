@@ -31,10 +31,18 @@ enum OrdersFirstPageShared {
         if let r = result { cachedPage = r; cachedAt = Date(); cachedToken = token }
         return result
     }
+
+    /// Экран «Заказы» уже получил первую страницу — кладём её в общий кэш (10 с),
+    /// чтобы syncOnActive / Главная не слали второй такой же GET.
+    static func store(_ page: Page<Order>, token: String?) {
+        cachedPage = page; cachedAt = Date(); cachedToken = token
+    }
 }
 
 enum OrderWidgetBridge {
     private static var lastBonusFetch: Date?
+    private static let bonusLock = NSLock()
+    private static var bonusInFlight = false
     /// Возврат в приложение: обновляем виджеты и Live Activity не чаще раза в минуту
     /// (шторка уведомлений, Face ID, переключение приложений дают .active много раз подряд).
     private static var lastActiveSync: Date?
@@ -79,10 +87,22 @@ enum OrderWidgetBridge {
         await refreshBonuses()
     }
 
+    /// Синхронно (NSLock нельзя держать в async-контексте). true — флаг выставлен/снят, false — уже занят.
+    private static func setBonusInFlight(_ on: Bool) -> Bool {
+        bonusLock.lock()
+        defer { bonusLock.unlock() }
+        if on && bonusInFlight { return false }
+        bonusInFlight = on
+        return true
+    }
+
     /// Баланс баллов для виджета «Бонусы»: сумма по заведениям, как в «Бонусах»
     /// профиля. Не чаще раза в 10 минут.
     static func refreshBonuses(force: Bool = false) async {
         if !force, let t = lastBonusFetch, Date().timeIntervalSince(t) < 600 { return }
+        // Уже идёт такой же запрос (load() и syncOnActive зовут одновременно) — второй не шлём.
+        guard setBonusInFlight(true) else { return }
+        defer { _ = setBonusInFlight(false) }
         guard let list: [BonusShopBalance] = try? await API.shared.list("api/v1/profile/bonuses") else { return }
         lastBonusFetch = Date()
         var total: Decimal = 0

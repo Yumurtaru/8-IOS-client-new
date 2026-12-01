@@ -856,10 +856,14 @@ private struct SearchSection: View {
     private func loadFavIds() async {
         // Гость: сердечки прошлого аккаунта не показываем.
         guard session.isLoggedIn else { favProducts = []; favShops = []; return }
-        if let ids: [Int] = try? await API.shared.list("api/v1/product-favorites/ids") {
+        // Два независимых запроса — параллельно.
+        async let idsReq: [Int]? = try? await API.shared.list("api/v1/product-favorites/ids")
+        async let favsReq: [Shop]? = try? await API.shared.list("api/v1/favorites")
+        let (idsRes, favsRes) = await (idsReq, favsReq)
+        if let ids = idsRes {
             favProducts = Set(ids)
         }
-        if let favs: [Shop] = try? await API.shared.list("api/v1/favorites") {
+        if let favs = favsRes {
             favShops = Set(favs.map { $0.id })
         }
     }

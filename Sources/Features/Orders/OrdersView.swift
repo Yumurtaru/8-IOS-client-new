@@ -249,6 +249,8 @@ final class OrdersViewModel: ObservableObject {
             // Старый сервер этого поля не присылает → nil ≠ true → список как раньше.
             let first: Page<Order> = try await API.shared.page("api/v1/orders")
             guard myGen == gen else { loading = false; return }
+            // Общий кэш первой страницы: syncOnActive/Главная не повторят этот GET.
+            OrdersFirstPageShared.store(first, token: TokenStore.access)
             let fresh = first.items.filter { $0.isAppointment != true }
             // Spotlight: заказы в поиске iPhone; просьба оценить: сколько заказов выполнено.
             SpotlightIndex.indexOrders(fresh)
@@ -668,7 +670,7 @@ struct LogoBadge: View {
                 .font(.custom(YMFont.golosName(.heavy), fixedSize: size * 0.42))
                 .foregroundStyle(YMPalette.goldInk)
             if let url {
-                CachedAsyncImage(url: url) { phase in
+                CachedAsyncImage(url: url, maxPixel: max(size * 3, 120)) { phase in
                     if case let .success(img) = phase { img.resizable().scaledToFill() }
                 }
             }

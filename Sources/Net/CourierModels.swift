@@ -170,11 +170,20 @@ final class FeaturesStore: ObservableObject {
         do {
             let (status, data) = try await API.shared.raw("GET", "api/v1/features", json: nil)
             // Присваиваем только при изменении: каждое присвоение будит всех подписчиков.
-            let n: AppFeatures = (200..<300).contains(status) ? AppFeatures.parse(data) : .unknown
-            if n != current { current = n }
-            fetchedAt = Date()
+            if (200..<300).contains(status) {
+                let n: AppFeatures = AppFeatures.parse(data)
+                if n != current { current = n }
+                fetchedAt = Date()
+            } else if status == 404 || current == .unknown {
+                // Старый сервер без ручки (или флагов ещё не было) — «неизвестно».
+                if current != .unknown { current = .unknown }
+                fetchedAt = Date()
+            } else {
+                // 429/5xx: оставляем прежние флаги с сервера, повторим при следующем refresh.
+                fetchedAt = nil
+            }
         } catch {
-            if current != .unknown { current = .unknown }
+            // Сеть недоступна: не сбрасываем известные флаги (иначе пропадают «Мой город», «Карта», «Чат»).
             fetchedAt = nil
         }
     }

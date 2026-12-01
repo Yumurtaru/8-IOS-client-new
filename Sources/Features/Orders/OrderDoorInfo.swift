@@ -43,7 +43,7 @@ struct OrderDoorInfoCard: View {
                 if let url = photoURL {
                     Text("Фото доставки").font(YMFont.caption).foregroundStyle(YMColor.muted)
                     Button { fullPhoto = true } label: {
-                        CachedAsyncImage(url: url) { phase in
+                        CachedAsyncImage(url: url, maxPixel: ImagePipeline.screenMaxPixel) { phase in
                             switch phase {
                             case .success(let img): img.resizable().scaledToFill()
                             case .failure:          ZStack { Color(.secondarySystemBackground); Image(systemName: "photo").foregroundStyle(YMColor.muted) }

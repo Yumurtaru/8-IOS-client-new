@@ -371,7 +371,7 @@ struct ProfileView: View {
                 // Паритет с Android: фото профиля (поле avatar, путь от корня сайта).
                 // Не загрузилось или его нет — остаётся буква на золотом круге.
                 if let url = API.imageURL(profile?.avatar) {
-                    CachedAsyncImage(url: url) { phase in
+                    CachedAsyncImage(url: url, maxPixel: 220) { phase in
                         if let img = phase.image {
                             img.resizable().scaledToFill()
                         } else {
