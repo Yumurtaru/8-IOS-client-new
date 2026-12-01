@@ -36,7 +36,7 @@ enum ChatAPI {
         return ChatOverview(json: r.data)
     }
 
-    static func history(roomId: Int, cityId: Int?, beforeId: Int, limit: Int = 30) async throws -> ChatHistory {
+    static func history(roomId: Int, cityId: Int?, beforeId: Int, limit: Int = 50) async throws -> ChatHistory {
         var q = cityQuery(cityId)
         q["limit"] = String(max(1, min(50, limit)))
         if beforeId > 0 { q["before_id"] = String(beforeId) }
@@ -79,7 +79,7 @@ enum ChatAPI {
     static func report(id: Int, reason: String, comment: String) async throws {
         var b: [String: Any] = ["reason": reason]
         let c = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !c.isEmpty { b["comment"] = String(c.prefix(300)) } else { b["comment"] = NSNull() }
+        if !c.isEmpty { b["comment"] = String(c.prefix(200)) } else { b["comment"] = NSNull() }
         _ = try await CityAPI.call("POST", "api/v1/chat/messages/\(id)/report", body: b)
     }
 

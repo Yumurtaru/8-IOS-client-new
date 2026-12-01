@@ -26,6 +26,13 @@ struct ChatRoomsView: View {
     @State private var openRoom: ChatRoom?
     @State private var sheet: ChatRoomsSheet?
 
+    /// Прошлый overview из кэша в памяти — список комнат виден сразу, свежий подтянется в фоне.
+    init() {
+        let cached = CityChatCache.shared.overview(for: Session.shared.cityId, maxAge: 3600)
+        _overview = State(initialValue: cached)
+        _loading = State(initialValue: cached == nil)
+    }
+
     private var taskKey: String { "\(session.isLoggedIn)|\(scenePhase == .active)" }
 
     var body: some View {
@@ -57,6 +64,7 @@ struct ChatRoomsView: View {
         }
         .refreshable { await load(silent: true) }
         .task(id: taskKey) { await run() }
+        .onAppear { syncUnreadFromCache() }
         .sheet(item: $sheet) { s in sheetContent(s) }
         .navigationDestination(isPresented: Binding(
             get: { openRoom != nil },
@@ -72,9 +80,11 @@ struct ChatRoomsView: View {
 
     private func run() async {
         guard session.isLoggedIn, scenePhase == .active else { return }
-        await features.refresh()
-        guard features.current.cityChat else { loading = false; return }
+        // Флаги раздела и список комнат — параллельно (раньше шли друг за другом).
+        async let flags: Void = features.refresh()
         await load(silent: overview != nil)
+        await flags
+        guard features.current.cityChat else { loading = false; return }
         while !Task.isCancelled {
             do { try await Task.sleep(nanoseconds: 120 * 1_000_000_000) } catch { return }
             await load(silent: true)
@@ -84,7 +94,9 @@ struct ChatRoomsView: View {
     private func load(silent: Bool) async {
         if !silent { loading = true }
         do {
-            overview = try await ChatAPI.overview(cityId: session.cityId)
+            let o = try await ChatAPI.overview(cityId: session.cityId)
+            overview = o
+            CityChatCache.shared.putOverview(o)
             error = nil
         } catch is CancellationError {
             return
@@ -92,6 +104,20 @@ struct ChatRoomsView: View {
             if !silent || overview == nil { self.error = CityAPI.message(error) }
         }
         loading = false
+    }
+
+    /// Вернулись из комнаты: счётчики непрочитанного там уже обновились (markRead) — берём их из кэша.
+    private func syncUnreadFromCache() {
+        guard var o = overview,
+              let c = CityChatCache.shared.overview(for: o.cityId > 0 ? o.cityId : session.cityId, maxAge: 3600) else { return }
+        var changed = false
+        for i in o.rooms.indices {
+            if let r = c.rooms.first(where: { $0.id == o.rooms[i].id }), r.unread != o.rooms[i].unread {
+                o.rooms[i].unread = r.unread
+                changed = true
+            }
+        }
+        if changed { overview = o }
     }
 
     // MARK: Состояния
@@ -199,6 +225,7 @@ struct ChatRoomsView: View {
                 overview?.me.code = nil
                 overview?.me.reason = nil
             }
+            if let o = overview { CityChatCache.shared.putOverview(o) }
             sheet = nil
         } catch {
             // Не вышло — окно остаётся открытым, можно нажать «Принимаю» ещё раз.

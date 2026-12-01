@@ -1,0 +1,113 @@
+import Foundation
+import Combine
+
+// «Чат города»: кэш в памяти. Комната открывается сразу из кэша, потом один updates с кэш-курсора;
+// список комнат показывает прошлый overview, пока грузится свежий. На диск не пишем (только черновики).
+// Сбрасывается при выходе из аккаунта (подписка на Session.token) — чужие сообщения следующему не показываем.
+
+final class CityChatCache: @unchecked Sendable {
+    static let shared = CityChatCache()
+
+    /// Ключи UserDefaults черновиков — чистятся при выходе вместе с кэшем.
+    static let draftPrefix = "ym.chat.draft."
+    static let replyPrefix = "ym.chat.reply."
+
+    struct RoomEntry {
+        var messages: [CityChatMessage]
+        var cursor: Int
+        var hasMore: Bool
+        var lastReadId: Int
+        var room: ChatRoom
+        var savedAt: Date
+    }
+
+    struct OverviewEntry {
+        var overview: ChatOverview
+        var savedAt: Date
+    }
+
+    /// Сколько последних сообщений держим на комнату.
+    static let keepMessages = 80
+
+    private let lock = NSLock()
+    private var rooms: [String: RoomEntry] = [:]
+    private var overviews: [Int: OverviewEntry] = [:]
+    private var lastOverview: OverviewEntry?
+    private var bag = Set<AnyCancellable>()
+
+    private init() {
+        // Вышли из аккаунта (token стал nil) — всё забыть.
+        Session.shared.$token
+            .dropFirst()
+            .sink { [weak self] t in
+                if t == nil { self?.clear() }
+            }
+            .store(in: &bag)
+    }
+
+    static func roomKey(roomId: Int, cityId: Int) -> String { "\(roomId)|\(cityId)" }
+
+    // MARK: Комнаты
+
+    func room(roomId: Int, cityId: Int, maxAge: TimeInterval) -> RoomEntry? {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = rooms[CityChatCache.roomKey(roomId: roomId, cityId: cityId)] else { return nil }
+        if Date().timeIntervalSince(e.savedAt) > maxAge { return nil }
+        return e
+    }
+
+    func saveRoom(roomId: Int, cityId: Int, entry: RoomEntry) {
+        lock.lock(); defer { lock.unlock() }
+        rooms[CityChatCache.roomKey(roomId: roomId, cityId: cityId)] = entry
+    }
+
+    // MARK: Overview (список комнат, правила, лимиты)
+
+    func overview(for cityId: Int?, maxAge: TimeInterval) -> ChatOverview? {
+        lock.lock(); defer { lock.unlock() }
+        var found: OverviewEntry?
+        if let c = cityId, c > 0 { found = overviews[c] } else { found = lastOverview }
+        guard let e = found else { return nil }
+        if Date().timeIntervalSince(e.savedAt) > maxAge { return nil }
+        return e.overview
+    }
+
+    func putOverview(_ o: ChatOverview) {
+        lock.lock(); defer { lock.unlock() }
+        let e = OverviewEntry(overview: o, savedAt: Date())
+        if o.cityId > 0 { overviews[o.cityId] = e }
+        lastOverview = e
+    }
+
+    /// После markRead: счётчик непрочитанного комнаты в закэшированных overview (список комнат подхватит).
+    func updateUnread(roomId: Int, unread: Int) {
+        lock.lock(); defer { lock.unlock() }
+        for key in Array(overviews.keys) {
+            guard var e = overviews[key],
+                  let i = e.overview.rooms.firstIndex(where: { $0.id == roomId }) else { continue }
+            if e.overview.rooms[i].unread != unread {
+                e.overview.rooms[i].unread = unread
+                overviews[key] = e
+            }
+        }
+        if var e = lastOverview, let i = e.overview.rooms.firstIndex(where: { $0.id == roomId }),
+           e.overview.rooms[i].unread != unread {
+            e.overview.rooms[i].unread = unread
+            lastOverview = e
+        }
+    }
+
+    /// Выход из аккаунта: кэш и черновики прежнего человека не должны достаться следующему.
+    func clear() {
+        lock.lock()
+        rooms = [:]
+        overviews = [:]
+        lastOverview = nil
+        lock.unlock()
+        let ud = UserDefaults.standard
+        for k in ud.dictionaryRepresentation().keys
+        where k.hasPrefix(CityChatCache.draftPrefix) || k.hasPrefix(CityChatCache.replyPrefix) {
+            ud.removeObject(forKey: k)
+        }
+    }
+}

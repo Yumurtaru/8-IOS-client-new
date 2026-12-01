@@ -46,6 +46,13 @@ struct ChatReaction: Hashable {
     var count = 0
     var mine = false
 
+    /// Для оптимистичного обновления реакции на экране (до ответа сервера).
+    init(emoji: String, count: Int, mine: Bool) {
+        self.emoji = emoji
+        self.count = count
+        self.mine = mine
+    }
+
     init(json d: [String: Any]) {
         emoji = CityJSON.str(d["emoji"])
         count = CityJSON.int(d["count"])
@@ -70,6 +77,10 @@ struct CityChatMessage: Identifiable, Hashable {
     var mine = false
     var canEdit = false
     var canDelete = false
+    /// Считаются один раз при разборе (пузырь не форматирует дату при каждой перерисовке):
+    /// «16:40» / «01.12 16:40» и ключ дня «2026-12-01» для разделителей дат.
+    var timeLabel = ""
+    var dayKey = ""
 
     init() {}
     init(json d: [String: Any]) {
@@ -88,6 +99,8 @@ struct CityChatMessage: Identifiable, Hashable {
         mine = CityJSON.bool(d["mine"])
         canEdit = CityJSON.bool(d["can_edit"])
         canDelete = CityJSON.bool(d["can_delete"])
+        timeLabel = ChatTime.stamp(createdAt)
+        dayKey = ChatTime.dayKey(createdAt)
     }
 
     var isPending: Bool { status == "pending" }
@@ -261,6 +274,15 @@ enum ChatLogic {
     /// Слить пришедшие сообщения в список по id: новое заменяет старое, удалённые / скрытые /
     /// без текста — убираются. Результат отсортирован по id (по возрастанию).
     static func upsert(_ list: [CityChatMessage], _ incoming: [CityChatMessage]) -> [CityChatMessage] {
+        // Быстрый путь: все пришедшие новее последнего в списке, без дублей и удалённых — просто дописать.
+        if !incoming.isEmpty {
+            let lastId = list.last?.id ?? 0
+            if incoming.allSatisfy({ $0.id > lastId && !$0.isGone }) && Set(incoming.map { $0.id }).count == incoming.count {
+                var out = list
+                out.append(contentsOf: incoming.sorted { $0.id < $1.id })
+                return out
+            }
+        }
         var byId: [Int: CityChatMessage] = [:]
         for m in list { byId[m.id] = m }
         for m in incoming {
@@ -296,6 +318,19 @@ enum ChatLogic {
     /// Показывать счётчик символов: от 70 % лимита.
     static func showCounter(count: Int, max: Int) -> Bool {
         max > 0 && count * 10 >= max * 7
+    }
+
+    /// Реакции после нажатия на экране (до ответа сервера): +1 / -1, пустая — убирается.
+    static func toggled(_ list: [ChatReaction], emoji: String, on: Bool) -> [ChatReaction] {
+        var out = list
+        if let i = out.firstIndex(where: { $0.emoji == emoji }) {
+            out[i].mine = on
+            out[i].count = max(0, out[i].count + (on ? 1 : -1))
+            if out[i].count == 0 { out.remove(at: i) }
+        } else if on {
+            out.append(ChatReaction(emoji: emoji, count: 1, mine: true))
+        }
+        return out
     }
 
     /// Минимальный id (для before_id); 0 — список пуст.

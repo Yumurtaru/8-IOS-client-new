@@ -1,0 +1,87 @@
+import SwiftUI
+
+// «Чат города»: состояние поля ввода отдельно от ленты. Нажатие клавиши и тик «медленного режима»
+// перерисовывают только тех, кто смотрит на composer, а не всю ленту сообщений.
+// Черновик и id ответа переживают выход с экрана (UserDefaults по ключу комната+город).
+
+@MainActor
+final class CityChatComposerModel: ObservableObject {
+    @Published var draft = "" {
+        didSet { if draft != oldValue { draftChanged() } }
+    }
+    @Published var replyTo: CityChatMessage? {
+        didSet { if replyTo?.id != oldValue?.id { persistReply() } }
+    }
+    @Published var editing: CityChatMessage?
+    @Published private(set) var cooldown = 0
+
+    /// Черновик, который был в поле до начала правки (вернуть при отмене / после сохранения).
+    var savedDraft: String?
+
+    private var draftKey: String?
+    private var replyKey: String?
+    private var saveTask: Task<Void, Never>?
+    /// id ответа из прошлого запуска: сообщение подставит модель, когда история загрузится.
+    private(set) var pendingReplyId = 0
+
+    /// Привязка к комнате: восстановить черновик и id ответа.
+    func configure(roomId: Int, cityKey: Int) {
+        let dk = "\(CityChatCache.draftPrefix)\(roomId).\(cityKey)"
+        let rk = "\(CityChatCache.replyPrefix)\(roomId).\(cityKey)"
+        draftKey = nil   // пока восстанавливаем — не писать обратно
+        replyKey = nil
+        if let t = UserDefaults.standard.string(forKey: dk), !t.isEmpty { draft = t }
+        pendingReplyId = UserDefaults.standard.integer(forKey: rk)
+        draftKey = dk
+        replyKey = rk
+    }
+
+    /// Ответ из прошлого запуска: найден среди загруженных — ставим, нет — забываем.
+    func restoreReply(from list: [CityChatMessage]) {
+        let id = pendingReplyId
+        guard id > 0 else { return }
+        pendingReplyId = 0
+        if replyTo == nil, editing == nil, let m = list.first(where: { $0.id == id && !$0.isGone }) {
+            replyTo = m
+        } else if replyTo == nil {
+            if let k = replyKey { UserDefaults.standard.removeObject(forKey: k) }
+        }
+    }
+
+    func setCooldown(_ s: Int) {
+        let v = max(0, s)
+        if cooldown != v { cooldown = v }
+    }
+
+    // MARK: Черновик
+
+    private func draftChanged() {
+        // Текст правки в черновик не пишем — он принадлежит чужому сообщению.
+        guard editing == nil, draftKey != nil else { return }
+        saveTask?.cancel()
+        let t: Task<Void, Never> = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            guard let self else { return }
+            self.persistDraftNow()
+        }
+        saveTask = t
+    }
+
+    func persistDraftNow() {
+        guard editing == nil, let k = draftKey else { return }
+        if draft.isEmpty {
+            UserDefaults.standard.removeObject(forKey: k)
+        } else {
+            UserDefaults.standard.set(draft, forKey: k)
+        }
+    }
+
+    private func persistReply() {
+        guard let k = replyKey else { return }
+        if let r = replyTo {
+            UserDefaults.standard.set(r.id, forKey: k)
+        } else {
+            UserDefaults.standard.removeObject(forKey: k)
+        }
+    }
+}

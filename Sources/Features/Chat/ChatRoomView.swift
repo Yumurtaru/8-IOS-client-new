@@ -2,19 +2,19 @@ import SwiftUI
 
 // «Чат города» (А5459): комната — пузыри, ответы, реакции, закреп, «Новые сообщения», композер.
 // Опрос updates — .task(id: active): отменяется при уходе с экрана и когда приложение не на переднем плане.
+// Пузырь и поле ввода — в CityChatBubbleViews.swift: поле смотрит на composer, лента не перерисовывается на каждую букву.
 
-private enum ChatRow: Identifiable {
-    case older
-    case divider
-    case msg(CityChatMessage)
-    case out(ChatOutgoing)
+/// iOS 17+: лента сама открывается снизу (без прыжка). На iOS 16 — прокрутка вручную, пока список невидим.
+private struct CityChatBottomAnchor: ViewModifier {
+    let enabled: Bool
 
-    var id: String {
-        switch self {
-        case .older: return "older"
-        case .divider: return "divider"
-        case .msg(let m): return "m\(m.id)"
-        case .out(let o): return "o\(o.clientId)"
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            let a: UnitPoint? = enabled ? .bottom : nil
+            content.defaultScrollAnchor(a)
+        } else {
+            content
         }
     }
 }
@@ -24,10 +24,28 @@ struct ChatRoomView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// «Повторить» после ошибки — перезапуск задачи экрана (загрузка + опрос), а не отдельный Task.
     @State private var runId = 0
+    /// Первая прокрутка к низу / «Новым» / сообщению из push уже сделана (на iOS 16 до неё список невидим).
+    @State private var scrolled = false
+    @State private var highlightId: Int?
+    @State private var highlightToken = 0
+    @State private var hint: String?
+    @State private var hintToken = 0
+    /// Растёт при «Ответить» / «Изменить» — поле ввода берёт фокус.
+    @State private var focusTick = 0
+    /// Житель, чьи сообщения только что скрыли: плашка с кнопкой «Вернуть».
+    @State private var blockedId: Int?
+    /// Непрочитанные при входе (уменьшаются по мере чтения).
+    @State private var entryUnread: Int
+    @State private var didInitialFocus = false
+
+    private let initialFocus: Int?
 
     init(roomId: Int, room: ChatRoom? = nil, overview: ChatOverview? = nil, cityId: Int? = nil, focusMessageId: Int? = nil) {
         _model = StateObject(wrappedValue: ChatRoomModel(roomId: roomId, room: room, overview: overview,
                                                          cityId: cityId, focusMessageId: focusMessageId))
+        initialFocus = (focusMessageId ?? 0) > 0 ? focusMessageId : nil
+        let unread = room?.unread ?? overview?.rooms.first(where: { $0.id == roomId })?.unread ?? 0
+        _entryUnread = State(initialValue: unread)
     }
 
     private var active: Bool { scenePhase == .active }
@@ -35,8 +53,10 @@ struct ChatRoomView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let p = model.room.pinned { pinnedBar(p) }
+            blockedBar
             content
-            composer
+                .overlay(alignment: .top) { hintView }
+            composerSection
         }
         .background(YMColor.bg.ignoresSafeArea())
         .navigationTitle(model.room.title)
@@ -45,11 +65,9 @@ struct ChatRoomView: View {
             ToolbarItem(placement: .principal) { titleView }
         }
         .task(id: "\(active)|\(runId)") { await run() }
-        .onAppear { ChatLive.roomId = model.roomId }
-        .onDisappear { if ChatLive.roomId == model.roomId { ChatLive.roomId = nil } }
-        .onReceive(NotificationCenter.default.publisher(for: .ymChatPushed)) { note in
-            if let id = note.object as? Int { Task { await model.focus(id) } }
-        }
+        .onAppear { screenAppeared() }
+        .onDisappear { screenDisappeared() }
+        .onReceive(NotificationCenter.default.publisher(for: .ymChatPushed)) { note in handlePush(note) }
         .sheet(item: $model.sheet, onDismiss: { model.rulesDismissed() }) { s in
             sheetContent(s)
         }
@@ -72,10 +90,34 @@ struct ChatRoomView: View {
         }
     }
 
+    private func screenAppeared() {
+        ChatLive.roomId = model.roomId
+        // Поле ввода смотрит на composer напрямую — модель комнаты (и лента) больше не будится набором текста.
+        model.forwardComposerChanges = false
+    }
+
+    private func screenDisappeared() {
+        if ChatLive.roomId == model.roomId { ChatLive.roomId = nil }
+        model.flushRead()
+    }
+
+    private func handlePush(_ note: Notification) {
+        guard let id = note.object as? Int else { return }
+        Task { await showFocus(id, scroll: true) }
+    }
+
     private func run() async {
         guard active else { return }
         if !model.started { await model.start() } else { await model.reloadOverview() }
+        await initialFocusHighlight()
         await model.pollLoop()
+    }
+
+    /// Открыли из push / уведомления: подсветить сообщение (или сказать, что оно слишком старое).
+    private func initialFocusHighlight() async {
+        guard let f = initialFocus, !didInitialFocus, model.started, model.fatal == nil else { return }
+        didInitialFocus = true
+        await showFocus(f, scroll: false)
     }
 
     private func confirmDelete() {
@@ -84,8 +126,84 @@ struct ChatRoomView: View {
     }
 
     private func confirmBlock() {
-        if let m = model.blockTarget { model.blockAuthor(m) }
+        if let m = model.blockTarget {
+            blockedId = m.author.id
+            model.blockAuthor(m)
+        }
         model.blockTarget = nil
+    }
+
+    private func restoreBlocked() {
+        if let id = blockedId { model.unblock(userId: id) }
+        blockedId = nil
+    }
+
+    // MARK: Подсказки и подсветка
+
+    private func showHint(_ text: String) {
+        hintToken += 1
+        let tk = hintToken
+        withAnimation(.easeOut(duration: 0.2)) { hint = text }
+        let t: Task<Void, Never> = Task {
+            do { try await Task.sleep(nanoseconds: 1_600_000_000) } catch { return }
+            if hintToken == tk { withAnimation(.easeOut(duration: 0.2)) { hint = nil } }
+        }
+        _ = t
+    }
+
+    private func setHighlight(_ id: Int) {
+        highlightToken += 1
+        let tk = highlightToken
+        highlightId = id
+        let t: Task<Void, Never> = Task {
+            do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+            if highlightToken == tk { highlightId = nil }
+        }
+        _ = t
+    }
+
+    /// Перейти к сообщению (цитата, закреп, push) и подсветить; нет в истории — подсказка.
+    private func showFocus(_ id: Int, scroll: Bool) async {
+        guard id > 0 else { return }
+        if scroll { await model.focus(id) }
+        // Push мог прийти раньше опроса: сообщение новее загруженного — подтягиваем, а не ругаемся.
+        if id > (model.messages.last?.id ?? 0) {
+            await model.pollOnce()
+            // Подтянулось — докрутить к нему (первый focus ушёл вниз, сообщения ещё не было).
+            if scroll, model.messages.contains(where: { $0.id == id }) { await model.focus(id) }
+        }
+        if model.messages.contains(where: { $0.id == id }) {
+            setHighlight(id)
+        } else if id < (model.messages.first?.id ?? 0) {
+            showHint("Сообщение слишком старое")
+        }
+    }
+
+    private func focusAction(_ id: Int) {
+        Task { await showFocus(id, scroll: true) }
+    }
+
+    private func replyAction(_ m: CityChatMessage) {
+        model.startReply(m)
+        focusTick += 1
+    }
+
+    private func editAction(_ m: CityChatMessage) {
+        model.startEdit(m)
+        focusTick += 1
+    }
+
+    @ViewBuilder
+    private var hintView: some View {
+        if let h = hint {
+            Text(h)
+                .font(YMFont.caption).foregroundStyle(Color.white)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Color.black.opacity(0.75), in: Capsule())
+                .padding(.top, 8)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+        }
     }
 
     // MARK: Шапка
@@ -93,12 +211,16 @@ struct ChatRoomView: View {
     private var titleView: some View {
         VStack(spacing: 0) {
             Text(model.room.title).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(1)
-            Text("сейчас в чате: \(model.online)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+            if model.offline {
+                Text("Нет связи, обновляю…").font(YMFont.caption).foregroundStyle(YMColor.muted)
+            } else {
+                Text("сейчас в чате: \(model.online)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
         }
     }
 
     private func pinnedBar(_ p: CityChatMessage) -> some View {
-        Button { Task { await model.focus(p.id) } } label: {
+        Button { focusAction(p.id) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "pin.fill").font(.system(size: 12)).foregroundStyle(YMColor.accent)
                 VStack(alignment: .leading, spacing: 0) {
@@ -112,6 +234,25 @@ struct ChatRoomView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var blockedBar: some View {
+        if blockedId != nil {
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash").font(.system(size: 13)).foregroundStyle(YMColor.muted)
+                Text("Сообщения жителя скрыты").font(YMFont.caption).foregroundStyle(YMColor.text).lineLimit(1)
+                Spacer(minLength: 0)
+                Button("Вернуть") { restoreBlocked() }
+                    .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                Button { blockedId = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(YMColor.muted)
+                }
+                .accessibilityLabel("Закрыть")
+            }
+            .padding(.horizontal, YMSpace.xl).padding(.vertical, 8)
+            .background(YMColor.surface)
+        }
     }
 
     @ViewBuilder
@@ -130,12 +271,31 @@ struct ChatRoomView: View {
 
     // MARK: Список
 
-    private var rows: [ChatRow] {
-        var out: [ChatRow] = []
+    /// Строки ленты: разделители дат, «Новые сообщения», серии (имя/аватар только у первого в серии).
+    /// Время и ключ дня уже посчитаны при разборе (timeLabel / dayKey) — здесь только сравнение строк.
+    private var rows: [CityChatRow] {
+        var out: [CityChatRow] = []
         if model.hasMore { out.append(.older) }
+        var prev: CityChatMessage?
+        var prevDay = ""
+        var forceFirst = true
+        let dividerId = model.dividerId
         for m in model.messages {
-            if let d = model.dividerId, d == m.id { out.append(.divider) }
-            out.append(.msg(m))
+            if !m.dayKey.isEmpty && m.dayKey != prevDay {
+                out.append(.date(key: m.dayKey, label: CityChatDates.label(m.dayKey)))
+                prevDay = m.dayKey
+                forceFirst = true
+            }
+            if let d = dividerId, d == m.id {
+                out.append(.divider)
+                forceFirst = true
+            }
+            var first = true
+            if !forceFirst, let p = prev { first = !CityChatDates.continuesSeries(p, m) }
+            let info = CityChatBubbleInfo(isFirst: first, canEdit: model.canEditNow(m), highlighted: highlightId == m.id)
+            out.append(.msg(m, info))
+            prev = m
+            forceFirst = false
         }
         for o in model.outbox { out.append(.out(o)) }
         return out
@@ -162,10 +322,63 @@ struct ChatRoomView: View {
         }
     }
 
+    /// iOS 17+ открывает ленту снизу сама, но только если не надо идти к «Новым» / сообщению из push.
+    private var anchorsBottomNatively: Bool {
+        if #available(iOS 17.0, *) {
+            return model.dividerId == nil && initialFocus == nil
+        }
+        return false
+    }
+
+    private var listVisible: Bool { scrolled || anchorsBottomNatively }
+
+    private func firstTarget() -> (String, UnitPoint) {
+        if let f = initialFocus, model.messages.contains(where: { $0.id == f }) { return ("m\(f)", .center) }
+        if let d = model.dividerId { return ("m\(d)", .top) }
+        return ("bottom", .bottom)
+    }
+
+    /// Первый показ: сразу к цели (низ / «Новые» / сообщение) без задержки и повтор после раскладки.
+    private func firstScroll(_ proxy: ScrollViewProxy) {
+        guard !scrolled else { return }
+        let target = firstTarget()
+        // Якорь "bottom" не на экране при входе к «Новым»/сообщению: не считаем ленту внизу (onAppear якоря вернёт true).
+        if target.0 != "bottom" { model.atBottom = false }
+        proxy.scrollTo(target.0, anchor: target.1)
+        DispatchQueue.main.async {
+            proxy.scrollTo(target.0, anchor: target.1)
+            model.markListShown()
+            scrolled = true
+        }
+    }
+
+    private func bottomAppeared() {
+        model.atBottom = true
+        model.newBelow = 0
+        if listVisible { model.noteVisible() }
+        model.noteActivity()
+    }
+
+    private func bottomDisappeared() {
+        model.atBottom = false
+        model.noteActivity()
+    }
+
+    private func handleScroll(_ req: ChatScroll?, _ proxy: ScrollViewProxy) {
+        guard let r = req else { return }
+        model.markListShown()
+        scrolled = true
+        if r.animated {
+            withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(r.id, anchor: r.anchor) }
+        } else {
+            proxy.scrollTo(r.id, anchor: r.anchor)
+        }
+    }
+
     private var messagesScroll: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if model.messages.isEmpty && model.outbox.isEmpty {
                         emptyState
                     }
@@ -174,39 +387,45 @@ struct ChatRoomView: View {
                     }
                     Color.clear.frame(height: 1)
                         .id("bottom")
-                        .onAppear { model.atBottom = true; model.newBelow = 0; model.noteVisible() }
-                        .onDisappear { model.atBottom = false }
+                        .onAppear { bottomAppeared() }
+                        .onDisappear { bottomDisappeared() }
                 }
                 .padding(.horizontal, YMSpace.lg)
                 .padding(.vertical, YMSpace.sm)
             }
+            .modifier(CityChatBottomAnchor(enabled: anchorsBottomNatively))
+            .opacity(listVisible ? 1 : 0)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: model.scrollTo) { req in
-                guard let r = req else { return }
-                if r.animated {
-                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(r.id, anchor: r.anchor) }
-                } else {
-                    proxy.scrollTo(r.id, anchor: r.anchor)
-                }
-            }
+            .onAppear { firstScroll(proxy) }
+            .onChange(of: model.scrollTo) { req in handleScroll(req, proxy) }
             .onChange(of: model.messages.last?.id) { _ in model.noteVisible() }
+            .onChange(of: model.room.unread) { u in
+                if u < entryUnread { entryUnread = max(0, u) }
+            }
             .overlay(alignment: .bottomTrailing) { newButton }
         }
     }
 
+    /// Кнопка «вниз»: всегда, пока лента не внизу. Число = непрочитанные при входе + новые, пришедшие пока листали.
     @ViewBuilder
     private var newButton: some View {
-        if !model.atBottom && model.newBelow > 0 {
+        if !model.atBottom && listVisible {
+            let count = entryUnread + model.newBelow
             Button { Haptics.light(); model.scrollToBottom() } label: {
-                Text("↓ к новым (\(model.newBelow))")
-                    .font(YMFont.subhead)
-                    .foregroundStyle(YMPalette.goldInk)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(YMUi.accentFill, in: Capsule())
-                    .shadow(color: Color.black.opacity(0.15), radius: 6, y: 2)
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.down").font(.system(size: 14, weight: .semibold))
+                    if count > 0 {
+                        Text("\(count)").font(YMFont.subhead)
+                    }
+                }
+                .foregroundStyle(YMPalette.goldInk)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(YMUi.accentFill, in: Capsule())
+                .shadow(color: Color.black.opacity(0.15), radius: 6, y: 2)
             }
             .buttonStyle(.plain)
             .padding(YMSpace.lg)
+            .accessibilityLabel(count > 0 ? "К последним сообщениям, \(count) новых" : "К последним сообщениям")
         }
     }
 
@@ -214,28 +433,49 @@ struct ChatRoomView: View {
         VStack(spacing: YMSpace.sm) {
             Text(model.room.icon).ymFont(44)
             Text("Пока тишина").font(YMFont.headline).foregroundStyle(YMColor.text)
-            Text("Напишите первым — жители города увидят").font(YMFont.caption).foregroundStyle(YMColor.muted)
+            Text(emptySubtitle).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 60)
     }
 
+    /// «Напишите первым» — только тому, кто может писать.
+    private var emptySubtitle: String {
+        if model.room.readOnly && !model.isAdmin { return "Здесь публикуются только объявления" }
+        if !model.me.canWrite && model.me.code != "rules_not_accepted" {
+            let r = model.me.reason ?? ""
+            return r.isEmpty ? "Писать в чат сейчас нельзя" : r
+        }
+        return "Напишите первым — жители города увидят"
+    }
+
     @ViewBuilder
-    private func rowView(_ row: ChatRow) -> some View {
+    private func rowView(_ row: CityChatRow) -> some View {
         switch row {
         case .older:
             ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
-                .onAppear { loadOlderIfAllowed() }
+                .onAppear { model.olderRowVisible = true; loadOlderIfAllowed() }
+                .onDisappear { model.olderRowVisible = false }
         case .divider:
             dividerView
-        case .msg(let m):
-            if m.isRejectedMine {
-                CityChatRejectedBubble(message: m, model: model)
-            } else {
-                ChatBubble(message: m, model: model)
-            }
+        case .date(_, let label):
+            CityChatDateChip(label: label)
+        case .msg(let m, let info):
+            messageRow(m, info)
         case .out(let o):
             ChatOutgoingBubble(item: o, model: model)
+        }
+    }
+
+    @ViewBuilder
+    private func messageRow(_ m: CityChatMessage, _ info: CityChatBubbleInfo) -> some View {
+        if m.isRejectedMine {
+            CityChatRejectedBubble(message: m, model: model)
+        } else {
+            CityChatBubble(message: m, info: info, reactionChoices: model.limits.reactions, model: model,
+                           onFocus: focusAction, onReply: replyAction, onEdit: editAction, onHint: showHint)
+                .equatable()
         }
     }
 
@@ -256,7 +496,7 @@ struct ChatRoomView: View {
     // MARK: Композер
 
     @ViewBuilder
-    private var composer: some View {
+    private var composerSection: some View {
         if let block = model.composerBlockText {
             Text(block)
                 .font(YMFont.body).foregroundStyle(YMColor.muted)
@@ -265,68 +505,10 @@ struct ChatRoomView: View {
                 .padding(.horizontal, YMSpace.xl).padding(.vertical, 14)
                 .background(YMColor.surface)
         } else {
-            VStack(spacing: 6) {
-                if let r = model.replyTo { contextBar(title: "Ответ на \(r.author.name)", subtitle: r.text ?? "") { model.replyTo = nil } }
-                if let e = model.editing { contextBar(title: "Изменение", subtitle: e.text ?? "") { model.cancelEdit() } }
-                inputRow
-                composerFooter
-            }
-            .padding(.horizontal, YMSpace.lg).padding(.vertical, 8)
-            .background(YMColor.surface)
-        }
-    }
-
-    private func contextBar(title: String, subtitle: String, onClose: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Rectangle().fill(YMColor.accent).frame(width: 3)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(YMFont.caption2).foregroundStyle(YMColor.accent)
-                Text(subtitle).font(YMFont.caption).foregroundStyle(YMColor.muted).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Button { onClose() } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted).font(.system(size: 18))
-            }
-            .accessibilityLabel("Отмена")
-        }
-        .frame(height: 36)
-    }
-
-    private var inputRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Сообщение", text: $model.draft, axis: .vertical)
-                .lineLimit(1...5)
-                .font(YMFont.body)
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(YMColor.bg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            Button { Haptics.light(); model.send() } label: {
-                Image(systemName: model.editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 34))
-                    .foregroundStyle(canSend ? YMColor.accent : YMColor.muted.opacity(0.5))
-            }
-            .disabled(!canSend)
-            .accessibilityLabel(model.editing == nil ? "Отправить" : "Сохранить")
-        }
-    }
-
-    private var canSend: Bool {
-        let t = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && model.cooldown == 0 && ChatLogic.textLength(t) <= model.limits.textMax
-    }
-
-    @ViewBuilder
-    private var composerFooter: some View {
-        let count = ChatLogic.textLength(model.draft)
-        let max = model.limits.textMax
-        if model.cooldown > 0 {
-            Text("Подождите \(model.cooldown) с, чтобы отправить снова")
-                .font(YMFont.caption).foregroundStyle(YMColor.muted)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        } else if ChatLogic.showCounter(count: count, max: max) {
-            Text("\(count) / \(max)")
-                .font(YMFont.caption)
-                .foregroundStyle(count > max ? Color.red : YMColor.muted)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            CityChatComposerView(composer: model.composer, model: model,
+                                 textMax: model.limits.textMax,
+                                 slowModeSec: model.isAdmin ? 0 : model.room.slowModeSec,
+                                 focusRequest: focusTick)
         }
     }
 }
@@ -356,120 +538,7 @@ private struct CityChatRejectedBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-    }
-}
-
-// MARK: - Пузырь сообщения
-
-private struct ChatBubble: View {
-    let message: CityChatMessage
-    let model: ChatRoomModel
-
-    private var m: CityChatMessage { message }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            if m.mine { Spacer(minLength: 48) }
-            VStack(alignment: m.mine ? .trailing : .leading, spacing: 3) {
-                if !m.mine { authorLine }
-                bubble
-                if !m.reactions.isEmpty { reactionsRow }
-            }
-            if !m.mine { Spacer(minLength: 48) }
-        }
-        .frame(maxWidth: .infinity, alignment: m.mine ? .trailing : .leading)
-    }
-
-    private var authorLine: some View {
-        HStack(spacing: 6) {
-            Text(m.author.name).font(YMFont.subhead).foregroundStyle(YMColor.text)
-            if let b = m.author.badgeLabel {
-                Text(b).font(YMFont.caption2).foregroundStyle(YMPalette.goldInk)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(YMUi.accentFill, in: Capsule())
-            }
-        }
-        .padding(.leading, 4)
-    }
-
-    private var textColor: Color { m.mine ? YMPalette.goldInk : YMColor.text }
-
-    private var bubble: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let r = m.replyTo { quote(r) }
-            Text(m.text ?? "")
-                .font(YMFont.body).foregroundStyle(textColor)
-                .fixedSize(horizontal: false, vertical: true)
-            footer
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(m.mine ? YMUi.accentFill : YMColor.surface,
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contextMenu { menu }
-    }
-
-    private func quote(_ r: ChatReplyRef) -> some View {
-        Button { Task { await model.focus(r.id) } } label: {
-            HStack(spacing: 6) {
-                Rectangle().fill(m.mine ? YMPalette.goldInk.opacity(0.6) : YMColor.accent).frame(width: 2)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(r.authorName).font(YMFont.caption2).foregroundStyle(textColor.opacity(0.85))
-                    Text(r.text ?? "Сообщение недоступно").font(YMFont.caption).foregroundStyle(textColor.opacity(0.75)).lineLimit(2)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 6) {
-            if m.isPending { Text(m.statusText ?? "На проверке").font(YMFont.caption2).foregroundStyle(textColor.opacity(0.75)) }
-            if m.editedAt != nil { Text("изменено").font(YMFont.caption2).foregroundStyle(textColor.opacity(0.6)) }
-            Text(ChatTime.stamp(m.createdAt)).font(YMFont.caption2).foregroundStyle(textColor.opacity(0.6))
-        }
-    }
-
-    private var reactionsRow: some View {
-        HStack(spacing: 4) {
-            ForEach(m.reactions, id: \.emoji) { r in
-                Button { Haptics.selection(); model.toggleReaction(m, emoji: r.emoji) } label: {
-                    Text("\(r.emoji) \(r.count)")
-                        .font(YMFont.caption)
-                        .foregroundStyle(YMColor.text)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(r.mine ? YMColor.accent.opacity(0.25) : YMColor.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(r.mine ? YMColor.accent : YMColor.hairline, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var menu: some View {
-        if !m.isPending {
-            Button { model.startReply(m) } label: { Label("Ответить", systemImage: "arrowshape.turn.up.left") }
-            if !model.limits.reactions.isEmpty {
-                Menu {
-                    ForEach(model.limits.reactions, id: \.self) { e in
-                        Button(e) { model.toggleReaction(m, emoji: e) }
-                    }
-                } label: { Label("Реакция", systemImage: "face.smiling") }
-            }
-        }
-        if m.canEdit {
-            Button { model.startEdit(m) } label: { Label("Изменить", systemImage: "pencil") }
-        }
-        if m.canDelete {
-            Button(role: .destructive) { model.deleteTarget = m } label: { Label("Удалить", systemImage: "trash") }
-        }
-        if !m.mine && !m.isPending {
-            Button { model.sheet = .report(m.id) } label: { Label("Пожаловаться", systemImage: "exclamationmark.bubble") }
-            if m.author.id != nil {
-                Button(role: .destructive) { model.blockTarget = m } label: { Label("Скрыть сообщения жителя", systemImage: "eye.slash") }
-            }
-        }
+        .padding(.top, 8)
     }
 }
 
@@ -494,6 +563,7 @@ private struct ChatOutgoingBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.top, 8)
     }
 
     @ViewBuilder

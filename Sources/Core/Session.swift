@@ -114,6 +114,9 @@ final class Session: ObservableObject {
             // Spotlight: заказы, заведения и товары прежнего человека не должны остаться в поиске iPhone.
             SpotlightIndex.clearAll()
             ReviewPrompt.clearAccountData()
+            // «Чат города»: кэш комнат и черновики в UserDefaults. Подписка кэша на выход
+            // появляется только при первом открытии чата — без него черновики достались бы следующему.
+            CityChatCache.shared.clear()
             // Виджеты и Live Activity заказа прежнего аккаунта: раньше чистились только
             // вкладкой «Заказы» (создаётся лениво) — без её открытия оставались на экране блокировки.
             Task { @MainActor in OrderWidgetBridge.clear() }

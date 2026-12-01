@@ -85,8 +85,11 @@ struct ChatReportSheet: View {
                         .padding(12)
                         .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
                         .onChange(of: comment) { v in
-                            if v.count > 300 { comment = String(v.prefix(300)) }
+                            if v.count > 200 { comment = String(v.prefix(200)) }
                         }
+                    Text("\(comment.count)/200")
+                        .font(YMFont.caption).foregroundStyle(comment.count >= 200 ? Color.red : YMColor.muted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                     Button { send() } label: { Text(busy ? "Отправляем…" : "Отправить жалобу") }
                         .buttonStyle(YMPrimaryButtonStyle())
                         .disabled(reason.isEmpty || busy)
