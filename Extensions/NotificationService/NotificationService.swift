@@ -1,3 +1,4 @@
+import Foundation
 import UserNotifications
 
 //  Расширение YumurtaNotificationService: подкладывает фото в push.

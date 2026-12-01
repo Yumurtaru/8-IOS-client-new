@@ -11,6 +11,7 @@
   8. ПОДПИСЬ: у типа есть ЯВНЫЙ init, а вызов передаёт метку, которой ни в одном
      init нет (свойство с дефолтом есть — memberwise при явном init не создаётся).
   9. СТРОКА: «\\(» вне строкового литерала — интерполяция после закрытой кавычки.
+ 11. ИМПОРТ: NSLock/Date/URL… без import Foundation (Network/Combine его не дают в Xcode 26).
 Запуск: из папки проекта `T=Sources py -3 tools/check_ios_build.py`
 (админке и курьеру — тот же файл из 8 IOS-client-new/tools).
 
@@ -340,6 +341,21 @@ for f, text in code.items():
     for i, ln in enumerate(text.split('\n'), 1):
         if FRAME_MIX.search(ln):
             add('ПОДПИСЬ', f, i, '.frame(width/height:) смешан с min/max — разнести на два .frame(…)')
+
+# 11) ИМПОРТ: типы Foundation (NSLock, Date, URL, UserDefaults…) в файле без import Foundation/SwiftUI/UIKit.
+#     Xcode 26 не даёт их через Network/Combine — «cannot find 'NSLock' in scope»
+#     (NetworkMonitor.swift покупателя, Codemagic №21, 02.12.2026).
+FOUNDATION_T = re.compile(r'\b(NSLock|NSRecursiveLock|Date|URL|URLSession|URLRequest|Data|JSONDecoder|JSONEncoder|'
+                          r'JSONSerialization|DispatchQueue|UserDefaults|NotificationCenter|NSNumber|NSNull|DateFormatter|'
+                          r'ISO8601DateFormatter|Calendar|TimeZone|Locale|UUID|NumberFormatter|Decimal|NSString|FileManager|'
+                          r'Bundle|ProcessInfo|Timer|NSObject|CharacterSet|NSRegularExpression|OperationQueue|Thread|'
+                          r'TimeInterval|URLComponents|URLQueryItem|HTTPURLResponse)\b')
+IMPORT_RE = re.compile(r'^\s*(?:@\w+(?:\([^)]*\))?\s+)*import\s+(?:(?:struct|class|enum|func|protocol|typealias|var|let)\s+)?(\w+)', re.M)
+for f, text in src.items():
+    if set(IMPORT_RE.findall(text)) & {'Foundation', 'SwiftUI', 'UIKit'}: continue
+    m = FOUNDATION_T.search(re.sub(r'//.*', '', text))
+    if m:
+        add('ИМПОРТ', f, 1, f'{m.group(1)} без import Foundation — добавить import Foundation')
 
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:

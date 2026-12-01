@@ -1,3 +1,4 @@
+import Foundation
 import WidgetKit
 
 //  Общий источник данных виджетов: снимок из App Group (его пишет основное приложение).
