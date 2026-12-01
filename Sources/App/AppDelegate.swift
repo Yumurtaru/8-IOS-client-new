@@ -383,6 +383,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 }
             }
         }
+        // А5459: «Чат города» (type=chat_reply, room_id, city_id, message_id) — ответ на моё сообщение.
+        // Тап — комната с прокруткой к сообщению; раздел выключен — главная (решает профиль).
+        if type == "chat_reply", let rid = intValue(userInfo["room_id"]), rid > 0 {
+            let cid = intValue(userInfo["city_id"]) ?? 0
+            let mid = intValue(userInfo["message_id"]) ?? 0
+            return {
+                nav.revealForPush(closeAll: true) {
+                    DeepLinkRouter.shared.requestedTab = 0
+                    nav.profileOpen = true
+                    ProfilePushIntent.open(.chatRoom(rid, cid, mid))
+                }
+            }
+        }
         // П-84: квитанция о покупке на кассе (store_purchase, order_id) — «Профиль → Покупки → карточка».
         // Гость: профиль предложит вход и после него откроет карточку (pendingPush); чужой push отсеян выше isForeign.
         if type == "store_purchase", let id = orderId, id > 0 {

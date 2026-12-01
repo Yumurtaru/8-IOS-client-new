@@ -81,6 +81,8 @@ struct AppFeatures: Equatable {
     /// А5457: «Живая карта города» и адрес стиля MapLibre. Нет ключа (старый сервер) — false / nil.
     var cityMap: Bool = false
     var cityMapStyle: String?
+    /// А5459: «Чат города». Нет ключа (старый сервер) — false.
+    var cityChat: Bool = false
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -104,7 +106,8 @@ struct AppFeatures: Equatable {
                            cityFind: JSONLenient.bool(d["city_find"]) ?? false,
                            gifts: JSONLenient.bool(d["gifts"]) ?? false,
                            cityMap: JSONLenient.bool(d["city_map"]) ?? false,
-                           cityMapStyle: CityJSON.optStr(d["city_map_style"]))
+                           cityMapStyle: CityJSON.optStr(d["city_map_style"]),
+                           cityChat: JSONLenient.bool(d["city_chat"]) ?? false)
     }
 }
 
@@ -130,6 +133,13 @@ final class FeaturesStore: ObservableObject {
     func markCityMapDisabled() {
         var f = current
         f.cityMap = false
+        current = f
+    }
+
+    /// А5459: ручка чата города ответила 404 feature_disabled — прячем раздел до следующего чтения флагов.
+    func markCityChatDisabled() {
+        var f = current
+        f.cityChat = false
         current = f
     }
 

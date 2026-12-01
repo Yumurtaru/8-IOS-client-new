@@ -351,6 +351,9 @@ struct ProfileView: View {
         case .gifts:        GiftsListView(onOpen: { path.append(ProfileRoute.giftDetail($0)) },
                                           onLogin: { path.append(ProfileRoute.auth) })
         case .giftDetail(let id): GiftDetailView(giftId: id)
+        // А5459: «Чат города» и комната (push chat_reply).
+        case .chatRooms:    ChatRoomsView()
+        case .chatRoom(let rid, let cid, let mid): ChatRoomView(roomId: rid, cityId: cid > 0 ? cid : nil, focusMessageId: mid)
         }
     }
 
@@ -547,6 +550,7 @@ struct ProfileView: View {
             // А5453/А5454: «Мой город», «Мои посты», «Мои брони» — только при включённых разделах.
             if features.current.cityFeed || features.current.cityFind { cityMenu }
             if features.current.gifts { giftsMenu }
+            if features.current.cityChat { chatMenu }
             card {
                 menuRow(icon: "questionmark.circle", label: "Частые вопросы") { path.append(ProfileRoute.support) }
                 divider
@@ -584,6 +588,13 @@ struct ProfileView: View {
     private var giftsMenu: some View {
         card {
             menuRow(icon: "gift", label: "Подарки") { path.append(ProfileRoute.gifts) }
+        }
+    }
+
+    // ── «Чат города» (А5459): только при features.city_chat ──
+    private var chatMenu: some View {
+        card {
+            menuRow(icon: "bubble.left.and.bubble.right", label: "Чат города") { path.append(ProfileRoute.chatRooms) }
         }
     }
 
@@ -964,6 +975,23 @@ struct ProfileView: View {
         }
     }
 
+    /// Push chat_reply: комната и сообщение. Раздел выключен — вместо неё главная (профиль закрываем).
+    private func openChat(room: Int, city: Int, message: Int) {
+        Task {
+            await features.refresh()
+            guard features.current.cityChat else {
+                NavCoordinator.shared.profileOpen = false
+                return
+            }
+            if ChatLive.roomId == room {
+                NotificationCenter.default.post(name: .ymChatPushed, object: message)
+            } else {
+                path.append(ProfileRoute.chatRooms)
+                path.append(ProfileRoute.chatRoom(room, city, message))
+            }
+        }
+    }
+
     private func openPush(_ screen: ProfilePushIntent.Screen) {
         switch screen {
         case .wallet:        path.append(ProfileRoute.wallet)
@@ -973,6 +1001,7 @@ struct ProfileView: View {
         case .myReservations: path.append(ProfileRoute.myReservations)
         case .cityPost(let id): openCityPost(id)
         case .giftOpen(let id): openGift(id)
+        case .chatRoom(let rid, let cid, let mid): openChat(room: rid, city: cid, message: mid)
         // Push pool_parcel: карточка посылки. Она уже открыта — только перечитываем.
         case .parcel(let id):
             if ParcelLive.cardId == id {
@@ -1015,7 +1044,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, cityPost(Int), giftOpen(Int) }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int) }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 
@@ -1045,6 +1074,8 @@ private enum ProfileRoute: Hashable {
     case cityFeed, cityMyPosts, cityFind, cityReservations   // А5453/А5454
     case cityPost(Int)    // push city_feed: пост ленты
     case gifts            // А5456: «Подарки»
+    case chatRooms        // А5459: «Чат города»
+    case chatRoom(Int, Int, Int)   // push chat_reply: комната, город, сообщение
     case giftDetail(Int)  // А5456: экран подарка (в т.ч. push gift)
 }
 

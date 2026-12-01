@@ -81,6 +81,8 @@ enum CityAPI {
         if err.isFeatureDisabled {
             if path.hasPrefix("api/v1/gifts") || path.contains("hanging") {
                 Task { @MainActor in FeaturesStore.shared.markGiftsDisabled() }
+            } else if path.hasPrefix("api/v1/chat") {
+                Task { @MainActor in FeaturesStore.shared.markCityChatDisabled() }
             } else if path.hasPrefix("api/v1/city-map") {
                 Task { @MainActor in FeaturesStore.shared.markCityMapDisabled() }
             } else {
