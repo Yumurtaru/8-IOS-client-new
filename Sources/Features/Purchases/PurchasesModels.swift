@@ -155,11 +155,19 @@ enum PurchaseChannel: String, CaseIterable, Hashable {
 // MARK: - Чистая логика
 
 /// Разовая подсказка для карточки покупки («Чек добавлен»): карточка забирает её один раз.
+/// Привязана к id покупки: чужая карточка подсказку не покажет (раньше «Чек добавлен»
+/// всплывал на любой следующей открытой покупке, если человек ушёл до ответа сервера).
 enum PurchaseFlash {
     static var text: String?
-    static func take() -> String? {
-        let t = text
+    static var purchaseId: Int?
+    static func set(_ t: String, for id: Int) {
+        text = t
+        purchaseId = id
+    }
+    static func take(for id: Int) -> String? {
+        guard let t = text, purchaseId == id else { return nil }
         text = nil
+        purchaseId = nil
         return t
     }
 }

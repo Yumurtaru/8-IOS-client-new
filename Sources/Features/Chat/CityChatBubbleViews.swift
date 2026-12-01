@@ -68,6 +68,8 @@ struct CityChatBubbleInfo: Equatable {
 
 enum CityChatRow: Identifiable {
     case older
+    /// Вверху истории, когда старше грузить нечего: «Сообщения старше N дней скрываются».
+    case ageLimit(String)
     case divider
     case date(key: String, label: String)
     case msg(CityChatMessage, CityChatBubbleInfo)
@@ -76,6 +78,7 @@ enum CityChatRow: Identifiable {
     var id: String {
         switch self {
         case .older: return "older"
+        case .ageLimit: return "agelimit"
         case .divider: return "divider"
         case .date(let key, _): return "d\(key)"
         case .msg(let m, _): return "m\(m.id)"

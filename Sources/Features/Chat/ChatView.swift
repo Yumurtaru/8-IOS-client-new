@@ -392,42 +392,85 @@ private final class ChatThreadViewModel: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
         sending = true; defer { sending = false }
+        // Пузырь «отправляется» сразу (как Android): раньше до ответа сервера сообщения
+        // на экране не было. Ошибка — пузырь убираем, текст вернётся в поле ввода.
+        let temp = ChatMessage(id: nil, message: trimmed, sender: "client",
+                               createdAt: "local-\(UUID().uuidString)",
+                               mine: true, attachment: nil, read: false, senderName: nil,
+                               localState: "sending", localImage: nil)
+        messages.append(temp)
         do {
             try await API.shared.postVoid("api/v1/orders/\(orderId)/chat", body: ["message": trimmed], retryKey: true)
         } catch {
+            messages.removeAll { $0.stableId == temp.stableId }
             sendError = (error as? LocalizedError)?.errorDescription ?? "Сообщение не отправлено"
             return false
         }
         sendError = nil
         await fetchNew()
+        // Пузырь снимаем после дозапроса: серверное сообщение уже в ленте, без мигания.
+        messages.removeAll { $0.stableId == temp.stableId }
         return true
     }
 
-    /// Повтор неотправленного фото: старый пузырь «ошибка» заменяется новым «отправляется»
-    /// (без дубля: пузырь с ошибкой на сервере не существует).
+    /// Пути фото, которые сервер подтвердил ответом (attachment), — и уже «опознанные»
+    /// при повторе: их не принимаем за дошедшее неудачное фото.
+    private var confirmedPhotoPaths = Set<String>()
+    /// Неудачное фото (stableId пузыря): с какого id ленты оно могло появиться на сервере
+    /// и ключ повтора первой попытки.
+    private var failedPhotoInfo: [String: (base: Int, key: String)] = [:]
+
+    /// Повтор неотправленного фото: старый пузырь «ошибка» заменяется новым «отправляется».
+    /// Слабая сеть: сервер мог принять фото, а ответ не дошёл (таймаут). Сначала перечитываем
+    /// ленту: моё новое фото после начала той попытки уже есть — второй раз не шлём
+    /// (раньше у заведения было два одинаковых фото и два push).
     func retryPhoto(_ stableId: String) async {
         guard !sending,
               let i = messages.firstIndex(where: { $0.stableId == stableId && $0.localState == "failed" }),
               let data = messages[i].localImage else { return }
-        messages.remove(at: i)
-        await sendPhoto(data)
+        let info = failedPhotoInfo[stableId] ?? (base: lastChatId, key: UUID().uuidString)
+        sending = true
+        await fetchNew()
+        sending = false
+        // base == 0 — история ещё не была загружена: старые фото не отличить, просто повторяем.
+        let known = confirmedPhotoPaths
+        if info.base > 0, let arrived = messages.first(where: { x in
+            guard let mid = x.id, mid > info.base, x.mine == true,
+                  let p = x.attachment, !p.isEmpty else { return false }
+            return !known.contains(p)
+        }), let path = arrived.attachment {
+            confirmedPhotoPaths.insert(path)
+            messages.removeAll { $0.stableId == stableId }
+            failedPhotoInfo[stableId] = nil
+            sendError = nil
+            return
+        }
+        // Пока шёл запрос, лента могла смениться — пузырь ищем заново.
+        guard let j = messages.firstIndex(where: { $0.stableId == stableId && $0.localState == "failed" }) else { return }
+        messages.remove(at: j)
+        failedPhotoInfo[stableId] = nil
+        await sendPhoto(data, retryOf: info)
     }
 
     /// Отправка фото с оптимистичным превью (localImage) + статусом «отправляется/ошибка».
-    func sendPhoto(_ data: Data) async {
+    /// retryOf — повтор: прежняя точка отсчёта ленты и тот же ключ повтора (Idempotency-Key).
+    func sendPhoto(_ data: Data, retryOf: (base: Int, key: String)? = nil) async {
         let tempStamp = "local-\(UUID().uuidString)"
         let temp = ChatMessage(id: nil, message: nil, sender: "client", createdAt: tempStamp,
                                mine: true, attachment: nil, read: false, senderName: nil,
                                localState: "sending", localImage: data)
+        let attempt = retryOf ?? (base: lastChatId, key: UUID().uuidString)
         messages.append(temp)
         sending = true; defer { sending = false }
         do {
-            _ = try await API.shared.uploadChatPhoto(orderId: orderId, jpeg: data)
+            let path = try await API.shared.uploadChatPhoto(orderId: orderId, jpeg: data, idempotencyKey: attempt.key)
+            if let p = path, !p.isEmpty { confirmedPhotoPaths.insert(p) }
             messages.removeAll { $0.stableId == temp.stableId }
             await fetchNew()
         } catch {
             if let i = messages.firstIndex(where: { $0.stableId == temp.stableId }) {
                 messages[i].localState = "failed"
+                failedPhotoInfo[temp.stableId] = attempt
             }
             // Причину говорим словами: раньше был только красный значок у фото,
             // и было непонятно — большой файл, нет связи или кончилась сессия.
@@ -525,7 +568,7 @@ private struct ChatThreadScreen: View {
         .environment(\.openURL, OpenURLAction { url in ChatLinks.open(url) })
     }
 
-    // Шапка: лого + «● онлайн · обычно отвечает за 2 мин»
+    // Шапка: лого + название заведения + подсказка, где ждать ответ
     private var headerTitle: some View {
         HStack(spacing: YMSpace.sm) {
             LogoBadge(url: API.imageURL(vm.order?.shopName == nil ? nil : nil),
@@ -535,11 +578,11 @@ private struct ChatThreadScreen: View {
                 Text(vm.order?.shopName ?? "Чат")
                     .ymFont(15.5, weight: .bold).foregroundStyle(YMColor.text)
                     .lineLimit(1)
-                HStack(spacing: 4) {
-                    Text("●").ymFont(9).foregroundStyle(YMColor.statusDone)
-                    Text("онлайн · обычно отвечает за 2 мин")
-                        .ymFont(11).foregroundStyle(YMColor.muted)
-                }
+                // Было «● онлайн · обычно отвечает за 2 мин» всегда — и ночью у закрытого
+                // заведения: человек ждал ответа через 2 минуты. Обещаний не даём.
+                Text("ответ придёт сюда и в уведомления")
+                    .ymFont(11).foregroundStyle(YMColor.muted)
+                    .lineLimit(1)
             }
         }
     }

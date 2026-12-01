@@ -26,11 +26,32 @@ extension Notification.Name {
 }
 
 /// Последний открытый общий заказ — чтобы вернуться к нему из корзины.
+/// Хранится с id вошедшего («uid:КОД»): другой человек на этом телефоне не увидит
+/// «Открыть текущий общий заказ» чужой группы, а тот же после выхода по 401 (сессия
+/// истекла) снова войдёт и вернётся к своему. Запись прежних версий без id не показываем.
 enum GroupCartMemory {
     private static let key = "groupCartLastCode"
+    private static var currentUid: Int { UserDefaults.standard.integer(forKey: AuthLastUser.key) }
     static var lastCode: String? {
-        get { UserDefaults.standard.string(forKey: key) }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
+        get {
+            guard let s = UserDefaults.standard.string(forKey: key) else { return nil }
+            let p = s.split(separator: ":", maxSplits: 1).map(String.init)
+            guard p.count == 2, let uid = Int(p[0]), uid > 0, uid == currentUid, !p[1].isEmpty else { return nil }
+            return p[1]
+        }
+        set {
+            let uid = currentUid
+            if let v = newValue, !v.isEmpty, uid > 0 {
+                UserDefaults.standard.set("\(uid):\(v)", forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+    /// Явный выход с очисткой данных / удаление аккаунта (Session.signOut(clearLocalData:)).
+    static func forget() {
+        UserDefaults.standard.removeObject(forKey: key)
+        pendingError = nil
     }
     /// Ошибка переноса позиций при создании группы из корзины: показывается на экране группы.
     /// С кодом группы: ошибка не всплывает на другой (чужой) группе, если экран этой уже был открыт.
@@ -86,12 +107,51 @@ final class GroupCartViewModel: ObservableObject {
             let g = try await GroupCartAPI.get(code)
             group = g
             loadError = nil
-            GroupCartMemory.lastCode = code
+            // Отменённый — в корзине «Открыть текущий» больше не предлагаем.
+            if g.status == "cancelled" { forgetIfLast() } else { GroupCartMemory.lastCode = code }
         } catch is CancellationError {
         } catch {
             let notFound = (error as? APIError)?.errorCode == "not_found"
             if group == nil || !silent || notFound { loadError = GroupCartText.message(error) }
-            if notFound { group = nil }
+            if notFound { group = nil; forgetIfLast() }
+        }
+    }
+
+    private func forgetIfLast() {
+        if GroupCartMemory.lastCode == code { GroupCartMemory.lastCode = nil }
+    }
+
+    /// Набор закрыл сам экран перед оформлением: вернулся без заказа — предложим открыть снова.
+    @Published var lockedForCheckout = false
+
+    /// «Оформить» (владелец): открытый набор сначала закрывается (POST lock), затем состав
+    /// перечитывается — корзина собирается из свежего ответа. Иначе участник, добавивший
+    /// позицию, пока владелец вводит адрес, попадал в заказ без ведома владельца (сервер берёт
+    /// ТЕКУЩИЙ состав группы). Так делают групповые заказы Uber Eats / Delivery Club.
+    /// nil — не вышло (текст уже в actionError).
+    func prepareCheckout() async -> GroupCart? {
+        guard !busy else { return nil }
+        busy = true; actionError = nil
+        defer { busy = false }
+        do {
+            if group?.isOpen == true {
+                do {
+                    try await GroupCartAPI.lock(code)
+                    lockedForCheckout = true
+                } catch let e as APIError where e.errorCode == "not_open" {
+                    // Уже закрыт (другим устройством владельца) — просто перечитаем.
+                }
+            }
+            let g = try await GroupCartAPI.get(code)
+            group = g
+            loadError = nil
+            return g
+        } catch is CancellationError {
+            return nil
+        } catch {
+            actionError = GroupCartText.message(error)
+            await load(silent: true)
+            return nil
         }
     }
 
@@ -157,7 +217,7 @@ struct GroupCartView: View {
 
     /// Одно подтверждение на экран (confirmationDialog — не sheet, но так проще).
     private enum Confirm: Identifiable {
-        case replaceMine, cancelGroup, leave, replaceCart
+        case replaceMine, cancelGroup, leave, replaceCart, reopen
         var id: Int { hashValue }
     }
 
@@ -180,7 +240,7 @@ struct GroupCartView: View {
                     switch step {
                     case .checkout:
                         CheckoutView(
-                            onSuccess: { r in result = r; backup = nil; path.append(.success) },
+                            onSuccess: { r in result = r; backup = nil; vm.lockedForCheckout = false; path.append(.success) },
                             onBack: { if !path.isEmpty { path.removeLast() } },
                             onOpenOrders: {
                                 path.removeAll()
@@ -206,7 +266,7 @@ struct GroupCartView: View {
             }
         }
         .onChange(of: path) { p in
-            if !p.contains(.checkout) { restoreCartIfNeeded() }
+            if !p.contains(.checkout) { restoreCartIfNeeded(); offerReopenIfNeeded() }
         }
         .onDisappear { restoreCartIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: .ymGroupCartPushed)) { n in
@@ -391,6 +451,12 @@ struct GroupCartView: View {
                     Text("Пригласить")
                 }.buttonStyle(YMPrimaryButtonStyle())
             }
+            // «Кто сколько должен» — владельцу, отправить в чат друзьям (суммы участников уже в ответе).
+            if g.isOwner, g.memberList.contains(where: { !$0.itemList.isEmpty }) {
+                ShareLink(item: splitText(g)) {
+                    Text("Поделиться: кто сколько должен")
+                }.buttonStyle(YMGhostButtonStyle(color: YMColor.accent))
+            }
             if g.isOpen, g.joined {
                 Button("Изменить мои позиции") { startReplaceMine(g) }
                     .buttonStyle(YMSecondaryButtonStyle()).disabled(vm.busy)
@@ -434,6 +500,21 @@ struct GroupCartView: View {
         }
     }
 
+    /// Текст расчёта для чата: участник — сумма его позиций, итог. Доставку и скидки
+    /// клиент не делит — это по чеку заказа.
+    private func splitText(_ g: GroupCart) -> String {
+        var lines: [String] = ["Общий заказ — \(g.shop?.name ?? "заведение")"]
+        for m in g.memberList where !m.itemList.isEmpty {
+            let who = (m.isMe ?? false) ? "Я" : (m.name ?? "Участник")
+            let sum = m.subtotal ?? m.itemList.reduce(Decimal(0)) { $0 + $1.sum }
+            lines.append("\(who): \(Money.format(sum))")
+        }
+        let total = g.total ?? g.memberList.reduce(Decimal(0)) { $0 + ($1.subtotal ?? 0) }
+        lines.append("Итого по позициям: \(Money.format(total))")
+        lines.append("Доставка и скидки — по чеку заказа.")
+        return lines.joined(separator: "\n")
+    }
+
     private func canCheckout(_ g: GroupCart) -> Bool {
         let items = g.memberList.flatMap { $0.itemList }
         return !items.isEmpty && items.allSatisfy { $0.isAvailable }
@@ -463,7 +544,32 @@ struct GroupCartView: View {
     private func startCheckout(_ g: GroupCart) {
         guard canCheckout(g) else { return }
         if !cart.isEmpty { confirm = .replaceCart; return }
-        proceedCheckout(g)
+        beginCheckout()
+    }
+
+    /// Закрыть набор и перечитать состав (vm.prepareCheckout), затем собрать корзину из СВЕЖЕГО
+    /// ответа. Состав мог измениться за это время — проверяем его заново.
+    private func beginCheckout() {
+        Task { @MainActor in
+            guard let g = await vm.prepareCheckout() else { return }
+            guard g.isOwner, !g.isFinished else {
+                vm.actionError = g.isFinished ? "Общий заказ уже оформлен или отменён" : "Это действие доступно только владельцу"
+                return
+            }
+            guard canCheckout(g) else {
+                vm.actionError = "Состав изменился: есть позиции, которых нет в наличии, — попросите участников их убрать."
+                return
+            }
+            proceedCheckout(g)
+        }
+    }
+
+    /// Вернулся с оформления без заказа, а набор закрыл сам экран — предложить открыть снова.
+    /// Неотвеченный заказ (исход неизвестен) — не предлагаем: он мог создаться.
+    private func offerReopenIfNeeded() {
+        guard vm.lockedForCheckout, result == nil, cart.pendingOrder == nil else { return }
+        vm.lockedForCheckout = false
+        if vm.group?.isLocked == true, vm.group?.isOwner == true { confirm = .reopen }
     }
 
     /// Состав всех участников — в корзину приложения, дальше обычное оформление.
@@ -508,6 +614,10 @@ struct GroupCartView: View {
         path.append(.checkout)
     }
 
+    private func reopenGroup() {
+        Task { @MainActor in await vm.run { try await GroupCartAPI.unlock(code) } }
+    }
+
     /// Заказ не создан — возвращаем прежнюю корзину владельца. Неотвеченное оформление
     /// (исход неизвестен) не трогаем: корзина тогда заблокирована до разбора.
     private func restoreCartIfNeeded() {
@@ -530,6 +640,7 @@ struct GroupCartView: View {
         case .cancelGroup: return "Отменить общий заказ для всех участников?"
         case .leave:       return "Выйти из общего заказа? Ваши позиции будут убраны"
         case .replaceCart: return "Позиции всех участников заменят текущую корзину. Продолжить?"
+        case .reopen:      return "Заказ не оформлен. Открыть общий заказ, чтобы участники снова могли менять позиции?"
         case .none:        return ""
         }
     }
@@ -547,7 +658,9 @@ struct GroupCartView: View {
                 Task { if await vm.run({ try await GroupCartAPI.leaveOrCancel(code) }) { onClose() } }
             }
         case .replaceCart:
-            Button("Продолжить") { proceedCheckout(g) }
+            Button("Продолжить") { beginCheckout() }
+        case .reopen:
+            Button("Открыть для правок") { reopenGroup() }
         case .none:
             EmptyView()
         }

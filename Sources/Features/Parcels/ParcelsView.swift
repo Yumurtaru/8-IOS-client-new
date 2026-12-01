@@ -77,6 +77,8 @@ struct ParcelsListView: View {
     @State private var loadingMore = false
     @State private var listGen = 0
     @State private var loadError: String?
+    /// Сбой «Показать ещё» (нет связи): текст под кнопкой, раньше ошибка глоталась молча.
+    @State private var moreError: String?
     /// Счётчик загрузок — следующий тик опроса планируется после каждой.
     @State private var loads = 0
     @State private var loadedFilter: String?
@@ -119,6 +121,11 @@ struct ParcelsListView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(loadingMore)
+                        if let me = moreError {
+                            Text(me).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }
@@ -202,7 +209,7 @@ struct ParcelsListView: View {
     @MainActor private func load(silent: Bool, fresh: Bool = false) async {
         if !silent { loading = true }
         defer { loading = false; loads &+= 1 }
-        if fresh { listGen &+= 1 }   // «Показать ещё», ушедший до обновления, не применяем (иначе дыра в страницах)
+        if fresh { listGen &+= 1; moreError = nil }   // «Показать ещё», ушедший до обновления, не применяем (иначе дыра в страницах)
         let myGen = listGen
         let f = filter
         do {
@@ -237,6 +244,7 @@ struct ParcelsListView: View {
         defer { loadingMore = false }
         let f = filter
         let myGen = listGen
+        moreError = nil
         do {
             let pg = try await ParcelAPI.list(status: f, page: page + 1)
             guard f == filter, myGen == listGen else { return }
@@ -244,7 +252,11 @@ struct ParcelsListView: View {
             for p in pg.items where !items.contains(where: { $0.id == p.id }) { items.append(p) }
             if let t = pg.meta?.total { total = t }
             if pg.items.isEmpty { total = items.count }
-        } catch {}
+        } catch is CancellationError {
+        } catch {
+            guard f == filter, myGen == listGen else { return }
+            moreError = "Не удалось загрузить: " + (error.userMessage ?? "нет связи") + ". Нажмите «Показать ещё» ещё раз"
+        }
     }
 }
 

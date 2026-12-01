@@ -123,6 +123,10 @@ struct AuthView: View {
 
     @State private var busy = false
     @State private var error: String?
+    /// «Забыли пароль?» — страница восстановления сайта во встроенном Safari.
+    @State private var forgotOpen = false
+    /// Восстановление пароля — только по почте (страница сайта, ссылка приходит в письме).
+    private static let forgotURL = URL(string: "\(API.base)/forgot-password")
     /// 152-ФЗ: отдельная галочка согласия на обработку ПДн — при каждом показе экрана не отмечена.
     @State private var pdChecked = false
     /// Время отметки согласия при регистрации: в register/request и тем же — в register/confirm.
@@ -282,6 +286,11 @@ struct AuthView: View {
         .animation(YMMotion.adaptive(YMMotion.spring, reduceMotion: reduceMotion), value: step)
         .task { await loadProviders() }
         .onDisappear { social.cancel() }
+        .sheet(isPresented: $forgotOpen) {
+            if let url = Self.forgotURL {
+                SafariSheet(url: url).ignoresSafeArea()
+            }
+        }
     }
 
     // MARK: Вход через соцсети
@@ -461,6 +470,7 @@ struct AuthView: View {
                     .focused($focused, equals: .password)
                     .submitLabel(.go)
                     .onSubmit { if actionEnabled { act() } }
+                forgotLink
             }
 
         case .register:
@@ -514,6 +524,30 @@ struct AuthView: View {
                     code = String(new.filter(\.isNumber).prefix(6))
                 }
         }
+    }
+
+    /// Раньше восстановить пароль из приложения было нельзя: после «Слишком много
+    /// неверных попыток» или забытого пароля — тупик (регистрация на ту же почту — 409).
+    private var forgotLink: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button(action: openForgot) {
+                Text("Забыли пароль?")
+                    .font(YMFont.subhead)
+                    .foregroundStyle(YMColor.accent)
+                    .padding(.vertical, YMSpace.xs)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .accessibilityHint("Откроет восстановление пароля: ссылка придёт на почту")
+        }
+    }
+
+    private func openForgot() {
+        Haptics.light()
+        focused = nil
+        forgotOpen = true
     }
 
     // MARK: Нижние ссылки

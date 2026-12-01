@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 // «Отправить посылку» — форма (двойник public/parcel.php + assets/js/parcel.js).
 // GET /api/v1/parcels/quote — подсказки (перезапрос при смене города, кузова,
@@ -24,6 +25,65 @@ struct ParcelDraft: Hashable {
         trip = p.trip; vehicleClass = p.vehicleClass; loaders = p.loaders
         cargoKg = p.cargoKg.map(String.init) ?? ""; destCityId = p.destCityId ?? 0
         feeBy = p.feeBy; comment = p.comment
+    }
+}
+
+/// Ключ повтора вызова курьера — на СОДЕРЖИМОЕ (отпечаток тела) и вне формы, на диске.
+/// Раньше ключ жил в модели формы: «Назад» во время отправки → новая форма → новый ключ →
+/// вторая посылка и второй курьер. Теперь то же содержимое уходит тем же ключом, и сервер
+/// отдаёт уже созданную посылку; другое содержимое — новый ключ. Запись создаётся до
+/// отправки, снимается после ответа по существу, живёт не дольше 20 ч (сервер хранит
+/// ответ на ключ ≥ 24 ч) и привязана к id вошедшего. Как LodgingPendingStore у брони.
+enum ParcelPendingStore {
+    private struct Entry: Codable { let uid: Int; let key: String; let at: TimeInterval }
+    private static let storeKey = "parcel_pending_create"
+    private static let ttl: TimeInterval = 20 * 60 * 60
+    private static let maxEntries = 10
+    private static var uid: Int { UserDefaults.standard.integer(forKey: AuthLastUser.key) }
+
+    private static func all() -> [String: Entry] {
+        guard let d = UserDefaults.standard.data(forKey: storeKey),
+              let m = try? JSONDecoder().decode([String: Entry].self, from: d) else { return [:] }
+        let now = Date().timeIntervalSince1970
+        return m.filter { abs(now - $0.value.at) <= ttl }
+    }
+    private static func save(_ m: [String: Entry]) {
+        if m.isEmpty { UserDefaults.standard.removeObject(forKey: storeKey); return }
+        if let d = try? JSONEncoder().encode(m) { UserDefaults.standard.set(d, forKey: storeKey) }
+    }
+
+    /// Отпечаток тела (ключи по алфавиту, как в ParcelAPI.create). На диске — только хэш, без адресов и телефонов.
+    static func fingerprint(_ body: [String: Any]) -> String {
+        guard let d = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
+            return UUID().uuidString
+        }
+        return SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Ключ для этого содержимого: прежний, если такое же ушло без ответа; иначе новый (с записью).
+    static func key(for fp: String) -> String {
+        let me = uid
+        var m = all()
+        if let e = m[fp], e.uid == me { return e.key }
+        let k = "pc-" + UUID().uuidString.lowercased()
+        m[fp] = Entry(uid: me, key: k, at: Date().timeIntervalSince1970)
+        if m.count > maxEntries {
+            let old = m.sorted { $0.value.at < $1.value.at }.prefix(m.count - maxEntries).map { $0.key }
+            for o in old { m[o] = nil }
+        }
+        save(m)
+        return k
+    }
+
+    /// Ответ по существу (создана или отказ) — ключ этого содержимого больше не держим.
+    static func remove(_ fp: String) {
+        var m = all(); m[fp] = nil; save(m)
+    }
+
+    /// Есть вызов этого человека, оставшийся без ответа (посылка могла создаться).
+    static var hasUnanswered: Bool {
+        let me = uid
+        return all().values.contains { $0.uid == me }
     }
 }
 
@@ -74,9 +134,12 @@ final class ParcelFormModel: ObservableObject {
     private var lastAuto = ""
     /// Цена выбранного водителя — только для чтения.
     @Published private(set) var feeLocked = false
-    /// Ключ повтора живёт с формой: тот же вызов после обрыва связи уходит с тем
-    /// же ключом; после ответа по существу — новый.
-    private var idemKey = ParcelFormModel.newKey()
+    /// Ключ повтора — на содержимое, вне формы (ParcelPendingStore): тот же вызов после обрыва
+    /// связи или после «Назад» и новой формы уходит с тем же ключом; после ответа по существу — новый.
+    /// Сервер ответил «исход прошлого нажатия неизвестен» — можно отправить как новую (unknownOutcome).
+    @Published private(set) var unknownOutcome = false
+    /// Прошлый вызов этого человека остался без ответа — плашка «Посылка могла создаться».
+    @Published var unansweredNote = ParcelPendingStore.hasUnanswered
     private var seq = 0
     private var loadedOnce = false
 
@@ -289,7 +352,8 @@ final class ParcelFormModel: ObservableObject {
     // MARK: Отправка
 
     /// Вызвать курьера. Успех — id посылки.
-    func submit() async -> Int? {
+    /// asNew — человек проверил «Мои посылки» после «исход неизвестен» и шлёт заново: новый ключ.
+    func submit(asNew: Bool = false) async -> Int? {
         guard !sending, quote != nil else { return nil }
         let t = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
         var b: [String: Any] = [
@@ -318,25 +382,32 @@ final class ParcelFormModel: ObservableObject {
                 if let tot = d.total { b["expected_fee"] = Money.wire(tot) }
             }
         }
+        let fp = ParcelPendingStore.fingerprint(b)
+        if asNew { ParcelPendingStore.remove(fp) }
+        let idemKey = ParcelPendingStore.key(for: fp)
         sending = true
         submitError = nil
         fieldErrors = [:]
+        unknownOutcome = false
         defer { sending = false }
         do {
             let p = try await ParcelAPI.create(b, key: idemKey)
-            idemKey = Self.newKey()
+            ParcelPendingStore.remove(fp)
+            unansweredNote = ParcelPendingStore.hasUnanswered
             Haptics.success()
             ParcelGate.noteCreated()
             NotificationCenter.default.post(name: .ymParcelPushed, object: p.id)
             return p.id
         } catch let e as ParcelFailure {
-            if !e.keepsIdemKey { idemKey = Self.newKey() }
+            if !e.keepsIdemKey { ParcelPendingStore.remove(fp) }
             Haptics.error()
             fieldErrors = e.fields
             var msg = e.message
             if e.isUnknownOutcome {
                 // Ключ прежний (keepsIdemKey): повторное нажатие не создаст второй вызов.
+                // Проверил «Мои посылки», посылки нет — «Отправить как новую» (новый ключ).
                 msg = "Посылка по прошлому нажатию, возможно, уже создана — проверьте «Мои посылки»"
+                unknownOutcome = true
                 fieldErrors = [:]
                 ParcelGate.invalidate()
                 NotificationCenter.default.post(name: .ymParcelPushed, object: nil)
@@ -370,6 +441,8 @@ struct ParcelFormView: View {
     @State private var showCity = false
     /// Форма на экране: долгий вызов мог закончиться, когда человек уже ушёл.
     @State private var visible = false
+    /// Подтверждение «отправить как новую» после «исход неизвестен».
+    @State private var askSendNew = false
     /// Фокус по полям: подсказки адреса — только под адресом, который сейчас в фокусе
     /// (общий Bool держал список «Откуда» открытым, пока заполняли «Телефон» или «Получатель»).
     private enum ParcelFocus: Hashable { case from, to, other(String) }
@@ -390,12 +463,22 @@ struct ParcelFormView: View {
         .background(YMColor.bg.ignoresSafeArea())
         .navigationTitle("Отправить посылку")
         .navigationBarTitleDisplayMode(.inline)
+        // Во время вызова уйти нельзя (кнопка «Назад» скрыта — свайп назад тоже не работает):
+        // ответ должен дойти до этой формы. Паритет с Android (HoldNavigation).
+        .navigationBarBackButtonHidden(m.sending)
+        .interactiveDismissDisabled(m.sending)
         .task { await m.loadCities() }
         .onAppear { visible = true }
         .onDisappear { visible = false }
         .task(id: m.quoteKey) { await m.requery() }
         .sheet(isPresented: $showCity) {
             ParcelCitySheet(title: "Город", options: m.originOptions, selected: m.cityId) { m.selectCity($0) }
+        }
+        .confirmationDialog("Отправить как новую посылку?", isPresented: $askSendNew, titleVisibility: .visible) {
+            Button("Отправить как новую") { sendAsNew() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Если прошлая посылка всё же создалась, курьеров будет два. Сначала проверьте «Мои посылки».")
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -425,6 +508,7 @@ struct ParcelFormView: View {
                         .padding(YMSpace.md).frame(maxWidth: .infinity, alignment: .leading)
                         .background(YMColor.statusCancel.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
+                if m.unansweredNote && !m.sending { unansweredBanner }
                 Text(m.onlineText).font(YMFont.callout).foregroundStyle(YMColor.text)
                     .padding(YMSpace.md).frame(maxWidth: .infinity, alignment: .leading)
                     .background(YMColor.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -512,6 +596,11 @@ struct ParcelFormView: View {
                 if let e = m.submitError {
                     Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
                 }
+                if m.unknownOutcome && !m.sending {
+                    Button("Посылки нет — отправить как новую") { askSendNew = true }
+                        .font(YMFont.callout).foregroundStyle(YMColor.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
                 Button {
                     focus = nil
                     Task { @MainActor in
@@ -532,6 +621,27 @@ struct ParcelFormView: View {
     }
 
     // MARK: Элементы
+
+    private func sendAsNew() {
+        focus = nil
+        Task { @MainActor in
+            if let id = await m.submit(asNew: true), visible { onCreated(id) }
+        }
+    }
+
+    /// Прошлый вызов курьера ушёл без ответа (ушли с экрана, выгрузка, обрыв).
+    private var unansweredBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Прошлый вызов курьера остался без ответа — посылка могла создаться. Проверьте «Мои посылки». Если отправить то же самое, вторая посылка не появится.")
+                .font(YMFont.callout).foregroundStyle(YMColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Понятно") { m.unansweredNote = false }
+                .font(YMFont.callout).foregroundStyle(YMColor.accent)
+                .frame(minHeight: 44)
+        }
+        .padding(YMSpace.md).frame(maxWidth: .infinity, alignment: .leading)
+        .background(YMColor.statusPending.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
     /// А81: правило сервиса без точки в конце; nil — старый сервер.
     private var rule: String? {

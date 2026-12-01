@@ -22,6 +22,8 @@ final class AdsBoardViewModel: ObservableObject {
     @Published var items: [AdCard] = []
     @Published var loading = true
     @Published var loadingMore = false
+    /// «Показать ещё» не загрузилось: текст ошибки сверху ленты внизу не виден — пишем на самой кнопке.
+    @Published var moreFailed = false
     @Published var error: String?
     @Published var enabled = true
     @Published var total = 0
@@ -177,6 +179,7 @@ final class AdsBoardViewModel: ObservableObject {
         // буква в поиске (или смена рубрики) включала скелетон, а он заменяет
         // весь экран вместе с полем поиска: клавиатура пряталась посреди ввода.
         if reset { gen += 1; loadingMore = false; loading = items.isEmpty && (!everLoaded || error != nil); if items.isEmpty { error = nil }; page = 1 } else { loadingMore = true }
+        moreFailed = false
         let my = gen
         let key = filterKey
         do {
@@ -201,6 +204,7 @@ final class AdsBoardViewModel: ObservableObject {
         } catch {
             guard my == gen else { return }
             self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить"
+            if !reset { moreFailed = true }
             // Сменили рубрику/поиск, а запрос упал: раньше под новым фильтром
             // оставались объявления прежнего, будто это найденное. Обновление
             // того же фильтра (жест) список не стирает.
@@ -441,7 +445,7 @@ struct AdsBoardView: View {
                                 Task { await vm.load(reset: false) }
                             } label: {
                                 HStack { Spacer()
-                                    if vm.loadingMore { ProgressView() } else { Text("Показать ещё") }
+                                    if vm.loadingMore { ProgressView() } else { Text(vm.moreFailed ? "Не удалось загрузить. Повторить" : "Показать ещё") }
                                     Spacer() }
                             }
                             .padding(.top, YMSpace.sm)

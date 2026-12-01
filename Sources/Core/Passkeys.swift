@@ -35,9 +35,23 @@ private struct PasskeyUserBody: Decodable {
     let id: String
     let name: String?
 }
+/// Ключ из excludeCredentials (id — base64url, как credential_id на сервере).
+private struct PasskeyExcludeBody: Decodable {
+    let id: String
+}
 private struct PasskeyOptionsBody: Decodable {
     let challenge: String
     let user: PasskeyUserBody?
+    /// Уже созданные ключи аккаунта (register/options). Нет / не тот формат — пусто.
+    let excludeCredentials: [PasskeyExcludeBody]
+
+    private enum K: String, CodingKey { case challenge, user, excludeCredentials }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        challenge = try c.decode(String.self, forKey: .challenge)
+        user = try c.decodeIfPresent(PasskeyUserBody.self, forKey: .user)
+        excludeCredentials = (try? c.decodeIfPresent([PasskeyExcludeBody].self, forKey: .excludeCredentials)) ?? []
+    }
 }
 private struct PasskeyOptionsResponse: Decodable {
     let challengeId: String
@@ -96,7 +110,9 @@ private final class PasskeyCoordinator: NSObject, ASAuthorizationControllerDeleg
 enum Passkeys {
     static let rpId = "yumurta.ru"
     static let unsupported = "Телефон не поддерживает ключи доступа"
-    private static let generic = "Не удалось использовать ключ доступа. Попробуйте ещё раз или войдите по номеру телефона"
+    private static let generic = "Не удалось использовать ключ доступа. Попробуйте ещё раз или войдите по почте или телефону и паролю"
+    /// Ключ этого аккаунта уже есть на устройстве (сервер прислал его в excludeCredentials).
+    private static let alreadyHere = "Ключ доступа для этого аккаунта уже есть на этом устройстве — входите с ним"
 
     /// Имя нового ключа по умолчанию — тип устройства («iPhone» / «iPad»).
     @MainActor static var defaultName: String { UIDevice.current.model }
@@ -110,7 +126,7 @@ enum Passkeys {
 
     private static func message(_ error: Error) -> String {
         if let e = error as? APIError, e.errorCode == "passkey_unknown" {
-            return "Ключ удалён — войдите по номеру телефона"
+            return "Ключ удалён — войдите по почте или телефону и паролю"
         }
         let m = error.localizedDescription
         return m.isEmpty ? generic : m
@@ -118,6 +134,13 @@ enum Passkeys {
 
     private static func isExpired(_ error: Error) -> Bool {
         (error as? APIError)?.errorCode == "challenge_expired"
+    }
+
+    /// Система отказала, потому что ключ из excludeCredentials уже есть на устройстве.
+    private static func matchedExcluded(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == ASAuthorizationError.errorDomain && ns.code == 1006 { return true }
+        return ns.domain == "WKErrorDomain" && ns.code == 8
     }
 
     /// nil — отмена; иначе текст ошибки системы.
@@ -191,10 +214,20 @@ enum Passkeys {
                 let accountName = o.options.user?.name ?? name
                 let req = provider.createCredentialRegistrationRequest(challenge: challenge, name: accountName, userID: userId)
                 req.userVerificationPreference = .required
+                // Уже созданные ключи аккаунта: без этого iCloud-связка тихо заменяла ключ
+                // на этом устройстве, а на сервере копился второй, «мёртвый». iOS 17.4+.
+                if #available(iOS 17.4, *) {
+                    req.excludedCredentials = o.options.excludeCredentials
+                        .compactMap { Data(base64URL: $0.id) }
+                        .map { ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0) }
+                }
                 let coord = PasskeyCoordinator()
                 let auth: ASAuthorization
                 do { auth = try await coord.perform(req) }
                 catch {
+                    // Ключ уже есть: 1006 — ASAuthorizationError.matchedExcludedCredential (iOS 18+),
+                    // на части версий тот же отказ приходит как WKErrorDomain 8.
+                    if matchedExcluded(error) { return .fail(alreadyHere) }
                     if let m = systemFailure(error) { return .fail(m) }
                     return .cancelled
                 }

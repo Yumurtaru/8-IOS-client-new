@@ -377,6 +377,9 @@ struct LodgingUnitView: View {
     private var quoteKey: QuoteKey {
         QuoteKey(from: from, to: to, adults: adults, children: children, planId: planId)
     }
+    /// Для каких условий посчитан расчёт на экране. Сменил гостей/тариф — до нового
+    /// расчёта «Забронировать» серая: иначе в бронь ушла бы сумма старого расчёта (409).
+    @State private var quotedFor: QuoteKey?
 
     var body: some View {
         ScrollView {
@@ -432,8 +435,10 @@ struct LodgingUnitView: View {
             if let u = vm.data?.unit, adults > u.maxGuestsValue { adults = u.maxGuestsValue }
         }
         .task(id: quoteKey) {
+            let k = quoteKey
             await vm.recalc(slug: slug, from: from, to: to,
                             adults: adults, children: children, planId: planId)
+            if !Task.isCancelled { quotedFor = k }
         }
         .sheet(item: $sheet, onDismiss: startPendingBook) { which in
             switch which {
@@ -553,7 +558,9 @@ struct LodgingUnitView: View {
 
     private func bookingCard(_ unit: LodgingUnitFull) -> some View {
         let plans = vm.data?.plansList ?? []
-        let canBook = vm.quote?.canBook == true
+        // Пока идёт «Считаем…» (или расчёт ещё для прежних условий) — бронировать нельзя:
+        // expected_total ушёл бы от старого расчёта. Паритет с Android.
+        let canBook = vm.quote?.canBook == true && !vm.quoteLoading && quotedFor == quoteKey
         return VStack(alignment: .leading, spacing: YMSpace.sm) {
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 Text(Money.format(unit.priceNightValue))

@@ -203,6 +203,9 @@ private struct ApplyOrgFormView: View {
     @State private var emailCode = ""
     @State private var needCode = false
     @State private var info: String?
+    // 152-ФЗ: в заявке уходят ФИО, телефон и почта — отдельная галочка согласия (как на сайте /register-seller
+    // и во входе). По умолчанию не отмечена; без неё «Отправить заявку» неактивна (причина — под кнопкой).
+    @State private var pdChecked = false
 
     private var trimmedEmail: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -223,6 +226,7 @@ private struct ApplyOrgFormView: View {
             // введена — похожа на адрес; после письма нужен код.
             && (trimmedEmail.isEmpty || trimmedEmail.contains("@"))
             && (!needCode || !emailCode.trimmingCharacters(in: .whitespaces).isEmpty)
+            && PdConsent.allowed(pdChecked)
     }
 
     /// Почему «Отправить заявку» серая — то же правило, что в valid. Раньше
@@ -233,6 +237,7 @@ private struct ApplyOrgFormView: View {
         if !phoneOk { return "Номер в формате +7 900 000-00-00" }
         if !trimmedEmail.isEmpty && !trimmedEmail.contains("@") { return "Проверьте email" }
         if needCode && emailCode.trimmingCharacters(in: .whitespaces).isEmpty { return "Введите код из письма" }
+        if !PdConsent.allowed(pdChecked) { return PdConsent.error }
         return nil
     }
 
@@ -305,7 +310,7 @@ private struct ApplyOrgFormView: View {
                             .keyboardType(.numberPad)
                             .disabled(sending)
                         Button("Отправить код ещё раз") { submit(resendCode: true) }
-                            .disabled(sending || trimmedEmail.isEmpty)
+                            .disabled(sending || trimmedEmail.isEmpty || !pdChecked)
                     }
                 } header: {
                     Text("Почта")
@@ -317,6 +322,18 @@ private struct ApplyOrgFormView: View {
                 }
                 if let error {
                     Text(error).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                }
+                // Внутри Form — системный переключатель: строка списка с несколькими кнопками (как PdConsentRow
+                // во входе) срабатывает целиком. Слово «согласие» — ссылка на /consent, политика — отдельной строкой.
+                Section {
+                    Toggle(isOn: $pdChecked) {
+                        Text(.init(PdConsent.markdown)).font(YMFont.subhead)
+                    }
+                    .disabled(sending)
+                    .accessibilityHint("Ссылка «согласие» откроет текст согласия")
+                    if let u = URL(string: PdConsent.privacyURL) {
+                        Link(PdConsent.privacyTitle, destination: u)
+                    }
                 }
                 Section {
                     Button(action: { submit() }) {
@@ -366,6 +383,8 @@ private struct ApplyOrgFormView: View {
     private func submit(resendCode: Bool = false) {
         // Двойное нажатие до перерисовки кнопки отправляло две заявки на модерацию.
         guard !sending else { return }
+        // Без согласия на обработку ПДн данные не отправляем (и повтор письма тоже).
+        guard PdConsent.allowed(pdChecked) else { return }
         // Повтор письма — без проверки формы на клиенте (кода ещё нет; поля проверит сервер).
         if !resendCode { guard valid else { return } }
         error = nil
@@ -382,6 +401,8 @@ private struct ApplyOrgFormView: View {
         // П-23.5: почту шлём, только если её ввели; код — только на шаге кода.
         body.email = em.isEmpty ? nil : em
         body.emailCode = (needCode && !resendCode && !code.isEmpty) ? code : nil
+        body.pdConsent = true
+        body.pdConsentAt = PdConsent.now()
         // В Task — неизменяемая копия: захват var в параллельном коде Xcode 15 не пропускает.
         let sendBody = body
         Task {

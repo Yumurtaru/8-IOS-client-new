@@ -285,6 +285,13 @@ private struct ReturnCard: View {
             open.toggle()
             if open && detail == nil && !detailLoading { Task { await loadDetail() } }
         }
+        // Статус сменился (потянул список — магазин уже решил): старые «Ответ магазина»
+        // и «История» сбрасываем; раскрытую карточку перечитываем сразу.
+        .onChange(of: item.status) { _ in
+            detail = nil
+            detailFailed = false
+            if open && !detailLoading { Task { await loadDetail() } }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(ReturnStatus.label(item.status))\(refund.map { ", к возврату \($0)" } ?? "")")
         .accessibilityAddTraits(.isButton)
@@ -337,6 +344,7 @@ private struct ReturnCard: View {
         let method: String? = d.refundMethod == "bonus" ? "Бонусами на счёт"
             : (d.refundMethod == "manual" ? "Выплата магазином" : nil)
         let log = (d.log ?? []).filter { !($0.status ?? "").isEmpty }
+        let why: String? = reply == nil ? closeReason(d) : nil
         VStack(alignment: .leading, spacing: 4) {
             if reason != nil || !text.isEmpty {
                 Text("Причина").font(YMFont.caption).foregroundStyle(YMColor.muted)
@@ -354,6 +362,10 @@ private struct ReturnCard: View {
                 Text("Ответ магазина").font(YMFont.caption).foregroundStyle(YMColor.muted)
                 Text(reply).font(YMFont.callout).foregroundStyle(YMColor.text)
             }
+            if let why {
+                Text("Почему отклонена").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text(why).font(YMFont.callout).foregroundStyle(YMColor.text)
+            }
             if !log.isEmpty {
                 Text("История").font(YMFont.caption).foregroundStyle(YMColor.muted)
                 ForEach(Array(log.enumerated()), id: \.offset) { _, l in
@@ -365,6 +377,19 @@ private struct ReturnCard: View {
                 }
             }
         }
+    }
+
+    /// Заявку отклонили без ответа магазина (сервер сам закрыл её: возврат уже оформлен
+    /// на кассе или в ЮKassa) — причина только в комментарии последней записи «Отклонён».
+    private func closeReason(_ d: ReturnDetail) -> String? {
+        guard item.status == "rejected",
+              let last = (d.log ?? []).last(where: { $0.status == "rejected" }) else { return nil }
+        var c = (last.comment ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let modPrefix = "Модератор:"
+        if c.hasPrefix(modPrefix) {
+            c = String(c.dropFirst(modPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return c.isEmpty ? nil : c
     }
 
     private func loadDetail() async {
@@ -456,7 +481,11 @@ struct ReturnCreateView: View {
         if outcomeUnknown { return !sending && lastBody != nil }
         // Пока состав грузится — не отправляем: ушёл бы «весь заказ» вместо выбранного.
         return selectedOrderId != nil && !sending && !linesLoading && eligibility?.eligible != false && !nothingPicked
-            && !nothingReturnable
+            && !nothingReturnable && !otherWithoutText
+    }
+    /// «Другое» без текста магазину ничего не объясняет (сайт в профиле тоже требует текст).
+    private var otherWithoutText: Bool {
+        reasonCode == "other" && comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var ineligibleText: String {
         let r = (eligibility?.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -539,6 +568,11 @@ struct ReturnCreateView: View {
                             }
                         }
                         .disabled(locked)
+                        if selectedOrderId == nil {
+                            Text("Выберите заказ, который возвращаете")
+                                .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         // Раньше о сроке/активной заявке человек узнавал только
                         // после отправки формы. Причину показываем сразу.
                         if eligibility?.eligible == false {
@@ -555,7 +589,10 @@ struct ReturnCreateView: View {
                 // Всё на максимуме — возврат всего заказа (type=full, как раньше);
                 // меньше хотя бы у одной — type=partial с items [{item_id, qty}].
                 // Раньше «Частичный» уходил без позиций, и сервер заводил заявку на 0 ₽.
-                if linesLoading {
+                // Заказ вернуть нельзя (срок, уже есть заявка) — блок состава не показываем (как Android).
+                if eligibility?.eligible == false {
+                    EmptyView()
+                } else if linesLoading {
                     section(title: "Что возвращаете") {
                         HStack(spacing: 8) { ProgressView().tint(YMColor.accent); Text("Загружаем состав заказа…").font(YMFont.callout).foregroundStyle(YMColor.muted) }
                     }
@@ -615,7 +652,12 @@ struct ReturnCreateView: View {
                 }
 
                 // Комментарий
-                section(title: "Комментарий (необязательно)") {
+                section(title: reasonCode == "other" ? "Комментарий" : "Комментарий (необязательно)") {
+                    if otherWithoutText && !locked {
+                        Text("Для причины «Другое» опишите, что случилось")
+                            .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     TextField("Опишите проблему…", text: $comment, axis: .vertical)
                         .lineLimit(3...6)
                         // Причину сервер хранит до 500 символов и лишнее режет
@@ -710,7 +752,9 @@ struct ReturnCreateView: View {
         }
         var seen = Set<Int>()
         orders = all.filter { seen.insert($0.id).inserted }
-        if selectedOrderId == nil { selectedOrderId = eligibleOrders.first?.id }
+        // Сами выбираем только единственный заказ (как Android): из нескольких первый
+        // подставлялся молча, и заявка могла уйти не по тому заказу.
+        if selectedOrderId == nil, eligibleOrders.count == 1 { selectedOrderId = eligibleOrders.first?.id }
         loadingOrders = false
         if let id = selectedOrderId {
             async let lines: Void = loadLines(id)

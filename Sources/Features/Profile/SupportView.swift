@@ -69,14 +69,18 @@ private let supportFaq: [SupportFaqItem] = [
           answer: "Город меняется на главном экране в шапке. От него зависят доступные магазины и условия доставки."),
 ]
 
-private let supportEmail = "support@yumurta.ru"
-private let supportPhone = "+7 800 000 00 00"
+/// Почта поддержки по умолчанию; адрес и телефон — из /api/v1/features (support.email/phone), если сервер их отдаёт.
+/// Телефона-заглушки больше нет: по «+7 800 000 00 00» звонили в никуда. Нет номера с сервера — нет карточки «Позвонить».
+let supportEmailDefault = "support@yumurta.ru"
 
 struct SupportView: View {
     @Environment(\.openURL) private var openURL
     /// Поддержка открыта и гостю (меню профиля без входа), а жалоба на сервере
     /// только для вошедших (POST api/v1/complaints — ['auth']).
     @ObservedObject private var session = Session.shared
+    @ObservedObject private var features = FeaturesStore.shared
+    private var supportEmail: String { features.current.supportEmail.isEmpty ? supportEmailDefault : features.current.supportEmail }
+    private var supportPhone: String { features.current.supportPhone }
 
     @State private var reason: SupportReason = supportReasons.first!
     @State private var reasonMenuOpen = false
@@ -115,6 +119,7 @@ struct SupportView: View {
             let on = st?.enabled == true || st?.loginRequired == true
             if !Task.isCancelled { assistantOn = on }
         }
+        .task { await features.refresh() }
     }
 
     // ── А100: «Спросить помощника» ──
@@ -189,9 +194,11 @@ struct SupportView: View {
                         openURL(url)
                     }
                 }
-                contactCard(icon: "phone.fill", title: "Позвонить", subtitle: supportPhone) {
-                    let digits = supportPhone.filter { $0.isNumber || $0 == "+" }
-                    if let url = URL(string: "tel:\(digits)") { openURL(url) }
+                if !supportPhone.isEmpty {
+                    contactCard(icon: "phone.fill", title: "Позвонить", subtitle: supportPhone) {
+                        let digits = supportPhone.filter { ($0.isASCII && $0.isNumber) || $0 == "+" }
+                        if let url = URL(string: "tel:\(digits)") { openURL(url) }
+                    }
                 }
             }
         }
@@ -244,7 +251,7 @@ struct SupportView: View {
             // назад сюда же (AuthView закрывается сам).
             VStack(alignment: .leading, spacing: YMSpace.md) {
                 sectionTitle("Пожаловаться")
-                Text("Войдите, чтобы отправить жалобу, — ответ придёт на контакты из профиля. Без входа можно написать или позвонить выше.")
+                Text("Войдите, чтобы отправить жалобу, — ответ придёт на контакты из профиля. Без входа можно написать нам выше.")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
                 NavigationLink { AuthView() } label: { Text("Войти") }
                     .buttonStyle(YMPrimaryButtonStyle())

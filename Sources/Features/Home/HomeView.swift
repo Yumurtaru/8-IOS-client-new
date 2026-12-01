@@ -9,6 +9,11 @@ import SwiftUI
 final class HomeViewModel: ObservableObject {
     @Published var banners: [Banner] = []
     @Published var popular: [CatalogItem] = []      // «Популярное в городе»
+    /// «Сейчас заказывают» без товаров, уже показанных в «Популярном» (паритет с Android).
+    var recommendationsShown: [CatalogItem] {
+        let shown = Set(popular.map(\.uid))
+        return recommendations.filter { !shown.contains($0.uid) }
+    }
     @Published var recommendations: [CatalogItem] = [] // «Рекомендуем вам» (персонально)
     @Published var orderedAgain: [OrderedAgainShop] = [] // «Вы заказывали» (ordered_again)
     @Published var oftenBought: [CatalogItem] = []        // «Вы часто берёте» (often_bought, П-72 п.6)
@@ -17,7 +22,21 @@ final class HomeViewModel: ObservableObject {
     @Published var lastOrder: Order?
     @Published var kind: OrgKind = .all
     @Published var loading = true
+    /// Тихое обновление поверх показанного («потянуть», смена чипа, возврат из фона):
+    /// скелетон не ставим, прежние блоки остаются на месте до ответа.
+    @Published var refreshing = false
     @Published var error: String?
+    /// Раздел, по которому сейчас на экране список заведений и «Популярное».
+    /// Пока идёт смена чипа, заголовок и «Все» держатся за него, а не за новый чип.
+    @Published private(set) var shownKind: OrgKind = .all
+    /// Город, по которому сейчас на экране данные (nil — ещё ничего не показано).
+    private var shownCityId: Int?
+    /// Время последней свежей загрузки (не из офлайн-кэша) — для возврата из фона.
+    private var loadedAt: Date?
+    /// Для какого раздела|города и для какого аккаунта|города лежат «Популярное»
+    /// и личные подборки: при сбое обновления ТОГО ЖЕ ключа прежнее не обнуляем.
+    private var popularKey: String?
+    private var recKey: String?
 
     private var didInitialLoad = false
     /// Город, подставленный самим load(): onChange на него не перезагружает данные повторно.
@@ -47,10 +66,40 @@ final class HomeViewModel: ObservableObject {
     /// скелетон. Теперь применяется только ответ последней выборки.
     private var gen = 0
 
+    /// Скелетон — только когда показывать нечего или на экране другой город:
+    /// карточки прежнего города вели бы в чужую корзину. Иначе — тихо поверх.
+    private func beginLoad(session: Session) {
+        error = nil
+        if (shops.isEmpty && popular.isEmpty) || shownCityId != session.cityId {
+            loading = true
+        } else {
+            refreshing = true
+        }
+    }
+
+    /// Итог выборки: снимаем индикаторы, запоминаем, что на экране и когда загружено.
+    private func finishLoad(_ myGen: Int, session: Session) {
+        guard myGen == gen else { return }
+        loading = false
+        refreshing = false
+        shownCityId = session.cityId
+        shownKind = kind
+        // Ответ из офлайн-кэша «свежим» не считаем — возврат из фона перечитает.
+        if error == nil && OfflineCache.shared.staleAt == nil { loadedAt = Date() }
+    }
+
+    /// Возврат из фона или на вкладку: данным больше 10 минут — тихо перечитываем
+    /// (как Android refreshIfStale): иначе утром висели вчерашние «Открыто» и акции.
+    func refreshIfStale(session: Session) {
+        guard didInitialLoad, !loading, !refreshing else { return }
+        if let at = loadedAt, Date().timeIntervalSince(at) < 600 { return }
+        Task { await load(session: session) }
+    }
+
     func load(session: Session) async {
         gen += 1
         let myGen = gen
-        loading = true; error = nil
+        beginLoad(session: session)
         // Города: если город ещё не выбран (нет id) — берём первый как в старом клиенте.
         if session.cityId == nil,
            let cities: [City] = try? await API.shared.list("api/v1/cities", query: ["with_orgs": "1"]),
@@ -65,15 +114,17 @@ final class HomeViewModel: ObservableObject {
         // никто не читал — лишний запрос на каждом входе и обновлении.
         // Три независимых запроса — параллельно: раньше шли друг за другом,
         // и скелетон Главной висел сумму их времён.
+        // «Повторить заказ» — тоже параллельно и до снятия скелетона: раньше карточка
+        // приходила позже и вставлялась в начало ленты, сдвигая её вниз под пальцем.
+        // Запрос общий с виджетами (in-flight + 10 с), обычно быстрее остальных.
         async let rec: Void = loadRecommendations(session: session)
         async let sec: Void = loadSections(session: session, myGen: myGen)
+        async let last: Void = loadLastOrder(session: session)
         await loadShops(session: session, myGen: myGen)
-        _ = await (rec, sec)
-        if myGen == gen { loading = false }
+        _ = await (rec, sec, last)
+        finishLoad(myGen, session: session)
         // Флаг нужен только на момент подстановки; не даём ему залипнуть.
         autoPickedCityId = nil
-        // «Повторить заказ» — после снятия скелетона: Главная не ждёт список заказов (как до 16.11).
-        await loadLastOrder(session: session)
     }
 
     /// «Рекомендуем вам» — персональные товары: GET api/v1/recommendations?city_id=
@@ -85,10 +136,18 @@ final class HomeViewModel: ObservableObject {
         // Пока шёл запрос, сменился аккаунт — подборка прежнего человека не нужна.
         let t = session.token
         let c = session.cityId
+        let key = "\(t ?? "-")|\(c.map(String.init) ?? "-")"
         let resp: RecommendationsResp? = try? await API.shared.get("api/v1/recommendations", query: q)
         // Сменили город, пока шёл запрос: опоздавший ответ клал подборку
         // прежнего города под новый — товары, которые сюда не возят.
         guard session.token == t, session.cityId == c else { return }
+        // Сбой обновления: подборки того же аккаунта и города оставляем
+        // (раньше «потянуть» на плохой сети стирало их); чужие — убираем.
+        guard resp != nil else {
+            if recKey != key { recommendations = []; orderedAgain = []; oftenBought = [] }
+            return
+        }
+        recKey = key
         recommendations = resp?.popular ?? []
         orderedAgain = resp?.orderedAgain ?? []
         oftenBought = resp?.oftenBought ?? []
@@ -121,6 +180,7 @@ final class HomeViewModel: ObservableObject {
         recommendations = []
         orderedAgain = []
         oftenBought = []
+        recKey = nil
         lastOrder = nil
         await loadRecommendations(session: session)
         await loadLastOrder(session: session)
@@ -131,22 +191,33 @@ final class HomeViewModel: ObservableObject {
         kind = k
         gen += 1
         let myGen = gen
-        loading = true; error = nil
+        // Без скелетона: прежний список остаётся (притушенным) под индикатором,
+        // пока не придёт новый — лента не прыгает и полки не перезапрашиваются.
+        beginLoad(session: session)
         // Параллельно, как и в load(): секции и список друг от друга не зависят.
         async let sec: Void = loadSections(session: session, myGen: myGen)
         await loadShops(session: session, myGen: myGen)
         await sec
-        if myGen == gen { loading = false }
+        finishLoad(myGen, session: session)
     }
 
     // «Популярное в городе» — /api/v1/popular (как в старом клиенте), фильтр по type/city.
     private func loadSections(session: Session, myGen: Int) async {
+        let key = "\(kind.rawValue)|\(session.cityId ?? 0)"
         var q: [String: String] = [:]
         if let cid = session.cityId { q["city_id"] = String(cid) }
         if kind != .all { q["type"] = typeParam(kind) }
-        let list: [CatalogItem] = (try? await API.shared.list("api/v1/popular", query: q)) ?? []
-        guard myGen == gen else { return }
-        popular = list
+        do {
+            let list: [CatalogItem] = try await API.shared.list("api/v1/popular", query: q)
+            guard myGen == gen else { return }
+            popular = list
+            popularKey = key
+        } catch {
+            guard myGen == gen else { return }
+            // Сбой обновления того же раздела и города — прежнее «Популярное» не
+            // обнуляем (раньше «потянуть» на плохой сети стирало карусель).
+            if popularKey != key { popular = [] }
+        }
     }
 
     // Список организаций. Рестораны/магазины/услуги → /organizations; «Все» → /shops.
@@ -199,6 +270,7 @@ struct HomeView: View {
     @StateObject private var vm = HomeViewModel()
     @ObservedObject private var net = NetworkMonitor.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     // Избранное — с сервером, как в Поиске и разделе «Избранное». Раньше
     // сердечки на Главной жили только на экране: нажатие ничего не сохраняло,
@@ -302,7 +374,9 @@ struct HomeView: View {
                     header
                     // Поиск на Главной — витрина (text=nil), тап через собственный onTap
                     // компонента уводит на вкладку «Поиск» (индекс 1).
-                    SearchField(onTap: { Haptics.light(); router.requestedTab = 1 })
+                    // Вкладка «Поиск» сразу ставит курсор в поле — клавиатура с первого
+                    // касания (раньше нужно было тапнуть ещё раз уже там).
+                    SearchField(onTap: { openSearchFocused() })
                         .padding(.horizontal, YMSpace.xl)
                         .padding(.top, 14)
 
@@ -359,7 +433,19 @@ struct HomeView: View {
                     } else if let e = vm.error, vm.shops.isEmpty, vm.popular.isEmpty {
                         errorState(e)
                     } else {
+                        // Смена чипа: прежний раздел остаётся на месте притушенным
+                        // (тап по нему отключён) под индикатором — без скелетона и прыжка.
                         content
+                            .opacity(kindSwitching ? 0.45 : 1)
+                            .allowsHitTesting(!kindSwitching)
+                            .overlay(alignment: .top) {
+                                if kindSwitching {
+                                    ProgressView()
+                                        .tint(YMColor.accent)
+                                        .padding(.top, 28)
+                                        .accessibilityLabel("Обновляем")
+                                }
+                            }
                     }
 
                     Color.clear.frame(height: 24)
@@ -391,7 +477,16 @@ struct HomeView: View {
             .task { await Task { await vm.firstLoad(session: session) }.value }
             // А97: что включено на площадке (кэш на минуту — запрос не чаще раза в минуту).
             .task { await features.refresh() }
-            .onAppear { Task { await features.refresh() } }
+            .onAppear {
+                Task { await features.refresh() }
+                // Возврат на вкладку: данные старше 10 минут — тихо перечитываем.
+                if net.online { vm.refreshIfStale(session: session) }
+            }
+            // Возврат из фона (как Android ON_RESUME → refreshIfStale): утром не
+            // висят вчерашние «Открыто/Закрыто», акции и популярное.
+            .onChange(of: scenePhase) { phase in
+                if phase == .active && net.online { vm.refreshIfStale(session: session) }
+            }
             // Отметки избранного: по входу/выходу и при возврате на Главную
             // (сердечко могли поменять в заведении или в Поиске).
             .task(id: session.isLoggedIn) { await loadFavs() }
@@ -471,8 +566,18 @@ struct HomeView: View {
         }
     }
 
+    /// Тап по строке поиска: вкладка «Поиск» и сразу фокус в поле.
+    private func openSearchFocused() {
+        Haptics.light()
+        SearchFocusRequest.shared.request()
+        router.requestedTab = 1
+    }
+
+    /// Идёт смена чипа поверх показанного прежнего раздела.
+    private var kindSwitching: Bool { vm.refreshing && vm.shownKind != vm.kind }
+
     private func reloadAfterNetworkBack() {
-        guard !vm.loading else { return }
+        guard !vm.loading, !vm.refreshing else { return }
         guard OfflineCache.shared.staleAt != nil || vm.error != nil else { return }
         Task { await vm.load(session: session) }
     }
@@ -543,6 +648,11 @@ struct HomeView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
+            // Обновление не удалось, а прежний список на экране — говорим об этом
+            // (раньше молча оставались старые данные, как будто всё свежее).
+            if vm.error != nil && !vm.shops.isEmpty && !vm.refreshing {
+                refreshFailedRow
+            }
             // «Повторить заказ из …» — последний завершённый заказ (гостю и без заказов — нет карточки).
             if let lo = vm.lastOrder {
                 RepeatOrderCard(shopName: lo.shopName ?? "") {
@@ -578,7 +688,10 @@ struct HomeView: View {
             // «Популярное в городе» — горизонтальная карусель PopularCard.
             if !vm.popular.isEmpty {
                 SectionHeader(title: "Популярное в городе", actionTitle: "Все") {
-                    router.requestedTab = 1
+                    // Раньше «Все» уводило на вкладку «Поиск» с пустым полем. Сервер
+                    // отдаёт подборку целиком (12, без страниц) — ведём в список
+                    // заведений текущего раздела, как «Все» у списка ниже.
+                    go(.listing(orgType: sectionOrgType, title: sectionTitle))
                 }
                 .padding(.top, 16)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -605,12 +718,12 @@ struct HomeView: View {
             }
 
             // «Рекомендуем вам» — персональные товары (рисуем только если непусто).
-            if !vm.recommendations.isEmpty {
-                SectionHeader(title: "Рекомендуем вам", actionTitle: nil, action: nil)
+            if !vm.recommendationsShown.isEmpty {
+                SectionHeader(title: "Сейчас заказывают", actionTitle: nil, action: nil)
                     .padding(.top, 18)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: YMSpace.md) {
-                        ForEach(Array(vm.recommendations.enumerated()), id: \.element.uid) { idx, item in
+                        ForEach(Array(vm.recommendationsShown.enumerated()), id: \.element.uid) { idx, item in
                             PopularCard(
                                 title: item.name ?? "—",
                                 tag: item.category ?? item.shopName,
@@ -634,12 +747,8 @@ struct HomeView: View {
             // «Рестораны» / организации — вертикальный список OrgCard.
             if !vm.shops.isEmpty {
                 SectionHeader(title: sectionTitle, actionTitle: "Все") {
-                    // «Все» → раздел листингом; для «Все» (kind=.all) уводим на Поиск, как раньше.
-                    if let type = sectionOrgType {
-                        go(.listing(orgType: type, title: sectionTitle))
-                    } else {
-                        router.requestedTab = 1
-                    }
+                    // «Все» → раздел листингом (при чипе «Все» — все заведения города).
+                    go(.listing(orgType: sectionOrgType, title: sectionTitle))
                 }
                 .padding(.top, 18)
                 LazyVStack(spacing: YMSpace.lg) {
@@ -712,9 +821,13 @@ struct HomeView: View {
         ProfilePushIntent.open(.parcelNew)
     }
 
+    /// Заголовок — по разделу, который РЕАЛЬНО на экране (shownKind): пока идёт
+    /// смена чипа, под «Магазинами» ещё притушенные рестораны.
     private var sectionTitle: String {
-        switch vm.kind {
-        case .all, .restaurants: return "Рестораны"
+        switch vm.shownKind {
+        // Под «Все» список смешанный (магазины, услуги) — не «Рестораны».
+        case .all:               return "Заведения"
+        case .restaurants:       return "Рестораны"
         case .shops:             return "Магазины"
         case .services:          return "Услуги"
         // Чип «Жильё» не остаётся выбранным: он открывает раздел и
@@ -724,10 +837,11 @@ struct HomeView: View {
         }
     }
 
-    /// orgType раздела для листинга; nil для «Все» (там показываем общий Поиск).
-    private var sectionOrgType: String? {
-        switch vm.kind {
-        case .all:         return nil
+    /// orgType раздела для листинга. «Все» — листинг всех типов (/shops), а не
+    /// вкладка «Поиск» с пустым полем, как раньше.
+    private var sectionOrgType: String {
+        switch vm.shownKind {
+        case .all:         return "all"
         case .restaurants: return "restaurant"
         case .shops:       return "store"
         case .services:    return "service"
@@ -761,6 +875,32 @@ struct HomeView: View {
         }
         .padding(.horizontal, YMSpace.xl)
         .padding(.top, 20)
+    }
+
+    /// «Не удалось обновить» над сохранённым списком (как Android).
+    private var refreshFailedRow: some View {
+        HStack(spacing: YMSpace.md) {
+            Image(systemName: "exclamationmark.triangle")
+                .ymIcon(15, weight: .semibold)
+                .foregroundStyle(YMColor.muted)
+                .accessibilityHidden(true)
+            Text("Не удалось обновить")
+                .font(YMFont.callout)
+                .foregroundStyle(YMColor.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Повторить") {
+                Haptics.light()
+                Task { await vm.load(session: session) }
+            }
+            .font(YMFont.subhead)
+            .foregroundStyle(YMColor.accent)
+            .frame(minHeight: 44)
+        }
+        .padding(.horizontal, YMSpace.lg)
+        .padding(.vertical, YMSpace.xs)
+        .ymCard(radius: YMRadius.card)
+        .padding(.horizontal, YMSpace.xl)
+        .padding(.top, 16)
     }
 
     private func errorState(_ message: String) -> some View {

@@ -269,9 +269,11 @@ struct PurchasesView: View {
             Haptics.success()
             notice = PurchaseNotice(text: text, isError: false, openId: nil)
             await reloadAfterClaim()
-            if id > 0 {
-                PurchaseFlash.text = text   // подсказка «Чек добавлен» — на карточке (как на Android)
-                if isVisible { onOpen(id) }
+            // Подсказка «Чек добавлен» — на карточке именно этой покупки и только если
+            // человек ещё на экране (как Android): иначе она всплывала на чужой покупке.
+            if id > 0, isVisible {
+                PurchaseFlash.set(text, for: id)
+                onOpen(id)
             }
         } catch {
             Haptics.warning()

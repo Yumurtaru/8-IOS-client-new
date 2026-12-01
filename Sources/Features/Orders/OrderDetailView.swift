@@ -106,7 +106,21 @@ final class OrderDetailViewModel: ObservableObject {
             }
         }
         track = await t
+        if track != nil { trackOkAt = Date(); updateTrackStale() }
         loading = false
+    }
+
+    /// Последний успешный ответ трека; дольше 45 с без него (опрос раз в 8 с) — позиция
+    /// курьера «давно не обновлялась» (как Android CourierTrackLogic.isStale).
+    private var trackOkAt: Date?
+    @Published private(set) var trackStale = false
+    func updateTrackStale() {
+        let enRoute = OrderFlow.isEnRoute(order?.status ?? track?.status)
+        // Не «в пути» — трек не опрашиваем, отсчёт не ведём; стал «в пути» — отсчёт с этого
+        // момента (иначе старая метка с «Готовится» сразу давала «обновлялась давно»).
+        if !enRoute { trackOkAt = nil } else if trackOkAt == nil { trackOkAt = Date() }
+        let s = enRoute && (trackOkAt.map { Date().timeIntervalSince($0) > 45 } ?? false)
+        if s != trackStale { trackStale = s }
     }
 
     /// Перезагрузка после действия (отмена меняет статус → перерисовать таймлайн/кнопки).
@@ -115,7 +129,9 @@ final class OrderDetailViewModel: ObservableObject {
         // не должен затирать свежий заказ старым статусом.
         orderGen &+= 1
         if let o: OrderDetail = try? await API.shared.get("api/v1/orders/\(id)") { order = o; orderGen &+= 1 }
-        if let t: TrackData   = try? await API.shared.get("api/v1/orders/\(id)/track") { track = t }
+        if let t: TrackData   = try? await API.shared.get("api/v1/orders/\(id)/track") {
+            track = t; trackOkAt = Date(); updateTrackStale()
+        }
     }
     private var orderGen = 0
 
@@ -180,6 +196,7 @@ final class OrderDetailViewModel: ObservableObject {
         // Сервер (А719) отклоняет отзыв без оценки или с оценкой < 1 (422 «Поставьте оценку от 1 до 5»):
         // 0 и «без оценки» в запрос не отправляем.
         guard (1...5).contains(rating) else { Haptics.warning(); toast = "Поставьте оценку от 1 до 5"; return }
+        if extras?.uploading == true { Haptics.warning(); toast = "Дождитесь загрузки видео"; return }
         actionBusy = true; defer { actionBusy = false }
         // Пробелы и пустые строки по краям не отправляем: «   » уходило отзывом-пустышкой.
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -230,20 +247,28 @@ final class OrderDetailViewModel: ObservableObject {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
+                // До проверки «тик ещё идёт»: зависший запрос тоже делает позицию устаревшей.
+                self.updateTrackStale()
                 guard !self.pollBusy else { return }
                 // Опрос — как до живых обновлений (каждые 8 с): положение курьера по WebSocket
                 // не приходит, точка и время прибытия двигаются только опросом. Живые события —
                 // надстройка сверху (мгновенно), опрос они не прореживают.
                 self.pollBusy = true
                 defer { self.pollBusy = false }
-                if let t: TrackData = try? await API.shared.get("api/v1/orders/\(self.id)/track") {
+                // Курьера и время прибытия сервер отдаёт только «в пути» (v1 /track при in_delivery):
+                // на «Готовится» трек каждые 8 с — сотни пустых запросов за ожидание.
+                let enRoute = OrderFlow.isEnRoute(self.order?.status ?? self.track?.status)
+                if enRoute, let t: TrackData = try? await API.shared.get("api/v1/orders/\(self.id)/track") {
                     self.track = t
+                    self.trackOkAt = Date()
+                    self.updateTrackStale()
                 }
-                // Каждый третий тик (24 с) перечитываем заказ: продавец мог
-                // изменить состав, и на открытом экране это должно появиться
-                // само, а не после выхода и повторного входа.
+                // Заказ перечитываем: в пути — каждый третий тик (24 с); иначе — раз в ~30 с,
+                // при живом WebSocket — раз в ~60 с (события WS перечитывают сразу). Продавец
+                // мог изменить состав — на открытом экране это появится само.
                 self.pollTick &+= 1
-                if self.pollTick % 3 == 0 {
+                let every = enRoute ? 3 : (self.rtLive ? 8 : 4)
+                if self.pollTick % every == 0 {
                     let gen = self.orderGen
                     if let o: OrderDetail = try? await API.shared.get("api/v1/orders/\(self.id)"),
                        gen == self.orderGen {
@@ -892,6 +917,10 @@ struct OrderDetailView: View {
                     StatusDot(color: YMColor.accent, pulsing: true, size: 6)
                     Text(etaLine).font(YMFont.subhead).foregroundStyle(YMColor.accent)
                 }
+                if vm.trackStale {
+                    Text("Позиция обновлялась давно")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
             }
             Spacer(minLength: 8)
             if let phone = vm.track?.courierPhone, !phone.isEmpty {
@@ -922,7 +951,8 @@ struct OrderDetailView: View {
         let base = OrderStatus.label(st, shopType: vm.order?.shopType,
                                      title: st == vm.order?.status ? vm.order?.statusTitle : nil,
                                      deliveryType: vm.order?.deliveryType)
-        if let m = mins, m > 0 { return "\(base) · \(m) мин до вас" }
+        // Позиция давно не обновлялась — старое «N мин до вас» не обещаем.
+        if let m = mins, m > 0, !vm.trackStale { return "\(base) · \(m) мин до вас" }
         return base
     }
 
@@ -1279,7 +1309,13 @@ struct OrderDetailView: View {
                     }
                 }
                 .buttonStyle(YMPrimaryButtonStyle())
-                .disabled(vm.actionBusy)
+                // Пока видео грузится, отзыв не отправляем: иначе он уйдёт без видео
+                // (в запрос попадают только уже загруженные mediaIds) — как Android.
+                .disabled(vm.actionBusy || reviewExtras.uploading)
+                if reviewExtras.uploading {
+                    Text("Дождитесь загрузки видео")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
                 Text("Отзыв появится после проверки модератором")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
             }

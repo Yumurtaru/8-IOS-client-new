@@ -186,6 +186,36 @@ private struct DayOption: Identifiable, Equatable {
     var id: String { value }
 }
 
+// MARK: - Список услуг заведения — один запрос на открытие
+
+/// GET api/v1/shops/{slug}/services просили и карточка заведения (OrgViewModel: положение
+/// блока), и сам блок записи, а смена положения блока («first» → «last») пересоздавала
+/// блок и слала третий запрос. Теперь одновременные запросы склеиваются в один, а ответ
+/// живёт 30 с. Ошибка не запоминается — «Повторить» идёт в сеть.
+@MainActor
+enum OrgServicesFeed {
+    private static var inflight: [String: Task<ServicesResponse, Error>] = [:]
+    private static var cache: [String: (at: Date, value: ServicesResponse)] = [:]
+
+    static func fetch(slug: String, maxAge: TimeInterval = 30) async throws -> ServicesResponse {
+        if let c = cache[slug], Date().timeIntervalSince(c.at) < maxAge { return c.value }
+        if let t = inflight[slug] { return try await t.value }
+        let t: Task<ServicesResponse, Error> = Task {
+            try await API.shared.get("api/v1/shops/\(slug)/services")
+        }
+        inflight[slug] = t
+        do {
+            let r = try await t.value
+            inflight[slug] = nil
+            cache[slug] = (Date(), r)
+            return r
+        } catch {
+            inflight[slug] = nil
+            throw error
+        }
+    }
+}
+
 // MARK: - Секция записи (встраивается в sheet OrgView как обычный VStack)
 
 struct OrgBookingSection: View {
@@ -289,6 +319,9 @@ struct OrgBookingSection: View {
     @State private var hours = 1
     /// Данные успешной брони — экран успеха печатает их как есть, без расчётов.
     @State private var lastBooking: AppointmentResult?
+    /// Вход/выход: гость выбрал выездную услугу, вошёл — адреса профиля раньше не
+    /// подгружались (загрузка была только при открытии, ещё без входа).
+    @ObservedObject private var session = Session.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -380,6 +413,13 @@ struct OrgBookingSection: View {
         }
         // Уход с экрана — обзор дат больше не нужен.
         .onDisappear { stopDayScan() }
+        // Сменился аккаунт (вход гостя, выход): адреса прежнего не показываем,
+        // вошедшему подставляем свои — для выездной услуги.
+        .onChange(of: session.accountEpoch) { _ in
+            savedAddresses = []
+            visitAddress = VisitAddress()
+            if services.contains(where: { $0.isAtClient }) { Task { await loadAddresses() } }
+        }
         // Подтверждение закрыто — показываем обзор, пришедший, пока оно было открыто.
         .onChange(of: sheet?.id) { _ in
             if !confirmOpen, let r = scanArrived { scanArrived = nil; applyScan(r) }
@@ -388,9 +428,12 @@ struct OrgBookingSection: View {
             switch s {
             case .confirm(let slot): confirmSheet(slot: slot)
             case .success(let oid):
-                SuccessBookingSheet(orderId: oid, info: lastBooking, kind: BookingKind(selected)) {
-                    sheet = nil; actionMessage = nil; lastBooking = nil
-                }
+                SuccessBookingSheet(orderId: oid, info: lastBooking, kind: BookingKind(selected),
+                                    onClose: { sheet = nil; actionMessage = nil; lastBooking = nil },
+                                    eventTitle: calendarTitle,
+                                    eventPlace: calendarPlace,
+                                    timezone: detail?.timezone,
+                                    fallbackMinutes: selected?.slotMinutes ?? 60)
             }
         }
     }
@@ -591,7 +634,8 @@ struct OrgBookingSection: View {
     private func loadServices() async {
         loading = true; error = nil
         do {
-            let r: ServicesResponse = try await API.shared.get("api/v1/shops/\(slug)/services")
+            // Один запрос на открытие заведения (см. OrgServicesFeed).
+            let r = try await OrgServicesFeed.fetch(slug: slug)
             services = r.services ?? []
         } catch is CancellationError {
         } catch {
@@ -939,6 +983,23 @@ struct OrgBookingSection: View {
         }
     }
 
+    // MARK: «Добавить в календарь» (экран успеха)
+
+    /// «Стрижка — Салон „Лето“»; без названия услуги — название заведения.
+    private var calendarTitle: String {
+        let s = (selected?.name ?? "").trimmingCharacters(in: .whitespaces)
+        let shop = (detail?.name ?? "").trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { return shop.isEmpty ? "Запись" : shop }
+        return shop.isEmpty ? s : "\(s) — \(shop)"
+    }
+
+    /// Выезд — адрес визита из ответа; иначе адрес заведения.
+    private var calendarPlace: String? {
+        if selected?.isAtClient == true, let a = lastBooking?.address, !a.isEmpty { return a }
+        let a = (detail?.address ?? "").trimmingCharacters(in: .whitespaces)
+        return a.isEmpty ? nil : a
+    }
+
     // MARK: Сервисный сбор клиента (Decimal, как считает сервер)
 
     private func clientFee(_ price: Decimal) -> Decimal {
@@ -1133,6 +1194,18 @@ private struct CountStepper: View {
             stepButton("plus", enabled: value < max) { value = Swift.min(max, value + 1) }
         }
         .frame(maxWidth: .infinity)
+        // VoiceOver: один элемент «Человек, 3» со свайпом вверх/вниз вместо безымянных «−/+».
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(value)")
+        .accessibilityHint(hint)
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: if value < max { value = Swift.min(max, value + 1) }
+            case .decrement: if value > min { value = Swift.max(min, value - 1) }
+            @unknown default: break
+            }
+        }
     }
 
     private func stepButton(_ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -1613,6 +1686,38 @@ private struct SuccessBookingSheet: View {
     /// Бронь или запись — «Бронь оформлена!» / «Вы записаны!».
     var kind: BookingKind = .general
     var onClose: () -> Void = {}
+    /// «Добавить в календарь»: название события, место, пояс заведения и длина,
+    /// если сервер не прислал время окончания.
+    var eventTitle: String = "Запись"
+    var eventPlace: String? = nil
+    var timezone: String? = nil
+    var fallbackMinutes: Int = 60
+
+    /// Начало записи по ответу сервера (дата + время в поясе заведения); нет — кнопки нет.
+    private var eventStart: Date? { OrgCalendarICS.date(day: info?.date, time: info?.time, tz: timezone) }
+
+    /// Длина: до time_end сервера, иначе hours сервера, иначе длина услуги.
+    private var eventMinutes: Int {
+        if let s = eventStart, let e = OrgCalendarICS.date(day: info?.date, time: info?.timeEnd, tz: timezone), e > s {
+            return Int(e.timeIntervalSince(s) / 60)
+        }
+        let h = info?.hours ?? 0
+        if h > 0 { return Int((h * 60).rounded()) }
+        return fallbackMinutes
+    }
+
+    private var sheetHeight: CGFloat {
+        var h: CGFloat = 280
+        if eventStart != nil { h += 60 }
+        if info?.`repeat` == true { h += 22 }
+        return h
+    }
+
+    private func addToCalendar() {
+        Haptics.light()
+        let note = info?.dailyNumber.map { "\(kind.numberLabel) №\($0)" }
+        OrgCalendarICS.share(title: eventTitle, start: eventStart, minutes: eventMinutes, location: eventPlace, note: note)
+    }
 
     private var summary: String? {
         guard let r = info else { return nil }
@@ -1670,6 +1775,13 @@ private struct SuccessBookingSheet: View {
                     .foregroundStyle(YMColor.muted)
                     .padding(.top, 4)
             }
+            // Повтор (repeat): та же запись уже была — сервер вернул её, новой нет (паритет с Android).
+            if info?.`repeat` == true {
+                Text("Вы уже записаны на это время")
+                    .ymFont(13)
+                    .foregroundStyle(YMColor.muted)
+                    .padding(.top, 4)
+            }
             if let sum = summary {
                 Text(sum)
                     .ymFont(14, weight: .bold)
@@ -1677,14 +1789,23 @@ private struct SuccessBookingSheet: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, 4)
             }
+            if eventStart != nil {
+                Button { addToCalendar() } label: {
+                    Label("Добавить в календарь", systemImage: "calendar.badge.plus")
+                }
+                .buttonStyle(YMSecondaryButtonStyle())
+                .padding(.top, 14)
+                .accessibilityHint("Откроется «Поделиться» с файлом события")
+            }
             Button("Готово", action: onClose)
                 .buttonStyle(YMPrimaryButtonStyle())
-                .padding(.top, 18)
+                .padding(.top, eventStart != nil ? 10 : 18)
         }
         .padding(.horizontal, YMSpace.xl)
         .padding(.top, 28)
         .frame(maxWidth: .infinity)
-        .presentationDetents([.height(280)])
+        // Место под «Вы уже записаны» и «Добавить в календарь».
+        .presentationDetents([.height(sheetHeight)])
     }
 }
 
@@ -1733,8 +1854,8 @@ enum BookingKind: Equatable {
 
 // MARK: - Хелпер даты
 
-/// "yyyy-MM-dd" -> "3 июля".
-private func fmtDateHuman(_ date: String) -> String {
+/// "yyyy-MM-dd" -> "3 июля". Не private: им же печатает дату бронь столика (OrgPlace).
+func fmtDateHuman(_ date: String) -> String {
     let p = date.split(separator: "-").map(String.init)
     guard p.count == 3 else { return date }
     let months = ["января", "февраля", "марта", "апреля", "мая", "июня",

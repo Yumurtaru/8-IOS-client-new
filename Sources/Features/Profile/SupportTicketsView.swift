@@ -14,6 +14,10 @@
 //      trim), обращение снова «open». Ключа повтора ручка не принимает (v1IdemReplay не вызывает):
 //      вторую отправку закрывают кнопка и поле, пока запрос идёт; поле очищается только после
 //      успеха — ответ не ушёл, текст остаётся в поле.
+//    • POST api/v1/support {subject?, message} → {ticket_id} — «Новое обращение» (тема ≤190 необязательна,
+//      текст 5–4000 знаков; тот же текст и тема за 2 минуты — тот же ticket_id, второго обращения нет).
+//      После успеха — сразу переписка нового обращения. Раньше написать вопрос можно было только через
+//      помощника, а при выключенном помощнике — никак.
 //  Старый сервер (404) — «раздел пока недоступен», без падения. Push ответа при открытом
 //  экране (.ymSupportPushed) и возврат в приложение — перечитываем.
 //  Паритет с Android: ui/screens/profile/SupportTicketsScreen.kt, SupportTicketText.kt.
@@ -50,6 +54,10 @@ struct SupportTicketDetail: Decodable {
 }
 
 private struct SupportReplyBody: Encodable { let message: String }
+/// POST api/v1/support: subject — необязательно (nil — ключ не уходит, сервер ставит «Обращение из приложения»).
+private struct SupportNewBody: Encodable { let subject: String?; let message: String }
+/// Ответ {ticket_id} (декодер — convertFromSnakeCase → ticketId; PDO может прислать строкой).
+struct SupportNewResp: Decodable { @LenientInt var ticketId: Int? }
 struct SupportReplyResp: Decodable { @LenientBool var sent: Bool? }
 
 extension Notification.Name {
@@ -164,9 +172,13 @@ enum SupportTicketsAPI {
     static func reply(_ id: Int, _ text: String) async throws -> SupportReplyResp {
         try await API.shared.post("api/v1/support/tickets/\(id)/reply", body: SupportReplyBody(message: text))
     }
+    /// Новое обращение. Ключа повтора ручка не принимает — повтор того же текста сервер сводит к тому же ticket_id.
+    static func create(subject: String?, message: String) async throws -> SupportNewResp {
+        try await API.shared.post("api/v1/support", body: SupportNewBody(subject: subject, message: message))
+    }
 }
 
-private let unavailableList = "Раздел «Мои обращения» пока недоступен. Напишите или позвоните нам — контакты в «Поддержке»."
+private let unavailableList = "Раздел «Мои обращения» пока недоступен. Напишите нам — контакты в «Поддержке»."
 private let unavailableTicket = "Не удалось открыть обращение: его нет в вашем аккаунте или раздел пока недоступен."
 
 // MARK: - Список
@@ -198,10 +210,23 @@ struct SupportTicketsView: View {
     @StateObject private var vm = SupportTicketsVM()
     @Environment(\.scenePhase) private var scenePhase
     private let nowYear = SupportTicketText.moscowYear()
+    // «Новое обращение»: окно, черновик (переживает «Отмену» и сбой отправки), переход в созданное.
+    @State private var showNew = false
+    @State private var newSubject = ""
+    @State private var newText = ""
+    @State private var pendingOpenId: Int?
+    @State private var openNew = false
+    @State private var newTicketId = 0
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .safeAreaInset(edge: .bottom) { newTicketBar }
+            // Переход — после закрытия окна (иначе push и закрытие sheet спорят за анимацию).
+            .sheet(isPresented: $showNew, onDismiss: openCreated) {
+                SupportNewTicketSheet(subject: $newSubject, text: $newText, onCreated: created)
+            }
+            .navigationDestination(isPresented: $openNew) { SupportTicketView(id: newTicketId) }
             .background(YMColor.bg.ignoresSafeArea())
             .navigationTitle("Мои обращения")
             .navigationBarTitleDisplayMode(.inline)
@@ -218,7 +243,8 @@ struct SupportTicketsView: View {
     @ViewBuilder private var content: some View {
         if let list = vm.items {
             if list.isEmpty {
-                note("Обращений пока нет. Здесь появятся ваши вопросы в поддержку и ответы на них — например, если в помощнике нажать «Позвать человека».")
+                // Без отсылки к помощнику: он может быть выключен в админке, а «Новое обращение» есть всегда.
+                note("Обращений пока нет. Нажмите «Новое обращение» и опишите вопрос — ответ поддержки появится здесь.")
             } else {
                 ScrollView {
                     LazyVStack(spacing: YMSpace.md) {
@@ -281,6 +307,127 @@ struct SupportTicketsView: View {
             .multilineTextAlignment(.center)
             .padding(YMSpace.xl)
             .frame(maxWidth: .infinity)
+    }
+
+    /// Кнопка — когда список загружен (в т.ч. пустой); старый сервер без «Моих обращений» (404) — нет.
+    @ViewBuilder private var newTicketBar: some View {
+        if vm.items != nil {
+            Button { Haptics.light(); showNew = true } label: {
+                Text("Новое обращение").font(YMFont.headline)
+            }
+            .buttonStyle(YMPrimaryButtonStyle())
+            .padding(.horizontal, YMSpace.xl)
+            .padding(.vertical, YMSpace.sm)
+            .background(YMColor.bg)
+        }
+    }
+
+    private func created(_ tid: Int) {
+        newSubject = ""; newText = ""
+        pendingOpenId = tid > 0 ? tid : nil
+        showNew = false
+        Task { await vm.load(silent: true) }
+    }
+
+    private func openCreated() {
+        guard let p = pendingOpenId else { return }
+        pendingOpenId = nil
+        newTicketId = p
+        openNew = true
+    }
+}
+
+/// «Новое обращение»: тема (необязательно) и текст вопроса → POST api/v1/support. Черновик — у родителя.
+private struct SupportNewTicketSheet: View {
+    @Binding var subject: String
+    @Binding var text: String
+    let onCreated: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var sending = false
+    @State private var error: String?
+
+    private static let maxText = 4000
+    private static let maxSubject = 190
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tooShort: Bool { SupportTicketText.length(trimmed) < 5 }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Тема (необязательно)", text: $subject)
+                        .onChange(of: subject) { v in
+                            let c = SupportTicketText.clip(v.replacingOccurrences(of: "\n", with: " "), Self.maxSubject)
+                            if c != v { subject = c }
+                        }
+                    TextField("Ваш вопрос", text: $text, axis: .vertical)
+                        .lineLimit(5...12)
+                        .onChange(of: text) { v in
+                            let c = SupportTicketText.clip(v, Self.maxText)
+                            if c != v { text = c }
+                            if error != nil { error = nil }
+                        }
+                } footer: {
+                    footerText
+                }
+                if let e = error {
+                    Section {
+                        Text(e).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
+                    }
+                }
+            }
+            .disabled(sending)
+            .navigationTitle("Новое обращение")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }.disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Отправить") { send() }.disabled(tooShort)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(sending)
+    }
+
+    private var footerText: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Ответ поддержки придёт в «Мои обращения» и push-уведомлением.")
+            if !trimmed.isEmpty && tooShort {
+                Text("Напишите чуть подробнее — от 5 символов")
+            }
+            if let c = SupportTicketText.counter(SupportTicketText.length(text), Self.maxText) {
+                Text(c)
+            }
+        }
+    }
+
+    private func send() {
+        guard !sending, !tooShort else { return }
+        let msg = trimmed
+        let subj = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending = true
+        error = nil
+        Task { @MainActor in
+            do {
+                let r = try await SupportTicketsAPI.create(subject: subj.isEmpty ? nil : subj, message: msg)
+                sending = false
+                Haptics.success()
+                onCreated(r.ticketId ?? 0)
+            } catch {
+                sending = false
+                if !(error is CancellationError) {
+                    Haptics.error()
+                    self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось отправить — попробуйте ещё раз"
+                }
+            }
+        }
     }
 }
 

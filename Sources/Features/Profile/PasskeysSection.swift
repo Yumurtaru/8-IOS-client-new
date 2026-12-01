@@ -17,7 +17,7 @@ struct PasskeysSection: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Ключи доступа").ymFont(13, weight: .heavy).foregroundStyle(YMColor.text)
                 if items.isEmpty {
-                    Text("Входите по Face ID / отпечатку без СМС")
+                    Text("Входите по Face ID или Touch ID — без пароля")
                         .font(YMFont.caption)
                         .foregroundStyle(YMColor.muted)
                 }

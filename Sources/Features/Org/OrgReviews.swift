@@ -152,6 +152,21 @@ struct OrgReviewCard: View {
     @State private var reportSending = false
     @State private var reportSentFor: Int?
     @State private var reportError: String?
+    /// Фото отзыва во весь экран.
+    @State private var photoViewer: ShopPhotoViewerItem?
+
+    private func openPhotos(_ paths: [String], at idx: Int) {
+        var urls: [URL] = []
+        var start = 0
+        for (k, p) in paths.enumerated() {
+            guard let u = API.imageURL(p) else { continue }
+            if k == idx { start = urls.count }
+            urls.append(u)
+        }
+        guard !urls.isEmpty else { return }
+        Haptics.light()
+        photoViewer = ShopPhotoViewerItem(urls: urls, start: start)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -176,9 +191,15 @@ struct OrgReviewCard: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(photos.enumerated()), id: \.offset) { idx, ph in
-                            PhotoPlaceholder(url: API.imageURL(ph),
-                                             label: "ФОТО", radius: 12, tone: idx)
-                                .frame(width: 84, height: 84)
+                            // Тап — фото отзыва во весь экран с зумом (превью уменьшено, во весь экран — оригинал).
+                            Button { openPhotos(photos, at: idx) } label: {
+                                PhotoPlaceholder(url: API.imageURL(ph),
+                                                 label: "ФОТО", radius: 12, tone: idx, maxPixel: 300)
+                                    .frame(width: 84, height: 84)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Фото отзыва \(idx + 1) из \(photos.count)")
+                            .accessibilityHint("Открыть на весь экран")
                         }
                     }
                 }
@@ -258,6 +279,9 @@ struct OrgReviewCard: View {
                 Button(r) { Task { await sendReport(reason: r) } }
             }
             Button("Отмена", role: .cancel) {}
+        }
+        .fullScreenCover(item: $photoViewer) { item in
+            ShopPhotoViewer(urls: item.urls, start: item.start)
         }
     }
 

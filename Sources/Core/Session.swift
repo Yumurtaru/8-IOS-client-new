@@ -139,6 +139,7 @@ final class Session: ObservableObject {
         if wasLoggedIn && clearLocalData {
             CityChatMuteStore.clearAll()   // П-93: явный выход / удаление аккаунта — беззвучные комнаты и с диска
             AddressCheckoutMemo.clear()    // явный выход / удаление аккаунта — последний адрес и с диска
+            GroupCartMemory.forget()       // последний общий заказ (по uid; 401 того же человека его не стирает)
             Task { @MainActor in
                 Cart.shared.clear()
                 // AT-7: неотвеченную бронь жилья прежнего аккаунта не повторяем.

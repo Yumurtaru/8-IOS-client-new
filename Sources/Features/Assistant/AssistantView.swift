@@ -14,7 +14,9 @@
 //  • chat_id текущей переписки хранится на телефоне отдельно для каждого аккаунта
 //    (UserDefaults «asst_chat_client_<id вошедшего>»); при входе на экран — история
 //    с сервера, «Новый разговор» — забыть chat_id.
-//  • Ответ идёт 10–30 с (ждём до 60 с): «Помощник печатает…», вторая отправка закрыта.
+//  • Ответ идёт 10–30 с (ждём до 90 с — сервер даёт модели 60 с): «Помощник печатает…»,
+//    вторая отправка закрыта. Таймаут/обрыв после отправки — вопрос остаётся, переписка
+//    перечитывается сама (до 3 раз через 20 с).
 //  • 502 — «Помощник не ответил — попробуйте ещё раз», переписка остаётся (chat_id из
 //    error.details.chat_id). 422/429/503 — текст сервера. 401 — выход, как во всём
 //    приложении (Session → корень профиля); гостю — «Войти».
@@ -171,13 +173,58 @@ final class AssistantVM: ObservableObject {
                 Haptics.error()
             } catch is CancellationError {
                 // экран закрыли — ответ сохранится на сервере и покажется при входе
+            } catch let e where AssistantVM.mayBeDelivered(e) {
+                // Таймаут / обрыв после отправки: сервер вопрос, скорее всего, записал и допишет
+                // ответ (как 504). Пузырь вопроса оставляем; переписка известна — перечитаем её
+                // позже сами. Первый вопрос новой переписки (chat_id не пришёл) — текст ещё и в поле.
+                Haptics.error()
+                if let c = cid {
+                    err("Помощник отвечает дольше обычного. Ответ появится здесь — обновим переписку сами.")
+                    refreshLater(c)
+                } else {
+                    returned = text
+                    err("Ответ не дошёл — связь прервалась. Вопрос вернули в поле: отправьте его ещё раз.")
+                }
             } catch {
-                giveBack()   // сеть, таймаут, 401 — ответа сервера нет
+                giveBack()   // нет сети (не ушёл), 401 — ответа сервера нет
                 err((error as? LocalizedError)?.errorDescription ?? "Не получилось получить ответ. Повторите позже")
                 Haptics.error()
             }
         }
         return true
+    }
+
+    /// Запрос ушёл, ответа нет (таймаут, обрыв на середине). Нет связи до отправки
+    /// (notConnected) сюда не входит — там вопрос точно не дошёл.
+    private static func mayBeDelivered(_ error: Error) -> Bool {
+        guard let e = error as? APIError else { return false }
+        switch e {
+        case .timeout, .network: return true
+        default: return false
+        }
+    }
+
+    /// После таймаута: до 3 раз с паузой 20 с перечитать переписку, пока в ней не появится
+    /// ответ помощника. Новый вопрос, новая переписка или уход с экрана — перестаём.
+    private func refreshLater(_ cid: String) {
+        Task { [weak self] in
+            for _ in 0..<3 {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard !self.busy, !self.loading, self.chatId == cid else { return }
+                if await self.reloadHistory(cid) { return }
+            }
+        }
+    }
+
+    /// Переписка с сервера целиком. true — последний в ней ответ помощника (ждать больше нечего).
+    private func reloadHistory(_ cid: String) async -> Bool {
+        guard let h = try? await AssistantAPI.chat(id: cid), let msgs = h.messages, !msgs.isEmpty else { return false }
+        guard !busy, chatId == cid else { return true }
+        items = []
+        msgs.forEach(add)
+        if h.chat?.status == "handed" { sys("Переписка передана сотруднику поддержки.") }
+        return msgs.last?.role != "user"
     }
 
     /// 👍/👎: повторное нажатие той же оценки снимает её (rating 0).
@@ -363,15 +410,23 @@ struct AssistantView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             // Новое сообщение или «печатает…» — к низу ленты.
-            .onChange(of: vm.items.count) { _ in scrollDown(proxy) }
+            // По id последней строки, а не по числу: перечитанная после таймаута переписка
+            // может иметь столько же строк, но новый ответ в конце.
+            .onChange(of: vm.items.last?.id) { _ in scrollDown(proxy) }
             .onChange(of: vm.busy) { _ in scrollDown(proxy) }
         }
     }
 
     private func scrollDown(_ proxy: ScrollViewProxy) {
-        let target: Int? = vm.busy ? -1 : vm.items.last?.id
-        guard let target else { return }
-        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .bottom) }
+        if vm.busy {
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(-1, anchor: .bottom) }
+            return
+        }
+        guard let last = vm.items.last else { return }
+        // Ответ помощника — к его НАЧАЛУ: длинный ответ раньше открывался концом, и начало
+        // приходилось искать прокруткой вверх. Остальное (вопрос, ошибка) — к низу.
+        let anchor: UnitPoint = last.kind == "bot" ? .top : .bottom
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last.id, anchor: anchor) }
     }
 
     // ── Пустой чат: приветствие и подсказки (тап — сразу вопрос) ──

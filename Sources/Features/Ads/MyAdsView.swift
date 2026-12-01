@@ -187,7 +187,20 @@ final class MyAdsViewModel: ObservableObject {
         do { try await API.shared.adArchive(ad.stableId); toast = "Снято. Оплаченный срок сохранён"; await load() }
         // Причина словами (сессия кончилась, нет связи, отказ сервера), а не
         // одно «Не удалось» на всё.
-        catch { toast = (error as? LocalizedError)?.errorDescription ?? "Не удалось снять с публикации" }
+        catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? "Не удалось снять с публикации"
+            // 409 «статус изменился» / 404 — список устарел (сняли с сайта, срок вышел): перечитываем, как Android.
+            let st = (error as? APIError)?.rejectStatus
+            if st == 409 || st == 404 { await load() }
+        }
+    }
+
+    /// У объявления ещё идёт оплаченный срок: активное или снятое владельцем до конца срока.
+    /// Удаление (Ads::purge) этот срок сжигает без возврата — предупреждаем и предлагаем «Снять».
+    static func paidTimeLeft(_ ad: AdCard) -> Bool {
+        guard ad.status == "active" || ad.status == "archived" else { return false }
+        guard let e = ad.expiresAt, !e.isEmpty else { return false }
+        return !expired(e)
     }
 
     func remove(_ ad: AdCard) async {
@@ -263,13 +276,20 @@ struct MyAdsView: View {
             get: { confirmDelete != nil },
             set: { if !$0 { confirmDelete = nil } }
         )) {
+            // Активное с оплаченным сроком: «Снять» сохраняет срок (вернуть в ленту — бесплатно).
+            if let ad = confirmDelete, ad.status == "active", MyAdsViewModel.paidTimeLeft(ad) {
+                Button("Снять, срок сохранится") {
+                    Task { await vm.archive(ad) }
+                    confirmDelete = nil
+                }
+            }
             Button("Удалить", role: .destructive) {
                 if let ad = confirmDelete { Task { await vm.remove(ad) } }
                 confirmDelete = nil
             }
             Button("Отмена", role: .cancel) { confirmDelete = nil }
         } message: {
-            Text("«\(confirmDelete?.title ?? "")» и его фотографии будут удалены безвозвратно.")
+            Text(deleteMessage(confirmDelete))
         }
         .alert("Не хватает денег", isPresented: Binding(
             get: { vm.shortage != nil },
@@ -410,6 +430,16 @@ extension MyAdsView {
         // Активное с уже вышедшим сроком (крон снимает раз в час) — тоже «срок вышел».
         let word = !MyAdsViewModel.expired(e) ? "до " : "срок вышел "
         return " · " + word + (DateFmt.day(e) ?? String(e.prefix(10)))
+    }
+
+    /// Текст окна «Удалить объявление?»: при оплаченном сроке — что он сгорит и как его сохранить.
+    fileprivate func deleteMessage(_ ad: AdCard?) -> String {
+        guard let ad else { return "" }
+        let base = "«\(ad.title ?? "")» и его фотографии будут удалены безвозвратно."
+        guard MyAdsViewModel.paidTimeLeft(ad), let e = ad.expiresAt else { return base }
+        let day = DateFmt.day(e) ?? String(e.prefix(10))
+        let tail = ad.status == "active" ? " Чтобы сохранить срок, снимите объявление с публикации." : ""
+        return "\(base)\n\nОплаченный срок до \(day) пропадёт, деньги не вернутся.\(tail)"
     }
 }
 

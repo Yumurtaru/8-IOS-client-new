@@ -264,6 +264,9 @@ struct ChatLimits: Hashable {
     var maxLines = 15
     var editsMax = 0
     var reactionsPerUserMax = 0
+    /// Жителям видны сообщения только за последние N дней (limits.visible_days, число или строка).
+    /// 0 — без ограничения (старый сервер поля не шлёт).
+    var visibleDays = 0
 
     init() {}
     init(json d: [String: Any]) {
@@ -273,6 +276,7 @@ struct ChatLimits: Hashable {
         if ml > 0 { maxLines = ml }
         editsMax = max(0, CityJSON.int(d["edits_max"]))
         reactionsPerUserMax = max(0, CityJSON.int(d["reactions_per_user_max"]))
+        visibleDays = max(0, CityJSON.int(d["visible_days"]))
         editWindowSec = CityJSON.int(d["edit_window_sec"])
         if let list = d["reactions"] as? [Any] {
             reactions = list.compactMap { CityJSON.optStr($0) }
@@ -525,6 +529,30 @@ enum ChatLogic {
 
     /// Минимальный id (для before_id); 0 — список пуст.
     static func minId(_ list: [CityChatMessage]) -> Int { list.first?.id ?? 0 }
+
+    /// Сообщение старше N×24 ч (по created_at)? days <= 0 — ограничения нет; дата не разобралась — не старое
+    /// (лучше показать лишнее, чем потерять сообщение из-за формата).
+    static func isAged(_ m: CityChatMessage, days: Int, now: Date = Date()) -> Bool {
+        guard days > 0, let d = CityJSON.date(m.createdAt) else { return false }
+        return now.timeIntervalSince(d) > Double(days) * 86_400
+    }
+
+    /// Убрать из списка сообщения старше N дней (сервер их жителям больше не отдаёт), кроме закреплённого keepId.
+    static func dropAged(_ list: [CityChatMessage], days: Int, keepId: Int?, now: Date = Date()) -> [CityChatMessage] {
+        guard days > 0 else { return list }
+        return list.filter { $0.id == keepId || !isAged($0, days: days, now: now) }
+    }
+
+    /// «дня» после 1, 21, 31…; иначе «дней» (родительный падеж после «старше»).
+    static func daysGenitive(_ n: Int) -> String {
+        (n % 10 == 1 && n % 100 != 11) ? "дня" : "дней"
+    }
+
+    /// Подпись вверху истории: «Сообщения старше 3 дней скрываются». days <= 0 — nil (ограничения нет).
+    static func ageLimitNote(days: Int) -> String? {
+        guard days > 0 else { return nil }
+        return "Сообщения старше \(days) \(daysGenitive(days)) скрываются"
+    }
 
     /// П-90: эхо m из updates — это моё неподтверждённое сообщение o? Есть client_id у сообщения —
     /// сравниваем ТОЛЬКО его (точная склейка); нет (старый сервер / старое сообщение) — запасной путь по тексту.

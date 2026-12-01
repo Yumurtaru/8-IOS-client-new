@@ -33,17 +33,36 @@ private struct BirthdayBody: Encodable { let birthday: String }
 
 /// Чистая логика даты рождения (строки "YYYY-MM-DD").
 enum BirthdayLogic {
-    private static let fmt: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone.current
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-    static func string(_ d: Date) -> String { fmt.string(from: d) }
+    /// Григорианский календарь в ТЕКУЩЕМ поясе (берётся при каждом вызове: человек мог
+    /// сменить пояс, а прежний DateFormatter запоминал пояс первого вызова навсегда).
+    private static var cal: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone.current
+        return c
+    }
+    private static func pad(_ n: Int, _ width: Int) -> String {
+        let s = String(n)
+        return String(repeating: "0", count: max(0, width - s.count)) + s
+    }
+    static func string(_ d: Date) -> String {
+        let p = cal.dateComponents([.year, .month, .day], from: d)
+        return "\(pad(p.year ?? 0, 4))-\(pad(p.month ?? 0, 2))-\(pad(p.day ?? 0, 2))"
+    }
+    /// "YYYY-MM-DD" → полдень этого дня. Раньше — полночь через DateFormatter: в Москве
+    /// 1 апреля 1981–1984 летнее время начиналось в 00:00, полуночи не было — nil, и дата
+    /// рождения в профиле «пропадала». Полдень есть всегда. 31.02 и т.п. — nil, как раньше.
     static func date(_ s: String?) -> Date? {
         guard let t = s?.trimmingCharacters(in: .whitespaces), t.count >= 10 else { return nil }
-        return fmt.date(from: String(t.prefix(10)))
+        let parts = t.prefix(10).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+              y > 0, (1...12).contains(m), (1...31).contains(d) else { return nil }
+        var dc = DateComponents()
+        dc.year = y; dc.month = m; dc.day = d; dc.hour = 12
+        let c = cal
+        guard let r = c.date(from: dc), c.component(.day, from: r) == d,
+              c.component(.month, from: r) == m else { return nil }
+        return r
     }
     /// Самая ранняя допустимая дата: сегодня минус 120 лет.
     static var minDate: Date { Calendar.current.date(byAdding: .year, value: -120, to: Date()) ?? Date.distantPast }

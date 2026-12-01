@@ -162,12 +162,14 @@ final class API {
     }()
 
     /// А100: «Помощник Yumurta» отвечает 10–30 с, общая сессия ждёт только 20/40 с.
-    /// Своя сессия — ожидание ответа до 60 с, без cookie, как общая. Сеть не ждём:
+    /// Своя сессия — ожидание ответа до 90 с, без cookie, как общая. Сеть не ждём:
     /// без связи вопрос сразу получает «Нет соединения», а не висит минуту.
     private let longSession: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 60
-        cfg.timeoutIntervalForResource = 70
+        // Сервер даёт модели до 60 с (у GigaChat ещё до 20 с на токен): клиент ждёт 90 с,
+        // иначе обрывал раньше сервера — вопрос записан, ответ дописан, а на экране «ошибка».
+        cfg.timeoutIntervalForRequest = 90
+        cfg.timeoutIntervalForResource = 100
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil   // ответы API (профиль, заказы, адреса) не пишем на диск; кэш картинок — отдельный
@@ -619,12 +621,16 @@ final class API {
 
     /// Multipart-загрузка фото в чат заказа: POST api/v1/orders/{id}/chat/photo (field "photo").
     /// Возвращает относительный путь вложения. Проходит через send() (конверт/401/ретрай).
-    func uploadChatPhoto(orderId: Int, jpeg: Data, caption: String = "") async throws -> String? {
+    /// idempotencyKey — один на фото (повтор после обрыва — тот же): сервер, когда научится
+    /// Idempotency-Key для этого пути, не задвоит фото; пока заголовок просто игнорируется.
+    func uploadChatPhoto(orderId: Int, jpeg: Data, caption: String = "", idempotencyKey: String? = nil) async throws -> String? {
         struct PhotoResp: Decodable { let attachment: String? }
-        let boundary = "Boundary-\(UUID().uuidString)"
+        // С ключом граница из ключа: повтор с тем же ключом — те же байты тела.
+        let boundary = "Boundary-\(idempotencyKey ?? UUID().uuidString)"
         var req = URLRequest(url: URL(string: API.base + "/api/v1/orders/\(orderId)/chat/photo")!)
         req.httpMethod = "POST"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if let k = idempotencyKey, !k.isEmpty { req.setValue(k, forHTTPHeaderField: "Idempotency-Key") }
         if let token = TokenStore.access { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         var body = Data()
         func field(_ name: String, _ value: String) {
@@ -909,13 +915,13 @@ extension API {
     /// подсветить поле 422 и понять 409 price_changed. Вход, продление токена
     /// по 401 и ошибки сети — как у остальных запросов. Без повторов: это
     /// создание и действия, их повторяет сам экран с тем же ключом.
-    /// long: true — сессия с ожиданием ответа до 60 с (помощник, А100).
+    /// long: true — сессия с ожиданием ответа до 90 с (только помощник, А100).
     func raw(_ method: String, _ path: String, json: Data?, headers: [String: String] = [:],
              query: [String: String] = [:], long: Bool = false, upload: Bool = false) async throws -> (status: Int, data: Data) {
         var req = try makeRequest(method, path, query: query)
         req.httpBody = json
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        if long { req.timeoutInterval = 60 }
+        if long { req.timeoutInterval = 90 }   // только помощник (longSession)
         // GET идемпотентен: повтор по обрыву, как в send(); остальные методы - одна попытка.
         let attempts = method == "GET" ? maxRetries + 1 : 1
         var lastError: Error = APIError.network

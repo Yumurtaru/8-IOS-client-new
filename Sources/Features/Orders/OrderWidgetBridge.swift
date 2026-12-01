@@ -16,10 +16,12 @@ enum OrdersFirstPageShared {
     private static var cachedAt: Date?
     private static var cachedToken: String?
 
-    static func load() async -> Page<Order>? {
+    /// fresh: true — мимо кэша и идущего запроса (push о смене статуса: ответ,
+    /// запрошенный раньше, мог ещё нести старый статус).
+    static func load(fresh: Bool = false) async -> Page<Order>? {
         let token = TokenStore.access
-        if let p = cachedPage, let at = cachedAt, cachedToken == token, Date().timeIntervalSince(at) < 10 { return p }
-        if let t = inFlight, inFlightToken == token { return await t.value }
+        if !fresh, let p = cachedPage, let at = cachedAt, cachedToken == token, Date().timeIntervalSince(at) < 10 { return p }
+        if !fresh, let t = inFlight, inFlightToken == token { return await t.value }
         let t = Task { () -> Page<Order>? in
             let p: Page<Order>? = try? await API.shared.page("api/v1/orders")
             return p
@@ -85,6 +87,19 @@ enum OrderWidgetBridge {
             update(orders: first.items.filter { $0.isAppointment != true })
         }
         await refreshBonuses()
+    }
+
+    /// Фоновый push о заказе (order_status / order_changed с content-available): снимок
+    /// виджета «Активный заказ» перечитываем сразу. Раньше push трогал только Live Activity,
+    /// и виджет показывал «Курьер в пути» до следующего открытия приложения.
+    /// update(orders:) пишет снимок и сам зовёт WidgetCenter.reloadAllTimelines (если изменилось);
+    /// заказ завершён — он больше не «активный», и блок виджета снимается.
+    static func refreshFromPush() async {
+        guard Session.shared.isLoggedIn else { return }
+        guard let first = await OrdersFirstPageShared.load(fresh: true) else { return }
+        // Пока шёл запрос, человек мог выйти — чужой снимок не пишем.
+        guard Session.shared.isLoggedIn else { return }
+        update(orders: first.items.filter { $0.isAppointment != true })
     }
 
     /// Синхронно (NSLock нельзя держать в async-контексте). true — флаг выставлен/снят, false — уже занят.

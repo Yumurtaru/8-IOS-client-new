@@ -307,6 +307,22 @@ final class OrdersViewModel: ObservableObject {
 
     var active: [Order]  { orders.filter { OrderFlow.isActive($0.status) } }
     var history: [Order] { orders.filter { !OrderFlow.isActive($0.status) } }
+
+    private var pushReload: Task<Void, Never>?
+    /// Push о заказе, пока список жив (смена статуса, «Курьер в пути»): тихо
+    /// перечитываем первую страницу — статус в карточке не расходится с баннером.
+    /// Несколько push подряд — один запрос. Заказ из «Истории» (чаще всего чат
+    /// по старому заказу) список не дёргает; незнакомый id — новый заказ, грузим.
+    func orderPushed(_ id: Int) {
+        if let o = orders.first(where: { $0.id == id }), !OrderFlow.isActive(o.status) { return }
+        pushReload?.cancel()
+        let t: Task<Void, Never> = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, !Task.isCancelled, !self.loading else { return }
+            await self.load()
+        }
+        pushReload = t
+    }
 }
 
 // MARK: - OrdersView (screen: list)
@@ -375,6 +391,12 @@ struct OrdersView: View {
                 // показывала чужой заказ (и опрашивала его каждые 8 с).
                 if !logged { pushedOrder = nil }
                 if logged { Task { await vm.load() } }
+            }
+            // Push о заказе, пока приложение открыто (AppDelegate постит .ymOrderPushed):
+            // список обновляется сам, без ухода с экрана (как Android по push).
+            .onReceive(NotificationCenter.default.publisher(for: .ymOrderPushed)) { n in
+                guard session.isLoggedIn, let id = n.object as? Int, id > 0 else { return }
+                vm.orderPushed(id)
             }
             // Деталь заказа → чат уходит в глобальный координатор.
             .navigationDestination(isPresented: Binding(

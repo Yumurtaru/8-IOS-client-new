@@ -137,7 +137,7 @@ enum AssistantAPI {
         try await API.shared.get("api/v1/assistant/chat", query: ["id": id, "audience": audience])
     }
 
-    /// Вопрос. Своя сессия с ожиданием до 60 с (ответ модели — 10–30 с); ответ
+    /// Вопрос. Своя сессия с ожиданием до 90 с (ответ модели — 10–30 с, сервер ждёт её до 60 с); ответ
     /// разбираем сами — общий разбор теряет details.chat_id у 502.
     static func ask(chatId: String?, text: String) async throws -> AssistantAskResp {
         let body = try API.encoder.encode(AssistantAskBody(chatId: chatId, text: text, audience: audience, page: page))

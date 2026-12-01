@@ -15,6 +15,8 @@
 //
 
 import SwiftUI
+import UIKit
+import UserNotifications
 
 struct NotificationsView: View {
     /// Строки ленты вместе с их data_json (куда вести по тапу).
@@ -31,11 +33,20 @@ struct NotificationsView: View {
     /// ненулевым, пока человек не долистает до конца, — «Прочитать все».
     @State private var unreadLeft = 0
     @State private var markingAll = false
+    /// Тихий доклад первой страницы (возврат на экран, из фона, «потянуть вниз»).
+    @State private var refreshing = false
+    @Environment(\.scenePhase) private var scenePhase
+    /// Разрешение iOS на уведомления: выключены — плашка «Включить» прямо в ленте
+    /// (раньше — только в Настройках; паритет с Android).
+    @State private var notifStatus: UNAuthorizationStatus?
 
     var body: some View {
         ScrollView {
             // Lazy: подвал догрузки должен «появляться» при прокрутке, а не сразу.
             LazyVStack(alignment: .leading, spacing: YMSpace.md) {
+                if notifStatus == .denied || notifStatus == .notDetermined {
+                    NotifOffBanner(denied: notifStatus == .denied) { enableNotifs() }
+                }
                 if loading {
                     ForEach(0..<5, id: \.self) { _ in SkeletonBox(radius: 18).frame(height: 74) }
                 } else if let error {
@@ -47,8 +58,8 @@ struct NotificationsView: View {
                     // заведение, кошелёк, поездки, мои объявления). Раньше лента
                     // была только для чтения — открыть заказ из неё было нельзя.
                     ForEach(items) { n in
-                        if n.target.opensSomething {
-                            Button { Haptics.light(); n.target.open() } label: { NotifRow(item: n.base) }
+                        if n.opensSomething {
+                            Button { Haptics.light(); n.open() } label: { NotifRow(item: n.base) }
                                 .buttonStyle(.plain)
                         } else {
                             NotifRow(item: n.base)
@@ -74,9 +85,19 @@ struct NotificationsView: View {
                 }
             }
         }
-        // Только первый показ: возврат из кошелька/поддержки, открытых из
-        // ленты, не должен сбрасывать список в скелетон и наверх.
-        .task { if items.isEmpty { await load() } }
+        // Первый показ — полная загрузка. Возврат из кошелька/заказа, открытых из
+        // ленты, — тихий доклад новых сверху: без скелетона и без прокрутки наверх.
+        .task { if items.isEmpty { await load() } else { await refreshTop() } }
+        .task { refreshNotifStatus() }
+        .refreshable { await refreshTop() }
+        // Вернулись из фона (пришёл push, пока лента была открыта; включили уведомления
+        // в настройках iPhone) — новые сверху, плашка пересчитывается.
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                refreshNotifStatus()
+                Task { await refreshTop() }
+            }
+        }
     }
 
     private func load() async {
@@ -131,6 +152,46 @@ extension NotificationsView {
         loadingMore = false
     }
 
+    /// Тихий доклад первой страницы: новые строки — сверху, у показанных — свежая
+    /// отметка прочтения; дубли по id отсекаются. Пусто или ошибка — полная загрузка.
+    fileprivate func refreshTop() async {
+        guard !loading, !refreshing else { return }
+        if items.isEmpty || error != nil { await load(); return }
+        refreshing = true
+        defer { refreshing = false }
+        guard let first: Page<NotifEntry> = try? await API.shared.page("api/v1/notifications") else { return }
+        let fresh = Dictionary(first.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = Set(items.map(\.id))
+        let added = first.items.filter { !known.contains($0.id) }
+        items = added + items.map { fresh[$0.id] ?? $0 }
+        let unread = first.items.filter { !$0.base.read }.map { $0.id }
+        var left = first.meta?.unread ?? 0
+        if !unread.isEmpty,
+           (try? await API.shared.postVoid("api/v1/notifications/read", body: NotifReadBody(ids: unread))) != nil {
+            left -= unread.count
+        }
+        unreadLeft = max(0, left)
+    }
+
+    fileprivate func refreshNotifStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            let st = s.authorizationStatus
+            DispatchQueue.main.async { notifStatus = st }
+        }
+    }
+
+    /// Отказано — системное окно больше не появится: ведём в настройки iPhone.
+    /// Ещё не спрашивали — системный запрос (ответ вернёт приложение в .active).
+    fileprivate func enableNotifs() {
+        Haptics.light()
+        if notifStatus == .denied {
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        } else {
+            Push.shared.requestAuthorization()
+        }
+    }
+
     /// «Прочитать все»: пустой ids — сервер гасит всю ленту (как на сайте).
     fileprivate func markAllRead() async {
         guard !markingAll else { return }
@@ -146,144 +207,34 @@ extension NotificationsView {
 // MARK: - Куда ведёт строка (data_json)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Строка ленты + цель перехода. AppNotification (Net/Models.swift) поле
-/// data_json не читает — разбираем его здесь из той же строки ответа.
+/// Строка ленты + данные перехода. Переход — ОБЩИЙ с тапом по push
+/// (AppDelegate.openNotification): раньше у ленты была своя устаревшая таблица —
+/// кассовая покупка открывалась как онлайн-заказ, а «Мой город», подарок, «Чат
+/// города», общий заказ, «Стать курьером» и брони стола не нажимались вовсе.
 private struct NotifEntry: Decodable, Identifiable {
     let base: AppNotification
-    let target: NotifTarget
+    /// data_json строки — те же ключи, что в data push.
+    let userInfo: [AnyHashable: Any]
     var id: Int { base.id }
-
-    private enum Keys: String, CodingKey { case dataJson }
 
     init(from decoder: Decoder) throws {
         // Сама строка — тем же декодером (как раньше Page<AppNotification>).
         base = try decoder.singleValueContainer().decode(AppNotification.self)
-        var raw: String?
-        if let c = try? decoder.container(keyedBy: Keys.self) {
-            raw = (try? c.decodeIfPresent(String.self, forKey: .dataJson)) ?? nil
-        }
-        target = NotifTarget(json: raw, feedType: base.type)
-    }
-}
-
-/// Те же ключи и тот же порядок разбора, что у тапа по push (AppDelegate.handleNotification).
-private struct NotifTarget {
-    enum Kind {
-        case org(String), chat(Int), order(Int), product(Int), ad(Int)
-        case wallet, support, bonuses, cart, trips, home, nothing
-        /// А79: посылка (pool_parcel, call_id) — карточка тут же, в профиле.
-        case parcel(Int)
-        /// А102: ответ поддержки (type=support, ticket_id) — переписка обращения, в профиле.
-        case ticket(Int)
-    }
-    let kind: Kind
-
-    init(json: String?, feedType: String?) {
-        var d: [String: Any] = [:]
-        if let s = json, let data = s.data(using: .utf8),
-           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            d = obj
-        }
-        kind = Self.resolve(d, feedType: feedType ?? "")
+        var d = base.notifPayload
+        let feedType = (base.type ?? "").trimmingCharacters(in: .whitespaces)
+        // Старые строки без data: «кошелёк пополнен» (wallet_topup) и рассылка (campaign)
+        // вели в кошелёк и на главную по типу самой строки — так и оставляем.
+        if feedType == "wallet_topup", d["screen"] == nil { d["screen"] = "wallet" }
+        if feedType == "campaign", d["type"] == nil { d["type"] = "campaign" }
+        userInfo = d
     }
 
-    var opensSomething: Bool {
-        if case .nothing = kind { return false }
-        return true
-    }
+    /// Есть ли куда вести (AppDelegate — на главном потоке, поэтому не в декодере).
+    @MainActor var opensSomething: Bool { AppDelegate.canOpenNotification(userInfo) }
 
-    /// id из data: сервер кладёт и числом (order_status), и строкой.
-    private static func positiveInt(_ v: Any?) -> Int? {
-        if let i = v as? Int { return i > 0 ? i : nil }
-        if let s = v as? String, let i = Int(s) { return i > 0 ? i : nil }
-        return nil
-    }
-
-    /// События ПРОДАВЦА (ОТВЕТЫ-САЙТА П-21): владелец, вошедший тем же
-    /// аккаунтом, видит их в ленте, но order_id там — не его покупка.
-    private static let sellerTypes: Set<String> = [
-        "new_order", "order_cancelled", "new_return", "order_returned",
-        "pos_failed", "pos_rejected", "pos_dropped",
-        "audit", "org_document", "product_hidden", "shop_published", "shop_publish_returned"
-    ]
-
-    /// Тот же признак, что AppDelegate.isSellerSide: тип продавца, чат/бронь
-    /// с shop_id, крупная операция кассы (kind=approval), брони объекта.
-    private static func isSellerSide(_ type: String, _ d: [String: Any]) -> Bool {
-        if sellerTypes.contains(type) { return true }
-        if (d["kind"] as? String) == "approval" || (d["screen"] as? String) == "lodging_bookings" { return true }
-        return (type == "order_chat" || type == "reservation") && d["shop_id"] != nil
-    }
-
-    private static func resolve(_ d: [String: Any], feedType: String) -> Kind {
-        let type = (d["type"] as? String) ?? ""
-        let slug = (d["slug"] as? String) ?? ""
-        let screen = (d["screen"] as? String) ?? ""
-        if type == "new_shop" || type == "shop_reopened", !slug.isEmpty { return .org(slug) }
-        if isSellerSide(type, d) { return .nothing }
-        if type == "pool_parcel", let id = positiveInt(d["call_id"]) { return .parcel(id) }
-        if type == "order_chat", let id = positiveInt(d["order_id"]) { return .chat(id) }
-        if let id = positiveInt(d["order_id"]) { return .order(id) }
-        // А516: у «цена снизилась» / «снова в наличии» теперь есть type — product_id тот же.
-        if type.isEmpty || type == "price_alert" || type == "waitlist",
-           let pid = positiveInt(d["product_id"]) { return .product(pid) }
-        // wallet_topup без data — строки ленты до появления screen=wallet.
-        if screen == "wallet" || feedType == "wallet_topup" { return .wallet }
-        if type == "support", let id = positiveInt(d["ticket_id"]) { return .ticket(id) }
-        if type == "support" { return .support }
-        if type == "bonus_expiring" { return .bonuses }
-        // Рассылка площадки (type=campaign, kind promos|news) — главная, как push.
-        if type == "campaign" || feedType == "campaign" { return .home }
-        if type == "abandoned_cart" { return .cart }
-        if screen == "trips" { return .trips }
-        if let a = positiveInt(d["ad_id"]) { return .ad(a) }
-        return .nothing
-    }
-
-    /// Переход. Лента открыта в шторке профиля: заказ, чат, заведение и
-    /// вкладки показываются под ней, поэтому сначала её закрываем
-    /// (revealForPush / openOrg). Кошелёк и поддержка — тут же, в профиле.
-    func open() {
-        let coord = NavCoordinator.shared
-        switch kind {
-        case .org(let slug):
-            coord.openOrg(slug: slug)
-        case .chat(let id):
-            coord.revealForPush(closeAll: false) { coord.openChat(orderId: id) }
-        case .order(let id):
-            coord.revealForPush(closeAll: true) { coord.pendingOrderDetail = id }
-        case .product(let pid):
-            coord.revealForPush(closeAll: true) {
-                DeepLinkRouter.shared.requestedTab = 0
-                coord.pendingProductId = pid
-            }
-        case .ad:
-            coord.revealForPush(closeAll: true) {
-                DeepLinkRouter.shared.requestedTab = 4
-                AdsPushIntent.openMyAds()
-            }
-        case .wallet:
-            ProfilePushIntent.open(.wallet)
-        case .support:
-            ProfilePushIntent.open(.support)
-        case .bonuses:
-            ProfilePushIntent.open(.bonuses)
-        case .parcel(let id):
-            ProfilePushIntent.open(.parcel(id))
-        case .ticket(let id):
-            ProfilePushIntent.open(.ticket(id))
-        case .cart:
-            coord.revealForPush(closeAll: true) { DeepLinkRouter.shared.requestedTab = 2 }
-        case .trips:
-            coord.revealForPush(closeAll: true) {
-                LodgingPushIntent.openTrips()
-                coord.openLodging()
-            }
-        case .home:
-            coord.revealForPush(closeAll: true) { DeepLinkRouter.shared.requestedTab = 0 }
-        case .nothing:
-            break
-        }
+    /// Переход по строке. Лента — в шторке профиля: разделы профиля открываются поверх неё.
+    @MainActor func open() {
+        AppDelegate.openNotification(userInfo, fromProfile: NavCoordinator.shared.profileOpen)
     }
 }
 
@@ -368,6 +319,43 @@ private struct NotifRow: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(giveaway ? "Розыгрыш, " : "")\(item.read ? "" : "Новое, ")\(item.title ?? "Уведомление"). \(item.body ?? "")")
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MARK: - Плашка «Уведомления выключены»
+// ─────────────────────────────────────────────────────────────────────────────
+
+private struct NotifOffBanner: View {
+    let denied: Bool
+    let onEnable: () -> Void
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "bell.slash.fill")
+                .ymIcon(17, weight: .semibold)
+                .foregroundStyle(YMColor.accent)
+                .accessibilityHidden(true)
+            Text(denied ? "Уведомления выключены — статус заказа не придёт"
+                        : "Включите уведомления, чтобы узнавать о статусе заказа")
+                .font(YMFont.subhead)
+                .foregroundStyle(YMColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: onEnable) {
+                Text("Включить")
+                    .font(YMFont.subhead)
+                    .foregroundStyle(YMColor.accent)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(denied ? "Откроет настройки iPhone" : "Покажет запрос iPhone")
+        }
+        .padding(14)
+        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(YMColor.accent.opacity(0.35), lineWidth: 1)
+        )
     }
 }
 

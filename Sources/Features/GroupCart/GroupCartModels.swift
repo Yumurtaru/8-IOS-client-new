@@ -115,7 +115,8 @@ enum GroupCartText {
             case "not_open":   return "Общий заказ уже закрыт для правок"
             case "full":       return "В общем заказе уже максимум участников"
             case "too_many":   return "Слишком много открытых общих заказов — завершите один из них"
-            case "wrong_shop": return "В общем заказе другое заведение"
+            // Сервер (GroupCart::putItems) отдаёт wrong_shop и для товара из стоп-листа.
+            case "wrong_shop": return "Товар закончился или он из другого заведения — уберите его из корзины"
             case "empty":      return "В общем заказе пока нет позиций"
             case "not_owner":  return "Это действие доступно только владельцу"
             case "not_member": return "Вы не участвуете в этом общем заказе"

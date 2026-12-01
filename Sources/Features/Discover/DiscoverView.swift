@@ -32,6 +32,30 @@ struct SearchScreen: View { var body: some View { DiscoverView(mode: .search) } 
 struct CategoriesScreen: View { var body: some View { DiscoverView(mode: .categories) } }
 struct FavoritesScreen: View { var body: some View { DiscoverView(mode: .favorites) } }
 
+// MARK: - Фокус поиска с Главной
+
+/// Тап по строке поиска на Главной: вкладка «Поиск» сразу ставит курсор в поле
+/// и открывает клавиатуру (одно касание вместо двух, как в Лавке/Ozon/WB).
+/// Флаг одноразовый: срабатывает при первом появлении/обновлении поиска.
+final class SearchFocusRequest: ObservableObject {
+    static let shared = SearchFocusRequest()
+    @Published private(set) var tick = 0
+    private var pending = false
+    private init() {}
+
+    func request() {
+        pending = true
+        tick &+= 1
+    }
+
+    /// true — фокус запрошен и ещё не выдан (после вызова флаг снят).
+    func consume() -> Bool {
+        let p = pending
+        pending = false
+        return p
+    }
+}
+
 // MARK: - DiscoverView
 
 struct DiscoverView: View {
@@ -189,6 +213,7 @@ private enum DiscoverRoute: Hashable {
     case product(Int)
     case listing(orgType: String, title: String, categoryId: Int?)
     case cityFind   // А5454 «Найти в городе»
+    case categories // «Все категории» из Поиска (паритет с Android)
 }
 
 private struct SearchSection: View {
@@ -199,6 +224,8 @@ private struct SearchSection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var hlScaled: CGFloat = 14.5
     @FocusState private var focused: Bool
+    /// Запрос фокуса с Главной (тап по строке поиска там).
+    @ObservedObject private var focusReq = SearchFocusRequest.shared
 
     @State private var q = ""
     @State private var shops: [Shop] = []
@@ -312,6 +339,8 @@ private struct SearchSection: View {
                         }
                         else if !showSuggestState && trimmed.count >= 2 {
                             emptyResults
+                            // Пустая выдача — не тупик: частые запросы города и категории.
+                            if categoryId == nil { emptyHelpBlock }
                         }
                     }
                     .padding(.top, YMSpace.sm)
@@ -329,10 +358,14 @@ private struct SearchSection: View {
                 case .orgSlug(let slug): OrgView(shopSlug: slug)
                 case .product(let id): ProductView(id: id)
                 case .cityFind:        CityFindView()
+                case .categories:      CategoriesSection(embedded: true)
                 default:               EmptyView()
                 }
             }
         }
+        // Тап по строке поиска на Главной — сразу курсор в поле.
+        .onChange(of: focusReq.tick) { _ in focusIfRequested() }
+        .onAppear { focusIfRequested() }
         // По входу/выходу: сердечки прежнего аккаунта не должны оставаться.
         .task(id: session.isLoggedIn) { await loadFavIds() }
         // «Популярное» города — запросы с сервера; нет данных/связи — блока нет.
@@ -498,6 +531,8 @@ private struct SearchSection: View {
     // ── Недавние + недавно смотрели ──
     private var recentAndPopularBlock: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Вход в «Все категории» (плитки → листинг заведений категории), как на Android.
+            allCategoriesRow
             // Новый человек: ни истории, ни «недавно смотрели» — под полем был
             // пустой экран, вкладка выглядела сломанной. Подсказываем, что искать.
             if history.isEmpty && recent.isEmpty {
@@ -582,7 +617,7 @@ private struct SearchSection: View {
     }
 
     private func productResultCard(_ p: Product, tone: Int) -> some View {
-        Button { go(.product(p.id)) } label: {
+        Button { rememberQuery(); go(.product(p.id)) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 PhotoPlaceholder(url: API.thumbURL(p.imageThumb, p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 150, height: 96)
@@ -622,7 +657,7 @@ private struct SearchSection: View {
     }
 
     private func orgResultRow(_ s: Shop, tone: Int) -> some View {
-        Button { go(.shop(s)) } label: {
+        Button { rememberQuery(); go(.shop(s)) } label: {
             HStack(spacing: YMSpace.md) {
                 PhotoPlaceholder(url: API.thumbURL(s.logoThumb, s.logo ?? s.cover), label: "ЛОГО", radius: 12, tone: tone)
                     .frame(width: 44, height: 44)
@@ -676,6 +711,59 @@ private struct SearchSection: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, YMSpace.xl)
         .padding(.top, 60)
+    }
+
+    /// Под «Ничего не найдено»: частые запросы города, «Найти товар в городе» и категории.
+    private var emptyHelpBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !serverPopular.isEmpty {
+                sectionKicker("Часто ищут")
+                FlowChips(items: serverPopular, icon: "magnifyingglass") { term in q = term; recordHistory() }
+                    .padding(.horizontal, YMSpace.xl)
+                    .padding(.bottom, YMSpace.md)
+            }
+            CityFindRowIfEnabled(onTap: { focused = false; go(.cityFind) })
+            allCategoriesRow
+        }
+        .padding(.top, YMSpace.xl)
+    }
+
+    /// Строка «Все категории» → сетка категорий заведений.
+    private var allCategoriesRow: some View {
+        Button {
+            Haptics.selection()
+            focused = false
+            go(.categories)
+        } label: {
+            HStack(spacing: YMSpace.md) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(YMColor.accent)
+                    .accessibilityHidden(true)
+                Text("Все категории")
+                    .font(YMFont.body)
+                    .foregroundStyle(YMColor.text)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(YMColor.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, YMSpace.xl)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// Фокус по запросу с Главной. Открытый поверх экран (товар, заведение)
+    /// закрываем — человек хотел искать. Задержка: поле должно успеть появиться
+    /// после смены вкладки, иначе @FocusState не срабатывает.
+    private func focusIfRequested() {
+        guard focusReq.consume() else { return }
+        route = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { focused = true }
     }
 
     // ── Фасеты: чипы категорий «Пицца · 12» ──
@@ -848,6 +936,14 @@ private struct SearchSection: View {
         scheduleSearch()
     }
 
+    /// Открыли найденное — запрос в историю (как Android), без повторного поиска.
+    private func rememberQuery() {
+        let query = trimmed
+        guard query.count >= 2 else { return }
+        SearchHistoryStore.add(query)
+        history = SearchHistoryStore.load()
+    }
+
     private func clearResults() {
         shops = []; products = []; loading = false; searchFailed = false
         facets = nil; categoryId = nil
@@ -922,7 +1018,11 @@ private enum CatTab: String, CaseIterable, Hashable {
 }
 
 private struct CategoriesSection: View {
+    /// true — экран открыт переходом внутри чужого стека (из Поиска): свой
+    /// NavigationStack не создаём (вложенный стек ломает переходы), шапка с «Назад».
+    var embedded = false
     @EnvironmentObject private var session: Session
+    @Environment(\.dismiss) private var dismiss
     @State private var tab: CatTab = .shops
     @State private var cats: [OrgCategory] = []
     @State private var loading = true
@@ -939,14 +1039,34 @@ private struct CategoriesSection: View {
     }
 
     var body: some View {
-        NavigationStack {
+        if embedded {
+            screen
+        } else {
+            NavigationStack { screen }
+        }
+    }
+
+    private var screen: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Категории")
-                        .font(.custom(YMFont.golosName(.heavy), fixedSize: 28)).tracking(-0.6)
-                        .foregroundStyle(YMColor.text)
-                        .padding(.horizontal, YMSpace.xl)
-                        .padding(.top, YMSpace.sm).padding(.bottom, YMSpace.md)
+                    HStack(spacing: 8) {
+                        if embedded {
+                            Button { Haptics.light(); dismiss() } label: {
+                                Image(systemName: "chevron.left")
+                                    .ymIcon(17, weight: .semibold)
+                                    .foregroundStyle(YMColor.text)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Назад")
+                        }
+                        Text("Категории")
+                            .font(.custom(YMFont.golosName(.heavy), fixedSize: 28)).tracking(-0.6)
+                            .foregroundStyle(YMColor.text)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .padding(.horizontal, embedded ? YMSpace.sm : YMSpace.xl)
+                    .padding(.top, YMSpace.sm).padding(.bottom, YMSpace.md)
 
                     YMSegmented(options: CatTab.allCases, selection: $tab) { $0.title }
                         .padding(.horizontal, YMSpace.xl)
@@ -956,9 +1076,9 @@ private struct CategoriesSection: View {
                         grid(count: 6) { SkeletonBox(radius: 18).frame(height: 104) }
                     } else if cats.isEmpty {
                         // П-28.15б: у ресторанов рубрик нет — сервер всегда отдаёт [],
-                        // и «пока пусто» под «Едой» вводило в заблуждение. Пустой
-                        // блок не показываем; у других вкладок — как раньше.
-                        if tab != .food { emptyState }
+                        // и «пока пусто» под «Едой» вводило в заблуждение. Вместо
+                        // пустоты — переход ко всем ресторанам города.
+                        if tab == .food { allRestaurantsCard } else { emptyState }
                     } else {
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: YMSpace.md),
                                             GridItem(.flexible(), spacing: YMSpace.md)],
@@ -991,9 +1111,43 @@ private struct CategoriesSection: View {
                     EmptyView()
                 }
             }
+            // Возврат из листинга не перезагружает плитки (скелетон и мигание);
+            // пусто (сбой, «Еда») — перечитываем.
+            .task {
+                guard cats.isEmpty else { return }
+                await load()
+            }
+            .onChange(of: tab) { _ in Task { await load() } }
+            // Сменили город — плитки и счётчики другого города.
+            .onChange(of: session.cityId) { _ in Task { await load() } }
+    }
+
+    /// «Еда»: рубрик у ресторанов нет — одна карточка «Все рестораны».
+    private var allRestaurantsCard: some View {
+        Button {
+            Haptics.selection()
+            go(.listing(orgType: "restaurant", title: "Рестораны", categoryId: nil))
+        } label: {
+            HStack(spacing: YMSpace.md) {
+                Text("🍽️").font(.system(size: 26)).accessibilityHidden(true)
+                Text("Все рестораны")
+                    .font(YMFont.headline)
+                    .foregroundStyle(YMColor.text)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(YMColor.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(YMColor.hairline, lineWidth: 1))
         }
-        .task { await load() }
-        .onChange(of: tab) { _ in Task { await load() } }
+        .buttonStyle(CardPressStyle())
+        .accessibilityLabel("Все рестораны")
+        .padding(.horizontal, YMSpace.xl)
     }
 
     @ViewBuilder private func grid<Content: View>(count: Int, @ViewBuilder _ cell: @escaping () -> Content) -> some View {
@@ -1099,7 +1253,9 @@ private struct FavoritesSection: View {
     /// Текст ошибки. Раньше обе загрузки шли через `try?`, и ЛЮБОЙ сбой —
     /// истёкшая сессия, нет сети, 500 — превращался в пустой список: человек с
     /// непустым избранным видел «здесь пока пусто» и шёл искать поломку.
-    @State private var error: String?
+    /// У каждой вкладки своя ошибка: сбой /product-favorites не прячет загруженные заведения (и наоборот).
+    @State private var errShops: String?
+    @State private var errProducts: String?
     @State private var reloadKey = 0
     @State private var favShops: Set<Int> = []
     @State private var favProducts: Set<Int> = []
@@ -1161,7 +1317,7 @@ private struct FavoritesSection: View {
                         ForEach(0..<3, id: \.self) { _ in SkeletonBox(radius: 20).frame(height: 178) }
                     }
                     .padding(.horizontal, YMSpace.xl)
-                } else if let e = error {
+                } else if let e = (tab == .orgs ? errShops : errProducts) {
                     VStack(spacing: YMSpace.sm) {
                         Text(e).font(YMFont.callout).foregroundStyle(YMColor.muted)
                             .multilineTextAlignment(.center)
@@ -1266,32 +1422,32 @@ private struct FavoritesSection: View {
         // «Организации ⇄ Товары» не сработало.
         guard Session.shared.isLoggedIn else { loading = false; return }
         if shops.isEmpty && products.isEmpty { loading = true }
-        error = nil
         // try? здесь больше нет: сбой должен быть виден, а не выглядеть как
-        // пустое избранное.
+        // пустое избранное. Оба запроса — параллельно, ошибка — у своей вкладки.
         // Отмена (ушли на карточку, «Повторить» во время загрузки) — не ошибка:
         // раньше список стирался и показывалось английское
         // «The operation couldn't be completed (Swift.CancellationError…)».
-        do {
-            shops = try await API.shared.list("api/v1/favorites")
-        } catch is CancellationError {
-            return   // следующий запуск .task загрузит заново
-        } catch {
-            shops = []
-            self.error = "Не удалось загрузить избранное: \(error.localizedDescription)"
+        async let sReq: Result<[Shop], Error> = Self.favResult { try await API.shared.list("api/v1/favorites") }
+        async let pReq: Result<[Product], Error> = Self.favResult { try await API.shared.list("api/v1/product-favorites") }
+        let (rs, rp) = await (sReq, pReq)
+        if case .failure(let e) = rs, e is CancellationError { return }   // следующий запуск .task загрузит заново
+        if case .failure(let e) = rp, e is CancellationError { return }
+        switch rs {
+        case .success(let v): shops = v; errShops = nil
+        case .failure(let e): shops = []; errShops = "Не удалось загрузить избранные заведения: \(e.localizedDescription)"
         }
-        do {
-            products = try await API.shared.list("api/v1/product-favorites")
-        } catch is CancellationError {
-            return   // следующий запуск .task загрузит заново
-        } catch {
-            products = []
-            // Ошибку первого запроса не затираем: показываем ту, что случилась раньше.
-            if self.error == nil { self.error = "Не удалось загрузить избранное: \(error.localizedDescription)" }
+        switch rp {
+        case .success(let v): products = v; errProducts = nil
+        case .failure(let e): products = []; errProducts = "Не удалось загрузить избранные товары: \(e.localizedDescription)"
         }
         favShops = Set(shops.map { $0.id })
         favProducts = Set(products.map { $0.id })
         loading = false
+    }
+
+    /// Запрос избранного → Result (ошибка не прерывает соседний запрос).
+    private static func favResult<T>(_ f: () async throws -> T) async -> Result<T, Error> {
+        do { return .success(try await f()) } catch { return .failure(error) }
     }
 
     /// Простое сообщение по центру: иконка, заголовок, пояснение.

@@ -85,6 +85,10 @@ struct AppFeatures: Equatable {
     var cityMapStyleDark: String?
     /// А5459: «Чат города». Нет ключа (старый сервер) — false.
     var cityChat: Bool = false
+    /// Контакты поддержки (заявка сайту: support:{phone, email} из настроек support_phone / support_email).
+    /// Нет поля / пусто / мусор — "": карточку «Позвонить» не показываем, почта — запасная support@yumurta.ru.
+    var supportPhone: String = ""
+    var supportEmail: String = ""
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -110,7 +114,28 @@ struct AppFeatures: Equatable {
                            cityMap: JSONLenient.bool(d["city_map"]) ?? false,
                            cityMapStyle: CityJSON.optStr(d["city_map_style"]),
                            cityMapStyleDark: CityJSON.optStr(d["city_map_style_dark"]),
-                           cityChat: JSONLenient.bool(d["city_chat"]) ?? false)
+                           cityChat: JSONLenient.bool(d["city_chat"]) ?? false,
+                           supportPhone: supportPhoneOf((d["support"] as? [String: Any])?["phone"]),
+                           supportEmail: supportEmailOf((d["support"] as? [String: Any])?["email"]))
+    }
+
+    /// Телефон поддержки как его написал администратор (для подписи); 10–15 цифр и только «цифры + ( ) - пробел», иначе пусто.
+    static func supportPhoneOf(_ v: Any?) -> String {
+        let raw = JSONLenient.str(v).trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = raw.filter { $0.isASCII && $0.isNumber }.count
+        guard (10...15).contains(digits), raw.count <= 40 else { return "" }
+        return raw.allSatisfy { ($0.isASCII && $0.isNumber) || "+()- ".contains($0) } ? raw : ""
+    }
+
+    /// Почта поддержки: одна «@», точка в домене, без пробелов; иначе пусто.
+    static func supportEmailOf(_ v: Any?) -> String {
+        let s = JSONLenient.str(v).trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = s.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, s.count <= 190,
+              !s.contains(where: { $0.isWhitespace }) else { return "" }
+        let domain = parts[1]
+        guard let dot = domain.firstIndex(of: "."), dot != domain.startIndex, !domain.hasSuffix(".") else { return "" }
+        return s
     }
 }
 

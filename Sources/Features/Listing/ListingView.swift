@@ -125,6 +125,21 @@ final class ListingViewModel: ObservableObject {
         self.fixedCategory = nil
     }
 
+    /// Фильтры, которые считает только клиент: у /organizations нет параметра
+    /// rating, поэтому «4.5+» не перезапрашивает список (раньше — скелетон, сброс
+    /// прокрутки и догруженных страниц ради фильтра по уже загруженному).
+    private static let localOnlyFilters: Set<String> = ["4.5+"]
+    /// Серверные фильтры, с которыми запрошена текущая выборка заведений.
+    private var requestedServerFilters: Set<String>?
+
+    /// Смена набора фильтров: перезапрос — только если поменялись серверные.
+    /// Товары магазина фильтруются на клиенте целиком — перезапрос не нужен.
+    func filtersChanged() async {
+        guard screen == .category else { return }
+        guard activeFilters.subtracting(Self.localOnlyFilters) != requestedServerFilters else { return }
+        await load()
+    }
+
     /// Фильтры-чипы по контексту.
     var filterChips: [String] {
         screen == .shop ? ["Скидки", "Халяль", "Новинки"] : ["Открыто", "Бесплатная доставка", "4.5+"]
@@ -161,6 +176,7 @@ final class ListingViewModel: ObservableObject {
             orgsGen += 1
             let myGen = orgsGen
             orgsPage = 1; orgsHasMore = false; orgsMoreFailed = false; loadingMore = false
+            requestedServerFilters = activeFilters.subtracting(Self.localOnlyFilters)
             do {
                 var q: [String: String] = [:]
                 if let cid = cityId { q["city_id"] = String(cid) }
@@ -343,7 +359,8 @@ struct ListingView: View {
         // Смена сортировки и набора фильтров — это НОВЫЙ запрос к серверу:
         // он применяет их ко всей выборке, а не к загруженной странице.
         .onChange(of: vm.sort) { _ in Task { await vm.load() } }
-        .onChange(of: vm.activeFilters) { _ in Task { await vm.load() } }
+        // «4.5+» и фильтры товаров магазина — на клиенте, без перезапроса (filtersChanged).
+        .onChange(of: vm.activeFilters) { _ in Task { await vm.filtersChanged() } }
         .sheet(isPresented: $showSort) {
             SortSheet(selection: $vm.sort, options: vm.sortOptions)
                 // А56: пунктов стало 5 — шторка выше, чтобы «Применить» не уезжала.
@@ -407,7 +424,8 @@ struct ListingView: View {
         if vm.screen == .shop {
             return joinedNonEmpty([vm.shop?.category, vm.shop?.address], separator: " · ")
         }
-        let n = vm.orgs.count
+        // Считаем то, что видно после фильтров: было «35 заведений» над пятью строками «4.5+».
+        let n = vm.sortedOrgs.count
         return n > 0 ? "\(n) \(orgWord(n))" : nil
     }
 

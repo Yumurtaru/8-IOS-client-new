@@ -323,7 +323,8 @@ struct OrgPlaceBlock: View {
                 PlaceZonesSheet(zones: zones, pin: pin, onClose: { sheet = nil })
             case .reserve:
                 ReserveTableView(slug: slug, timezone: detail?.timezone, onClose: { sheet = nil },
-                                 onOpenMine: { sheet = .mine })
+                                 onOpenMine: { sheet = .mine },
+                                 shopName: detail?.name, shopAddress: detail?.address)
             case .mine:
                 // П-83.15: «Мои брони» поверх заведения; свой NavigationView, чтобы открыть заведение из брони.
                 NavigationView { MyReservationsView(onClose: { sheet = nil }) }
@@ -400,6 +401,9 @@ private struct ReserveTableView: View {
     let onClose: () -> Void
     /// После успешной брони: «Мои брони» (только вошедшему).
     var onOpenMine: () -> Void = {}
+    /// Для «Добавить в календарь»: название и адрес заведения.
+    var shopName: String? = nil
+    var shopAddress: String? = nil
 
     @State private var days: [PlaceDay] = []
     @State private var date = ""
@@ -415,6 +419,11 @@ private struct ReserveTableView: View {
     @State private var availLoading = false
     @State private var availError: String?
     @State private var submitting = false
+    /// Исход отправки неизвестен (обрыв, таймаут, 5xx): бронь могла создаться. Форма заперта —
+    /// повтор уйдёт тем же телом и тем же ключом (retryKey), второй брони не будет. Раньше
+    /// доступность перечитывалась, занятое нами же время сбрасывалось, и выбор другого
+    /// времени создавал вторую бронь с новым ключом.
+    @State private var unsure = false
     @State private var error: String?
     @State private var done: ReservationResp?
     @State private var reload = 0
@@ -459,29 +468,65 @@ private struct ReserveTableView: View {
             Text("\(guests)").ymFont(17, weight: .semibold).foregroundStyle(YMColor.text).frame(minWidth: 40)
             stepButton("plus", enabled: guests < 50) { guests += 1; time = nil; table = nil }
         }
+        // VoiceOver: «Гостей, 2» со свайпом вверх/вниз вместо безымянных «−/+».
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Гостей")
+        .accessibilityValue("\(guests)")
+        .accessibilityAdjustableAction { dir in adjustGuests(dir) }
         Text("Время").ymFont(13, weight: .semibold).foregroundStyle(YMColor.muted)
         slotsView
         hallsView
         }
+        .disabled(unsure)
         Group {
-        TextField("Имя", text: $name).textFieldStyle(.roundedBorder).disabled(submitting)
+        TextField("Имя", text: $name).textFieldStyle(.roundedBorder).disabled(submitting || unsure)
             .ymMaxLength($name, 120)
-        TextField("Телефон", text: $phone.phoneInput).textFieldStyle(.roundedBorder).keyboardType(.phonePad).disabled(submitting)
+        TextField("Телефон", text: $phone.phoneInput).textFieldStyle(.roundedBorder).keyboardType(.phonePad).disabled(submitting || unsure)
             .ymMaxLength($phone, 20)
         if !phone.trimmingCharacters(in: .whitespaces).isEmpty && ReservePhone.wire(phone) == nil {
             Text("Введите телефон полностью")
                 .ymFont(13).foregroundStyle(YMColor.statusCancel)
         }
-        TextField("Пожелания (необязательно)", text: $comment).textFieldStyle(.roundedBorder).disabled(submitting)
+        TextField("Пожелания (необязательно)", text: $comment).textFieldStyle(.roundedBorder).disabled(submitting || unsure)
             .ymMaxLength($comment, 255)
         if let e = error {
             Text(e).ymFont(14).foregroundStyle(YMColor.statusCancel)
         }
+        if unsure { unsureActions }
         Button { Task { await submit() } } label: {
             if submitting { ProgressView().tint(YMColor.onAccent) } else { Text("Забронировать") }
         }
         .buttonStyle(YMPrimaryButtonStyle())
         .disabled(!canSubmit)
+        }
+    }
+
+    /// Исход неизвестен: проверить «Мои брони» или осознанно изменить данные (это уже новая бронь).
+    @ViewBuilder private var unsureActions: some View {
+        if Session.shared.isLoggedIn {
+            Button { onOpenMine() } label: { Text("Проверить «Мои брони»") }
+                .buttonStyle(YMSecondaryButtonStyle())
+                .disabled(submitting)
+        }
+        Button {
+            unsure = false
+            error = nil
+            reload += 1   // свободное время — заново
+        } label: {
+            Text("Изменить данные брони")
+                .ymFont(13, weight: .semibold)
+                .foregroundStyle(YMColor.accent)
+        }
+        .buttonStyle(.plain)
+        .disabled(submitting)
+    }
+
+    private func adjustGuests(_ dir: AccessibilityAdjustmentDirection) {
+        guard !unsure, !submitting else { return }
+        switch dir {
+        case .increment: if guests < 50 { guests += 1; time = nil; table = nil }
+        case .decrement: if guests > 1 { guests -= 1; time = nil; table = nil }
+        @unknown default: break
         }
     }
 
@@ -553,6 +598,13 @@ private struct ReserveTableView: View {
                     .buttonStyle(YMPrimaryButtonStyle())
             }
         }
+        if reserveStart != nil {
+            Button { addToCalendar() } label: {
+                Label("Добавить в календарь", systemImage: "calendar.badge.plus")
+            }
+            .buttonStyle(YMSecondaryButtonStyle())
+            .accessibilityHint("Откроется «Поделиться» с файлом события")
+        }
         if Session.shared.isLoggedIn {
             Button { onOpenMine() } label: { Text("Мои брони") }
                 .buttonStyle(YMPrimaryButtonStyle())
@@ -564,8 +616,21 @@ private struct ReserveTableView: View {
         }
     }
 
+    /// Начало брони в поясе заведения — для «Добавить в календарь».
+    private var reserveStart: Date? { OrgCalendarICS.date(day: date, time: time, tz: timezone) }
+
+    private func addToCalendar() {
+        Haptics.light()
+        let shop = (shopName ?? "").trimmingCharacters(in: .whitespaces)
+        let title = shop.isEmpty ? "Бронь столика" : "Бронь столика — \(shop)"
+        // Длину брони сервер не присылает — два часа, как обычно держат стол.
+        OrgCalendarICS.share(title: title, start: reserveStart, minutes: 120,
+                             location: shopAddress, note: "Гостей: \(guests)")
+    }
+
     private func summary(_ ok: ReservationResp) -> String {
-        var bits: [String] = [date]
+        // Дата словами («5 декабря»), а не «2026-12-05».
+        var bits: [String] = [fmtDateHuman(date)]
         if let t = time { bits.append(t) }
         bits.append("гостей: \(guests)")
         if let tb = ok.table, !tb.isEmpty { bits.append("стол \(tb)") }
@@ -644,8 +709,9 @@ private struct ReserveTableView: View {
             if Task.isCancelled { return }
             avail = a
             availFor = dateKey
-            // Выбранное время стало недоступным — сбрасываем.
-            if let t = time, let slots = a.slots, !slots.isEmpty,
+            // Выбранное время стало недоступным — сбрасываем (не при неизвестном исходе:
+            // время могла занять наша же бронь, повтор должен уйти тем же телом).
+            if !unsure, let t = time, let slots = a.slots, !slots.isEmpty,
                !slots.contains(where: { $0.time == t && $0.available != false }) {
                 time = nil; table = nil
             }
@@ -674,15 +740,36 @@ private struct ReserveTableView: View {
             // тем же ключом, изменили дату/время/гостей/стол — тело другое, ключ новый.
             let r: ReservationResp = try await API.shared.post("api/public/reservations", body: req, retryKey: true)
             Haptics.success()
+            unsure = false
             done = r
+        } catch is CancellationError {
+            // Экран закрыли во время отправки — исход неизвестен, но и показывать некому.
         } catch {
-            if (error as? APIError)?.idempotencyCode == "idempotency_key_reused" {
+            let api = error as? APIError
+            if api?.idempotencyCode == "idempotency_key_reused" {
                 API.shared.forgetRetryKey("api/public/reservations", body: req)
+                unsure = false
                 self.error = "Данные изменились после прерванной отправки — нажмите ещё раз"
+                reload += 1
+            } else if api?.isUnknownOutcome ?? true {
+                // Ответ не дошёл — бронь могла создаться. Время не сбрасываем и доступность
+                // не перечитываем: повтор тем же телом уйдёт с тем же ключом.
+                Haptics.warning()
+                unsure = true
+                self.error = "Ответ не дошёл — бронь могла уйти. Нажмите «Забронировать» ещё раз: вторая бронь не создастся."
+            } else if case .notConnected? = api {
+                // Точно не ушло (нет сети). Исход прошлой отправки это не проясняет —
+                // если она была неизвестной, форма остаётся запертой.
+                self.error = error.userMessage ?? "Нет соединения с интернетом"
+                if !unsure { reload += 1 }
+            } else if unsure, api?.rejectStatus == 429 {
+                // Повтор упёрся в лимит запросов — исход первой отправки всё ещё неизвестен.
+                self.error = error.userMessage ?? "Слишком много попыток — подождите немного"
             } else {
+                unsure = false
                 self.error = error.userMessage ?? "Не удалось забронировать"
+                reload += 1   // занято / время ушло — обновим доступность
             }
-            reload += 1   // занято / время ушло — обновим доступность
         }
     }
 }

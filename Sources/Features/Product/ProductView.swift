@@ -114,6 +114,13 @@ final class ProductViewModel: ObservableObject {
         slots = list
     }
 
+    /// Гость выбрал выездную услугу и вошёл: адрес профиля подставляем сейчас
+    /// (при открытии экрана входа ещё не было, и запись уходила без адреса — 422).
+    func reloadVisitAddress() async {
+        guard mode == .service, service?.isAtClient == true, visitAddress == nil else { return }
+        visitAddress = await defaultVisitAddress()
+    }
+
     /// Адрес по умолчанию из профиля -> форма адреса визита.
     /// Ошибку глотаем: без адреса запись просто не пройдёт, но экран не ломается.
     private func defaultVisitAddress() async -> VisitAddress? {
@@ -212,6 +219,8 @@ struct ProductView: View {
     /// диалог показываем на самой карточке.
     @Environment(\.ymNestedPresentation) private var nested
     @State private var localConflict = false
+    /// Фото товара во весь экран с зумом (тап по фото в галерее).
+    @State private var photoViewer: ShopPhotoViewerItem?
 
     init(id: Int) { _vm = StateObject(wrappedValue: ProductViewModel(id: id)) }
     init(product: Product) { _vm = StateObject(wrappedValue: ProductViewModel(product: product)) }
@@ -252,6 +261,13 @@ struct ProductView: View {
                 AuthView(onAuthed: { showAuth = false })
             }
             .environmentObject(Session.shared)
+        }
+        .fullScreenCover(item: $photoViewer) { item in
+            ShopPhotoViewer(urls: item.urls, start: item.start)
+        }
+        // Закрыли вход: вошедшему с выездной услугой подгружаем адрес профиля.
+        .onChange(of: showAuth) { open in
+            if !open, Session.shared.isLoggedIn { Task { await vm.reloadVisitAddress() } }
         }
         // Деталь может прийти не с первой попытки (кнопка «Повторить» в ошибке
         // грузит её отдельно). Пресет веса и стартовое количество подбираем на
@@ -368,8 +384,29 @@ struct ProductView: View {
                          label: "ФОТО", radius: 0, tone: i, fit: false, maxPixel: ImagePipeline.screenMaxPixel, emptyNote: PhotoPlaceholder.noProductPhoto)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            // Тап — фото во весь экран с зумом (у заглушки без фото — ничего).
+            .contentShape(Rectangle())
+            .onTapGesture { openPhotoViewer(at: i) }
             .accessibilityLabel("Фото \(i + 1) из \(galleryPhotos.count)")
             .accessibilityAddTraits(.isImage)
+            .accessibilityAddTraits(p.isEmpty ? [] : .isButton)
+            .accessibilityHint(p.isEmpty ? "" : "Открыть на весь экран")
+    }
+
+    /// Фото галереи во весь экран, начиная с нажатого.
+    private func openPhotoViewer(at i: Int) {
+        let all = galleryPhotos
+        guard all.indices.contains(i), !all[i].isEmpty else { return }
+        var urls: [URL] = []
+        var start = 0
+        for (k, p) in all.enumerated() {
+            guard !p.isEmpty, let u = API.imageURL(p) else { continue }
+            if k == i { start = urls.count }
+            urls.append(u)
+        }
+        guard !urls.isEmpty else { return }
+        Haptics.light()
+        photoViewer = ShopPhotoViewerItem(urls: urls, start: start)
     }
 
     private var gallery: some View {
@@ -442,6 +479,8 @@ struct ProductView: View {
                     .ymIcon(13).foregroundStyle(YMUi.textSecondary)
                     .padding(.top, 4)
             }
+            // Скидка: цена и зачёркнутая старая цена (price_old карточки; old_price — запасной ключ).
+            oldPriceRow
 
             // ★рейтинг · метаданные (объём/вес/единица) — серым.
             HStack(spacing: 10) {
@@ -632,6 +671,116 @@ struct ProductView: View {
         }
     }
 
+    /// Подпись группы-чекбоксов. Необязательная с лимитом — «До 2» (паритет с Android):
+    /// раньше третья галочка просто не ставилась, и было непонятно почему.
+    private func checkCaption(_ g: ModifierGroup) -> String? {
+        if g.isRequired == true {
+            let need = max(1, g.minQty ?? 1)
+            return need > 1 ? "Выберите от \(need)" : "Обязательно"
+        }
+        let mx = g.maxQty ?? 0
+        return mx > 0 ? "До \(mx)" : "Можно несколько"
+    }
+
+    /// Старая цена, если она выше текущей: карточка шлёт `price_old`, меню — оба ключа.
+    private var oldPriceValue: Decimal? {
+        guard vm.mode == .product else { return nil }
+        let cur = Money.dec(vm.detail?.price ?? vm.seedProduct?.price)
+        let old = Money.dec(vm.detail?.priceOld ?? vm.detail?.oldPrice ?? vm.seedProduct?.oldPriceAny)
+        return (cur > 0 && old > cur) ? old : nil
+    }
+
+    /// Под названием: «349 ₽», зачёркнутая «490 ₽» и плашка «−29%».
+    @ViewBuilder private var oldPriceRow: some View {
+        if let old = oldPriceValue {
+            let cur = Money.dec(vm.detail?.price ?? vm.seedProduct?.price)
+            let pct = Int((NSDecimalNumber(decimal: (old - cur) * 100 / old).doubleValue).rounded())
+            HStack(spacing: 8) {
+                Text(Money.format(cur))
+                    .ymFont(17, weight: .heavy)
+                    .foregroundStyle(YMUi.text)
+                Text(Money.format(old))
+                    .strikethrough()
+                    .ymFont(14)
+                    .foregroundStyle(YMUi.textSecondary)
+                if pct > 0 {
+                    Text(verbatim: "−\(pct)%")
+                        .ymFont(12, weight: .bold)
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(YMColor.statusCancel, in: Capsule())
+                }
+            }
+            .padding(.top, 6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Цена \(Money.format(cur)), без скидки \(Money.format(old))")
+        }
+    }
+
+    /// Состав набора: фото, название и количество каждой позиции.
+    @ViewBuilder private var comboBlock: some View {
+        let items = (vm.detail?.comboItems ?? []).filter { !($0.name ?? "").isEmpty }
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Состав набора")
+                    .ymText(YMText.sectionTitle)
+                    .foregroundStyle(YMUi.text)
+                ForEach(Array(items.enumerated()), id: \.offset) { pair in
+                    comboRow(pair.element, tone: pair.offset)
+                }
+            }
+            .padding(YMForm.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(YMUi.card, in: RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
+            .padding(.top, YMForm.cardGap)
+        }
+    }
+
+    private func comboRow(_ it: ComboItem, tone: Int) -> some View {
+        let q = it.qty ?? 1
+        return HStack(spacing: 10) {
+            PhotoPlaceholder(url: API.thumbURL(it.imageThumb, it.photo), label: "", radius: 0, tone: tone, fit: false, maxPixel: 200)
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            Text(it.name ?? "—")
+                .ymText(YMText.body)
+                .foregroundStyle(YMUi.text)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 8)
+            if q > 1 {
+                Text("× \(q)")
+                    .ymText(YMText.body)
+                    .foregroundStyle(YMUi.textSecondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(q > 1 ? "\(it.name ?? ""), \(q) шт." : (it.name ?? ""))
+    }
+
+    /// «Аллергены: глютен, молоко» — только если продавец их указал.
+    @ViewBuilder private var allergensBlock: some View {
+        let list = (vm.detail?.allergens ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Аллергены")
+                    .ymText(YMText.sectionTitle)
+                    .foregroundStyle(YMUi.text)
+                Text(list.joined(separator: ", "))
+                    .ymText(YMText.body)
+                    .foregroundStyle(YMUi.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(YMForm.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(YMUi.card, in: RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
+            .padding(.top, YMForm.cardGap)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
     @ViewBuilder private var productSections: some View {
         wholesaleBlock
 
@@ -640,6 +789,9 @@ struct ProductView: View {
         if let d = vm.detail, weightPresets(d).count >= 2 {
             weightSection(d)
         }
+
+        // Что входит в набор (combo_items карточки).
+        comboBlock
 
         let groups = vm.detail?.modifierGroups ?? []
         let pillId = pillGroup?.id
@@ -658,14 +810,15 @@ struct ProductView: View {
         }
 
         ForEach(checkGroups) { g in
-            let need = max(1, g.minQty ?? 1)
-            groupCard(g, title: g.name ?? "Добавить к блюду",
-                      caption: g.isRequired == true ? (need > 1 ? "Выберите от \(need)" : "Обязательно") : nil) {
+            groupCard(g, title: g.name ?? "Добавить к блюду", caption: checkCaption(g)) {
                 ForEach(g.options ?? []) { opt in
                     checkRow(opt, groupOptions: g.options ?? [], maxQty: g.maxQty)
                 }
             }
         }
+
+        // Аллергены — строкой (сервер отдаёт список строк).
+        allergensBlock
 
         // Видео товара — блока нет, если видео нет.
         if !vm.videos.isEmpty {
@@ -1018,6 +1171,21 @@ struct ProductView: View {
             }
             .buttonStyle(.plain)
             Spacer()
+            // «Поделиться» товаром: ссылка /shop/<заведение>/product/<товар> (её открывают оба приложения).
+            if vm.mode == .product, let link = productShareURL {
+                Button { Haptics.light(); OrgSharePresenter.present([link]) } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .ymIcon(15, weight: .semibold)
+                        .foregroundStyle(Color(hex: "#111111"))
+                        .frame(width: YMForm.closeButton, height: YMForm.closeButton)
+                        .background(Color.white, in: Circle())
+                        .contentShape(Circle().inset(by: -4))
+                        .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Поделиться")
+                .padding(.trailing, 4)
+            }
             // Сердечко товара показываем только в режиме товара (у услуги избранного нет).
             if vm.mode == .product {
                 // Гостю — сначала вход: раньше сердечко загоралось, запрос получал
@@ -1232,6 +1400,20 @@ struct ProductView: View {
     }
     private var isHalal: Bool {
         vm.mode == .product && (vm.detail?.isHalal ?? vm.seedProduct?.isHalal ?? false)
+    }
+    /// Ссылка на товар: https://yumurta.ru/shop/<shop_slug>/product/<slug> (оба слага кодируются).
+    /// Без слага товара — ссылка на заведение; без слага заведения — кнопки нет.
+    private var productShareURL: URL? {
+        func seg(_ s: String?) -> String? {
+            guard let raw = s?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+            guard let enc = (raw.removingPercentEncoding ?? raw).addingPercentEncoding(withAllowedCharacters: allowed),
+                  !enc.isEmpty else { return nil }
+            return enc
+        }
+        guard let d = vm.detail, let shop = seg(d.shopSlug) else { return nil }
+        if let p = seg(d.slug) { return URL(string: "\(API.base)/shop/\(shop)/product/\(p)") }
+        return URL(string: "\(API.base)/shop/\(shop)")
     }
     private var ratingValue: Double? {
         // У ProductDetail/ServiceItem нет рейтинга в модели — показываем только если появится.

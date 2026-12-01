@@ -278,6 +278,10 @@ struct OrgApplyBody: Encodable {
     /// (телефона нет в базе). nil в JSON не попадает.
     var email: String? = nil
     var emailCode: String? = nil
+    /// 152-ФЗ: согласие на обработку ПДн (галочка в форме, как на сайте /register-seller) → pd_consent / pd_consent_at.
+    /// Аддитивно: сервер, который поле не знает, его игнорирует (заявка сайту — писать в журнал pd_consents).
+    var pdConsent: Bool? = nil
+    var pdConsentAt: String? = nil
 }
 struct OrgApplyResult: Decodable {
     @LenientInt var registrationId: Int?
@@ -513,6 +517,13 @@ struct ProductDetail: Codable, Identifiable {
     @LenientInt var likesCount: Int?
     /// П-81: IANA-пояс города заведения ("Asia/Vladivostok"); нет поля или неизвестный — Москва (ShopTime.zone).
     var timezone: String?
+    /// Круг А (shop): карточка `products/{id}` отдаёт старую цену только ключом `price_old`
+    /// (`p.*`), `old_price` там всегда null. Нет поля — nil.
+    @LenientDecimal var priceOld: Decimal?
+    /// Аллергены — всегда список строк (productTagsRead). Нет поля / мусор — nil.
+    @LenientTags var allergens: [String]?
+    /// Слаг товара (`p.*`) — для ссылки «Поделиться» `/shop/<shop_slug>/product/<slug>`. Нет — nil.
+    var slug: String?
 }
 struct ModifierGroup: Codable, Identifiable {
     let id: Int; let name: String?; let type: String?; @LenientBool var isRequired: Bool?
@@ -1495,6 +1506,9 @@ struct PaymentStatusData: Decodable { let paymentStatus: String? }
 struct ReturnLogLine: Codable {
     let status: String?
     let createdAt: String?
+    /// return_status_log.comment: при автозакрытии заявки (возврат уже оформлен на кассе/в ЮKassa)
+    /// причина есть только здесь — moderator_note пуст. Поле уже отдаёт сервер (profile.php, v1/returns).
+    @LenientText var comment: String?
 }
 struct ReturnDetailLine: Decodable {
     let name: String?
@@ -1572,11 +1586,16 @@ struct AppointmentResult: Codable {
     @LenientInt var atClient: Int?
     @LenientDecimal var travelFee: Decimal?
     let address: String?
+    /// Повтор (сервер отдаёт `repeat: true`): та же запись уже была — вернули её, новой нет.
+    /// Паритет с Android («Вы уже записаны на это время»). Нет поля — nil.
+    @LenientBool var `repeat`: Bool?
 }
 struct SocialBody: Encodable { let provider: String; let code: String }
 struct NpsBody: Encodable { let score: Int; let comment: String? }
 struct ReferralInfo: Decodable {
     let code: String?; @LenientInt var invited: Int?; @LenientInt var reward: Int?
+    /// Порог первого заказа друга по товарам (min_order ← referral_min_order; заявка сайту). Нет ключа — nil, порог не называем.
+    @LenientDecimal var minOrder: Decimal?
 }
 struct LoyaltyLevel: Decodable, Identifiable {
     let key: String; let name: String; let icon: String

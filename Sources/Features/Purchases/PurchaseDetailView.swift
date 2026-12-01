@@ -16,7 +16,8 @@ struct PurchaseDetailView: View {
     @State private var gen = 0
     @State private var toast: String?
 
-    private static let fnsURL = "https://check.nalog.ru/"
+    // check.nalog.ru не резолвится; форма ФНС «Проверьте чек» — kkt-online.nalog.ru.
+    private static let fnsURL = "https://kkt-online.nalog.ru/"
 
     var body: some View {
         ScrollView {
@@ -39,19 +40,19 @@ struct PurchaseDetailView: View {
                 } else {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, YMSpace.xxl)
                 }
-                if let t = toast {
-                    Text(t).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
-                }
             }
             .padding(.horizontal, YMForm.screenPadding)
             .padding(.top, YMSpace.sm)
             .padding(.bottom, YMSpace.xxxl)
         }
+        // Подсказка («Чек добавлен», «Данные чека скопированы») — поверх экрана снизу:
+        // раньше она была в самом конце длинной карточки, за пределами экрана.
+        .overlay(alignment: .bottom) { toastOverlay }
         .background(YMUi.screenBg.ignoresSafeArea())
         .navigationTitle("Покупка")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            if let f = PurchaseFlash.take() { toast = f }
+            if let f = PurchaseFlash.take(for: id) { toast = f }
             await load()
         }
         .refreshable { await load() }
@@ -77,7 +78,9 @@ struct PurchaseDetailView: View {
             }
             Text(PurchasesLogic.whenLabel(p.createdAt)).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
             if let s = p.statusTitle, !s.isEmpty {
-                Text(s).ymFont(12, weight: .bold).foregroundStyle(YMColor.statusDone)
+                // Возврат / отмена — красным, как Android (раньше «Возврат» был зелёным).
+                let bad = p.refunded == true || p.status == "cancelled"
+                Text(s).ymFont(12, weight: .bold).foregroundStyle(bad ? YMColor.statusCancel : YMColor.statusDone)
             }
         }
     }
@@ -223,6 +226,8 @@ struct PurchaseDetailView: View {
         if let s = p.receiptQr, !s.isEmpty {
             Button { copy(s) } label: { Text("Скопировать данные чека") }
                 .buttonStyle(YMSecondaryButtonStyle())
+            Text("На сайте ФНС введите данные чека — их можно скопировать кнопкой выше")
+                .ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
         }
     }
 
@@ -248,7 +253,13 @@ struct PurchaseDetailView: View {
             if let s = r.status, !s.isEmpty {
                 Text(s).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
             }
+            // Реквизиты чека возврата и «Скопировать» — как у покупки (паритет с Android).
+            if let f = r.fiscal { fiscalLines(f) }
             receiptQrBlock(r.receiptQr)
+            if let q = r.receiptQr, !q.isEmpty {
+                Button { copy(q) } label: { Text("Скопировать данные чека возврата") }
+                    .buttonStyle(YMSecondaryButtonStyle())
+            }
         }
         .padding(.vertical, 2)
     }
@@ -284,6 +295,26 @@ struct PurchaseDetailView: View {
 
     private func openLink(_ url: URL) {
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    @ViewBuilder private var toastOverlay: some View {
+        if let msg = toast {
+            Text(msg)
+                .font(YMFont.subhead).foregroundStyle(YMColor.text)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, YMSpace.lg).padding(.vertical, YMSpace.sm)
+                .background(YMColor.surface2, in: Capsule())
+                .overlay(Capsule().strokeBorder(YMColor.hairline, lineWidth: 1))
+                .padding(.horizontal, YMForm.screenPadding)
+                .padding(.bottom, YMSpace.xl)
+                .accessibilityAddTraits(.isStaticText)
+                // Таймер на каждое сообщение: новое не гасится таймером прежнего.
+                .task(id: msg) {
+                    UIAccessibility.post(notification: .announcement, argument: msg)
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    if !Task.isCancelled { toast = nil }
+                }
+        }
     }
 
     private func copy(_ s: String) {

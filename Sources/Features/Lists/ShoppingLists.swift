@@ -556,6 +556,12 @@ final class ShoppingListViewModel: ObservableObject {
     private var saveTask: Task<Void, Never>?
     /// Правка ждёт отправки (пауза 450 мс) или летит на сервер: свежий ответ GET состав не перезаписывает.
     private var dirty = false
+    /// Последний состав, подтверждённый сервером: «Отменить» возвращает экран к нему.
+    private var confirmed: [ShoppingListItem] = []
+    /// Правка не сохранилась (нет связи, таймаут, 5xx): постоянная плашка «Не сохранено · Повторить»
+    /// до успеха или отмены. Раньше был тост на 2,6 с, а на экране оставались новые количества —
+    /// выглядело сохранённым, хотя на сервере старое. При появлении сети — повтор сам.
+    @Published private(set) var unsaved = false
 
     init(id: Int) { self.id = id }
 
@@ -565,7 +571,11 @@ final class ShoppingListViewModel: ObservableObject {
             let c: ShoppingListCard = try await API.shared.get("api/v1/shopping-lists/\(id)", fresh: true)
             card = c
             // Пока правка не ушла (или ушла после запроса), старый состав с сервера не применяем.
-            if g == gen && !dirty { items = c.items ?? [] }
+            // Несохранённую правку тоже не затираем: человек сам выберет «Повторить» или «Отменить».
+            if g == gen && !dirty {
+                confirmed = c.items ?? []
+                if !unsaved { items = confirmed }
+            }
             error = nil
         } catch is CancellationError {
         } catch {
@@ -592,18 +602,45 @@ final class ShoppingListViewModel: ObservableObject {
                 if my == vm.gen {
                     vm.card = r
                     if let it = r.items { vm.items = it }
+                    vm.confirmed = r.items ?? next
                     vm.dirty = false
+                    vm.unsaved = false
                 }
             } catch is CancellationError {
                 if my == vm.gen { vm.dirty = false }
             } catch {
                 if my == vm.gen {
                     vm.dirty = false
-                    vm.toast = ListsLogic.message(error, "Не удалось сохранить изменения")
-                    await vm.load()
+                    if (error as? APIError)?.rejectStatus != nil {
+                        // Отказ сервера по существу (список удалён, неверный состав): повтор не поможет —
+                        // возвращаем состав с сервера и говорим причину.
+                        vm.unsaved = false
+                        vm.toast = ListsLogic.message(error, "Не удалось сохранить изменения")
+                        await vm.load()
+                    } else {
+                        // Нет связи, таймаут, 5xx: правки остаются на экране, но помечены «Не сохранено».
+                        vm.unsaved = true
+                    }
                 }
             }
         }
+    }
+
+    /// «Повторить» на плашке и автоповтор при появлении сети: тот же состав ещё раз.
+    func retrySave() {
+        guard unsaved, !dirty else { return }
+        push(items)
+    }
+
+    /// «Отменить» на плашке: вернуть последний сохранённый на сервере состав.
+    func discardUnsaved() {
+        guard unsaved else { return }
+        saveTask?.cancel()
+        gen += 1
+        dirty = false
+        unsaved = false
+        items = confirmed
+        Task { await load() }
     }
 
     /// nil — переименовано, иначе текст ошибки сервера.
@@ -638,6 +675,7 @@ struct ShoppingListView: View {
 
     @StateObject private var vm: ShoppingListViewModel
     @ObservedObject private var cart = Cart.shared
+    @ObservedObject private var net = NetworkMonitor.shared
     @State private var askRename = false
     @State private var askDelete = false
     @State private var draftName = ""
@@ -675,6 +713,8 @@ struct ShoppingListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .errorToast($vm.toast, bottom: 90)
         .task { await vm.load() }
+        // Связь появилась — несохранённую правку досылаем сами.
+        .onChange(of: net.online) { on in if on { vm.retrySave() } }
         .cartConflictDialog(
             isPresented: $conflict,
             currentShop: cart.shopName,
@@ -729,6 +769,7 @@ struct ShoppingListView: View {
                         Button("Удалить") { askDelete = true }
                             .font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
                     }
+                    if vm.unsaved { unsavedBanner }
                     if vm.items.isEmpty {
                         Text("В списке нет позиций").font(YMFont.body).foregroundStyle(YMColor.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -788,6 +829,26 @@ struct ShoppingListView: View {
         }
         .padding(YMForm.cardPadding)
         .background(YMUi.card, in: RoundedRectangle(cornerRadius: YMForm.cardRadius, style: .continuous))
+    }
+
+    /// Правка не дошла до сервера: на экране новое, на сервере старое — говорим об этом прямо.
+    private var unsavedBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Изменения не сохранены: сервер недоступен. Сохраним сами, когда появится связь.")
+                .font(YMFont.callout).foregroundStyle(YMUi.text)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: YMSpace.lg) {
+                Button("Повторить") { vm.retrySave() }
+                    .font(YMFont.styled(.callout, .semibold)).foregroundStyle(YMColor.accent)
+                    .frame(minHeight: 44)
+                Button("Отменить изменения") { vm.discardUnsaved() }
+                    .font(YMFont.callout).foregroundStyle(YMUi.textSecondary)
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding(YMSpace.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(YMColor.statusCancel.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func stepButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {

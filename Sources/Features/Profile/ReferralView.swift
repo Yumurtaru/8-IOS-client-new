@@ -3,7 +3,8 @@
 //
 //  Экран «Пригласить друга»: свой код-приглашение, «Поделиться» (ShareLink) и «Копировать»,
 //  счётчик приглашённых, ввод чужого кода + «Применить», блок «Как это работает».
-//  Токены YM.*, light+dark, Dynamic Type, Reduce Motion. Состояния: загрузка/ошибка+Повторить/контент.
+//  Токены YM.*, light+dark, Dynamic Type, Reduce Motion. Состояния: загрузка/ошибка+Повторить/
+//  программа выключена (422, без «Повторить»)/контент. Скелетоны — только до первой загрузки.
 //
 //  ПРИВЯЗКА К API (как в старом ReferralView + Android-аналог):
 //    • GET  api/v1/referral         → ReferralInfo { code, invited, reward }
@@ -23,6 +24,8 @@ struct ReferralView: View {
     @State private var info: ReferralInfo?
     @State private var loading = true
     @State private var loadError: String?
+    /// 422 «Реферальная программа недоступна» (выключена/нет колонок): «Повторить» тут бесполезен.
+    @State private var disabledText: String?
 
     // Применение чужого кода.
     @State private var friendCode = ""
@@ -32,17 +35,58 @@ struct ReferralView: View {
     @State private var applyOk = false
     @State private var codeCopied = false
 
-    private var reward: Int { info?.reward ?? 200 }
+    /// Награда 0 (настройка площадки) — сумм не обещаем, код оставляем.
+    private var reward: Int { max(0, info?.reward ?? 200) }
+    /// Порог первого заказа друга (min_order); нет ключа / 0 — nil, порог не называем.
+    private var minOrder: Decimal? { info?.minOrder.flatMap { $0 > 0 ? $0 : nil } }
     private var code: String { info?.code?.trimmingCharacters(in: .whitespaces) ?? "" }
     private var invited: Int { info?.invited ?? 0 }
     /// Сумма награды общим форматом денег («1 000 ₽»): было «1000 ₽»,
     /// не как на остальных экранах.
     private var rewardText: String { Money.format(Decimal(reward)) }
 
+    // Условия сервера (Loyalty::awardReferral): бонус — на бонусный счёт обоим, когда ПЕРВЫЙ заказ друга выполнен;
+    // первый заказ меньше порога referral_min_order (по товарам, без доставки) — бонуса не будет совсем, и за
+    // следующие заказы тоже. Скидки на первый заказ нет («получишь N ₽ на первый заказ» было неправдой).
+    // Те же тексты — Android ReferralScreen.kt.
     private var shareText: String {
-        let c = code.isEmpty ? "" : code
-        let r = rewardText
-        return "Заказывай в Yumurta по моему коду \(c) — получишь \(r) на первый заказ! https://yumurta.ru/r/\(c)"
+        let link = "https://yumurta.ru/r/\(code)"
+        if reward <= 0 { return "Заказывай в Yumurta — мой код \(code). \(link)" }
+        if let m = minOrder {
+            return "Заказывай в Yumurta по моему коду \(code) — получишь \(rewardText) бонусами после первого заказа от \(Money.format(m)). \(link)"
+        }
+        return "Заказывай в Yumurta по моему коду \(code) — получишь \(rewardText) бонусами после первого выполненного заказа. \(link)"
+    }
+
+    private var heroTitle: String {
+        reward > 0 ? "Приглашайте друзей — получайте по \(rewardText)" : "Приглашайте друзей в Yumurta"
+    }
+
+    private var heroSubtitle: String {
+        if reward <= 0 { return "Сейчас бонусы за приглашения не начисляются, но кодом можно поделиться." }
+        if let m = minOrder {
+            return "Когда друг выполнит первый заказ от \(Money.format(m)) за товары, \(rewardText) бонусами получите и вы, и он."
+        }
+        return "Когда первый заказ друга будет выполнен, \(rewardText) бонусами получите и вы, и он."
+    }
+
+    private var stepFriend: String {
+        guard let m = minOrder else { return "Друг вводит код до первого заказа и оформляет заказ" }
+        return "Друг вводит код до первого заказа и оформляет заказ от \(Money.format(m)) за товары (доставка не считается)"
+    }
+
+    private var stepReward: String {
+        reward > 0 ? "Когда заказ выполнен, вы оба получаете по \(rewardText) на бонусный счёт"
+            : "Бонусы за приглашения сейчас не начисляются"
+    }
+
+    /// Мелкий шрифт под шагами: засчитывается только первый заказ. Награды нет — условий не пишем.
+    private var finePrint: String? {
+        if reward <= 0 { return nil }
+        if let m = minOrder {
+            return "Засчитывается только первый заказ друга: если он меньше \(Money.format(m)) за товары, бонуса не будет — и за следующие заказы тоже."
+        }
+        return "Засчитывается только первый заказ друга: если он меньше минимальной суммы площадки, бонуса не будет — и за следующие заказы тоже."
     }
 
     var body: some View {
@@ -77,12 +121,15 @@ struct ReferralView: View {
     private var content: some View {
         if !session.isLoggedIn {
             guestState
-        } else if loading {
+        } else if loading && info == nil {
+            // Только до первой загрузки: после «Применить» и при возврате на экран (.task) контент не мигает скелетонами.
             VStack(spacing: YMSpace.lg) {
                 SkeletonBox(radius: YMRadius.card).frame(height: 150)
                 SkeletonBox(radius: YMRadius.card).frame(height: 170)
                 SkeletonBox(radius: YMRadius.card).frame(height: 120)
             }
+        } else if let d = disabledText, info == nil {
+            disabledState(d)
         } else if let e = loadError, info == nil {
             errorState(e)
         } else {
@@ -130,14 +177,26 @@ struct ReferralView: View {
         .padding(.horizontal, YMSpace.xl).padding(.top, 40)
     }
 
+    /// Программа выключена на площадке (422): объясняем без «Повторить».
+    private func disabledState(_ message: String) -> some View {
+        VStack(spacing: YMSpace.md) {
+            Text("🎁").ymFont(44).accessibilityHidden(true)
+            Text(message).font(YMFont.headline).foregroundStyle(YMColor.text).multilineTextAlignment(.center)
+            Text("Приглашать друзей с бонусами пока нельзя. Когда программа заработает, она появится здесь.")
+                .font(YMFont.body).foregroundStyle(YMColor.muted).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, YMSpace.xl).padding(.top, 40)
+    }
+
     // MARK: - Hero (золотой градиент)
 
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: YMSpace.sm) {
             Text("🎁").ymFont(34)
-            Text("Приглашайте друзей — получайте по \(rewardText)")
+            Text(heroTitle)
                 .font(YMFont.title3).foregroundStyle(YMColor.onAccent)
-            Text("Когда друг сделает первый заказ, \(rewardText) получите и вы, и он.")
+            Text(heroSubtitle)
                 .font(YMFont.callout).foregroundStyle(YMColor.onAccent.opacity(0.85))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,8 +359,12 @@ struct ReferralView: View {
         VStack(alignment: .leading, spacing: YMSpace.md) {
             Text("Как это работает").font(YMFont.title3).foregroundStyle(YMColor.text)
             howRow(1, "Поделитесь кодом с другом любым способом")
-            howRow(2, "Друг вводит код и делает первый заказ")
-            howRow(3, "Вы оба получаете по \(rewardText) на бонусный счёт")
+            howRow(2, stepFriend)
+            howRow(3, stepReward)
+            if let f = finePrint {
+                Text(f).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YMSpace.xl)
@@ -325,8 +388,11 @@ struct ReferralView: View {
         loading = true; loadError = nil
         do {
             info = try await API.shared.get("api/v1/referral")
+            disabledText = nil
         } catch is CancellationError {
             // Ушли с экрана посреди загрузки — это не ошибка («Не удалось загрузить»).
+        } catch APIError.rejected(let status, let message, _) where status == 422 {
+            disabledText = message.isEmpty ? "Реферальная программа сейчас недоступна" : message
         } catch {
             loadError = (error as? APIError)?.errorDescription ?? "Не удалось загрузить"
         }

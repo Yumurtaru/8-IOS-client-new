@@ -136,7 +136,8 @@ final class OrgViewModel: ObservableObject {
         }
         // Услуги догружаем в фоне (нужны только для фолбэк-эвристики isService).
         Task { @MainActor in
-            if let r: ServicesResponse = try? await API.shared.get("api/v1/shops/\(slug)/services") {
+            // Тот же запрос, что у блока записи, — склеивается в один (OrgServicesFeed).
+            if let r = try? await OrgServicesFeed.fetch(slug: slug) {
                 services = r.services ?? []
                 // Пустой список — блок всё равно скрыт, положение не важно.
                 if !services.isEmpty { servicePlacement = r.placement ?? "first" }
@@ -336,6 +337,16 @@ struct OrgView: View {
     /// Кнопка «Наверх»: прокручено дальше экрана / счётчик нажатий.
     @State private var showTop = false
     @State private var topTick = 0
+    /// Поиск по меню — по уже загруженным позициям (название, описание, метки), без запросов.
+    @State private var menuQuery = ""
+    /// Лента разделов ушла под верхние кнопки — её копия закреплена сверху (как stickyHeader на Android).
+    /// Меняется только при пересечении границы: экран не пересчитывается на каждый кадр прокрутки.
+    @State private var tabsPinned = false
+    /// Где (по экрану) стоит закреплённая лента: верх — граница закрепления, низ — куда подводить меню.
+    @State private var pinSlotY: CGFloat = 100
+    @State private var pinSlotBottom: CGFloat = 150
+    /// Нажатие на вкладку закреплённой ленты: прокрутить к началу меню.
+    @State private var menuJumpTick = 0
 
     private let heroHeight: CGFloat = 308
     /// «Дыхание» обложки (этап 12): включается один раз, анимация автоповтором.
@@ -357,6 +368,8 @@ struct OrgView: View {
                 errorState(e)
             } else {
                 content
+                // Закреплённая лента разделов (появляется, когда своя ушла под верхние кнопки).
+                pinnedTabsBar
                 // Липкая корзина + чат-FAB поверх контента.
                 bottomBar
             }
@@ -466,6 +479,18 @@ struct OrgView: View {
         .onChange(of: topTick) { _ in
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { proxy.scrollTo("orgTop", anchor: .top) }
         }
+        .onChange(of: menuJumpTick) { _ in jumpToMenu(proxy) }
+        }
+    }
+
+    /// Вкладка нажата в закреплённой ленте: начало раздела — сразу под ней (а не там,
+    /// куда сдвинула прокрутку смена списка). Якорь — точка «menuJump» под лентой;
+    /// доля высоты экрана = низ закреплённой ленты.
+    private func jumpToMenu(_ proxy: ScrollViewProxy) {
+        let h = max(1, UIScreen.main.bounds.height)
+        let y = min(0.6, max(0, (pinSlotBottom + 6) / h))
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            proxy.scrollTo("menuJump", anchor: UnitPoint(x: 0.5, y: y))
         }
     }
 
@@ -765,6 +790,34 @@ struct OrgView: View {
                 .disabled(shopGeo == nil && (vm.detail?.address?.isEmpty ?? true))
             }
             .padding(14)
+            // «Позвонить» — телефон из карточки заведения (phone); нет номера — строки нет.
+            if let tel = shopTelURL, let shown = vm.detail?.phone {
+                Divider().overlay(YMColor.hairline).padding(.horizontal, 14)
+                Button {
+                    Haptics.light()
+                    UIApplication.shared.open(tel, options: [:], completionHandler: nil)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "phone.fill")
+                            .ymIcon(16, weight: .semibold)
+                            .foregroundStyle(YMColor.accent)
+                        Text(shown.trimmingCharacters(in: .whitespaces))
+                            .ymFont(14.5, weight: .semibold)
+                            .foregroundStyle(YMColor.text)
+                        Spacer(minLength: 8)
+                        Text("Позвонить")
+                            .ymFont(12.5, weight: .bold)
+                            .foregroundStyle(YMColor.accent)
+                    }
+                    .padding(14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Позвонить в заведение, \(shown)")
+                .accessibilityAddTraits(.isButton)
+            }
         }
         .background(YMColor.surface)
         .clipShape(RoundedRectangle(cornerRadius: YMRadius.card, style: .continuous))
@@ -796,34 +849,38 @@ struct OrgView: View {
             }
             .padding(.bottom, 14)
 
-            // Липкая навигация по разделам меню — золотое подчёркивание активного.
-            if !categories.isEmpty {
-                // Лента-капсула (редизайн): серая рамка, активная вкладка — белая капсула.
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            catTab("Популярное", 0)
-                            ForEach(categories) { c in catTab(c.name ?? "—", c.id) }
-                        }
-                        .padding(4)
-                    }
-                    .background(YMUi.segmentBg, in: Capsule())
-                    .onChange(of: activeCat) { id in
-                        withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) {
-                            proxy.scrollTo(id, anchor: .center)
-                        }
-                    }
-                }
+            // Поиск по меню (большое меню): фильтр уже загруженных позиций, без запросов.
+            if vm.products.count >= 8 {
+                menuSearchField.padding(.bottom, 10)
             }
 
-            let subs = activeSubcategories
+            // Навигация по разделам меню. Ушла под верхние кнопки — сверху закрепляется
+            // её копия (pinnedTabsBar); граница проверяется только при пересечении.
+            if !categories.isEmpty && !menuSearching {
+                // Лента-капсула (редизайн): серая рамка, активная вкладка — белая капсула.
+                catTabsStrip(pinned: false)
+                    // Пока сверху закреплённая копия — своя не просвечивает из-под неё.
+                    .opacity(tabsPinned ? 0 : 1)
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: OrgTabsYKey.self, value: g.frame(in: .global).minY)
+                    })
+                    .onPreferenceChange(OrgTabsYKey.self) { y in
+                        let pin = y < pinSlotY
+                        if pin != tabsPinned { tabsPinned = pin }
+                    }
+            }
+            // Якорь «начало меню» для вкладок закреплённой ленты (jumpToMenu).
+            Color.clear.frame(height: 1).id("menuJump")
+
+            let subs = menuSearching ? [] : activeSubcategories
             if activeCat != 0, !subs.isEmpty { subChipsRow(subs, subProxy) }
 
             let shown = shownProducts
             LazyVStack(spacing: YMForm.cardGap) {
                 if !shown.isEmpty {
-                    // Заголовок раздела — по центру (ТЗ 5.3).
-                    Text(activeCat == 0 ? "Популярное" : (categories.first { $0.id == activeCat }?.name ?? "Меню"))
+                    // Заголовок раздела — по центру (ТЗ 5.3). Первая вкладка — всё меню в порядке
+                    // продавца: признака популярности сервер не даёт, «Популярное» вводило в заблуждение.
+                    Text(menuTitle(found: shown.count))
                         .ymText(YMText.sectionTitle)
                         .foregroundStyle(YMUi.text)
                         .multilineTextAlignment(.center)
@@ -858,7 +915,7 @@ struct OrgView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 24)
                 } else if shown.isEmpty {
-                    Text("В этом разделе пока пусто")
+                    Text(menuSearching ? "Ничего не нашлось — попробуйте другое слово" : "В этом разделе пока пусто")
                         .font(YMFont.callout)
                         .foregroundStyle(YMColor.muted)
                         .frame(maxWidth: .infinity)
@@ -976,18 +1033,24 @@ struct OrgView: View {
         if id != activeSub { activeSub = id }
     }
 
-    private func catTab(_ title: String, _ id: Int) -> some View {
+    /// pinned — вкладка закреплённой копии ленты: без общего matchedGeometry (две видимые
+    /// ленты с одним id дают рывки), а нажатие ещё и подводит экран к началу меню.
+    private func catTab(_ title: String, _ id: Int, pinned: Bool = false) -> some View {
         let active = activeCat == id
         return Button {
             Haptics.selection()
             withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) { activeCat = id }
+            if pinned { menuJumpTick += 1 }
         } label: {
             Text(title)
                 .ymFont(14.5, weight: active ? .heavy : .semibold)
                 .foregroundStyle(active ? YMUi.text : YMUi.textSecondary)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background {
-                    if active {
+                    if active && pinned {
+                        Capsule().fill(YMUi.segmentSelected)
+                            .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                    } else if active {
                         Capsule().fill(YMUi.segmentSelected)
                             .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
                             .matchedGeometryEffect(id: "catTabBg", in: catNS)
@@ -998,6 +1061,118 @@ struct OrgView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
         .id(id)
+    }
+
+    // MARK: Лента разделов (в меню и закреплённая) и поиск по меню
+
+    /// Лента-капсула вкладок разделов. pinned — копия, закреплённая сверху экрана.
+    private func catTabsStrip(pinned: Bool) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    catTab("Всё меню", 0, pinned: pinned)
+                    ForEach(categories) { c in catTab(c.name ?? "—", c.id, pinned: pinned) }
+                }
+                .padding(4)
+            }
+            .background(YMUi.segmentBg, in: Capsule())
+            // Закреплённая лента появляется заново — сразу на активной вкладке.
+            .onAppear { if pinned { proxy.scrollTo(activeCat, anchor: .center) } }
+            .onChange(of: activeCat) { id in
+                withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+        }
+    }
+
+    /// Закреплённая копия ленты под верхними кнопками. Место под неё есть всегда (по нему
+    /// меряется граница закрепления), сама лента видна, только когда своя ушла вверх.
+    private var pinnedTabsBar: some View {
+        VStack(spacing: 0) {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear {
+                            let f = g.frame(in: .global)
+                            pinSlotY = f.minY; pinSlotBottom = f.maxY
+                        }
+                        .onChange(of: g.frame(in: .global).minY) { y in
+                            pinSlotY = y; pinSlotBottom = y + g.size.height
+                        }
+                })
+                .overlay {
+                    if tabsPinned && !categories.isEmpty && !menuSearching {
+                        catTabsStrip(pinned: true)
+                            .padding(.horizontal, YMSpace.xl)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity)
+                            .background(YMColor.bg.shadow(.drop(color: .black.opacity(0.12), radius: 6, y: 2)))
+                            .transition(.opacity)
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: tabsPinned)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 54)   // под кнопками «‹ ↗ ♡» (8 + 38 + зазор)
+    }
+
+    /// Строка поиска по меню.
+    private var menuSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .ymIcon(15, weight: .semibold)
+                .foregroundStyle(YMColor.muted)
+                .accessibilityHidden(true)
+            TextField("Поиск по меню", text: $menuQuery)
+                .ymFont(15)
+                .foregroundStyle(YMColor.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !menuQuery.isEmpty {
+                Button { menuQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .ymIcon(16)
+                        .foregroundStyle(YMColor.muted)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Очистить поиск")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(YMColor.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(YMColor.hairline, lineWidth: 1))
+    }
+
+    /// Идёт поиск по меню (строка не пустая).
+    private var menuSearching: Bool { !OrgView.searchNorm(menuQuery).isEmpty }
+
+    /// Заголовок над товарами: итог поиска, «Всё меню» или название раздела.
+    private func menuTitle(found: Int) -> String {
+        if menuSearching { return "Найдено: \(found)" }
+        if activeCat == 0 { return "Всё меню" }
+        return categories.first { $0.id == activeCat }?.name ?? "Меню"
+    }
+
+    /// Регистр и «ё» не важны.
+    private static func searchNorm(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "ё", with: "е").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Позиции, где каждое слово запроса есть в названии, описании или метках.
+    private var menuSearchResults: [Product] {
+        let words = OrgView.searchNorm(menuQuery).split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return [] }
+        return vm.products.filter { p in
+            let tags = (p.tags ?? []).joined(separator: " ")
+            let hay = OrgView.searchNorm("\(p.name ?? "") \(p.description ?? "") \(tags)")
+            return words.allSatisfy { hay.contains($0) }
+        }
     }
 
     // MARK: Top controls (‹ ↗ ♡)
@@ -1239,6 +1414,11 @@ struct OrgView: View {
             value.merge(nextValue()) { $1 }
         }
     }
+    /// Верх ленты разделов в меню (по экрану) — для закреплённой копии.
+    private struct OrgTabsYKey: PreferenceKey {
+        static var defaultValue: CGFloat = .infinity
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
+    }
     private struct MenuRow: Identifiable { let id: Int; let items: [Product] }
     private func menuRows(_ list: [Product]) -> [MenuRow] {
         stride(from: 0, to: list.count, by: 2).map { i in
@@ -1252,6 +1432,8 @@ struct OrgView: View {
     }
 
     private var shownProducts: [Product] {
+        // Поиск — по всему меню, независимо от выбранной вкладки.
+        if menuSearching { return menuSearchResults }
         if activeCat == 0 { return vm.products }
         let kids = Set(activeSubcategories.map { $0.id })
         return vm.products.filter { $0.categoryId == activeCat || ($0.categoryId.map { kids.contains($0) } ?? false) }
@@ -1266,6 +1448,14 @@ struct OrgView: View {
         guard let lat = vm.detail?.lat, let lng = vm.detail?.lng, !(lat == 0 && lng == 0),
               CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lng)) else { return nil }
         return (lat, lng)
+    }
+
+    /// tel:-ссылка из телефона карточки: только цифры и ведущий «+»; меньше 5 цифр — не номер.
+    private var shopTelURL: URL? {
+        guard let raw = vm.detail?.phone?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let digits = raw.filter { ("0"..."9").contains($0) }
+        guard digits.count >= 5 else { return nil }
+        return URL(string: "tel:" + (raw.hasPrefix("+") ? "+" : "") + digits)
     }
 
     private func openRoute() {

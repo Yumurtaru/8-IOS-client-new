@@ -299,6 +299,8 @@ struct ProfileView: View {
         .alert("Аккаунт удалён", isPresented: Binding(
             get: { deleteDoneNote != nil }, set: { if !$0 { deleteDoneNote = nil } }
         )) {
+            // Аккаунт закрыт — «Мои обращения» недоступны; за остатком пишут на почту поддержки.
+            Button("Написать") { deleteDoneNote = nil; writeSupportAfterDelete() }
             Button("Понятно", role: .cancel) { deleteDoneNote = nil }
         } message: {
             Text(deleteDoneNote ?? "")
@@ -815,6 +817,15 @@ struct ProfileView: View {
                 checkingWallet = false
                 showDeleteConfirm = true
             }
+        }
+    }
+
+    /// Письмо в поддержку о возврате остатка после удаления (тема по-русски кодируем сами: на iOS 16 URL(string:) с кириллицей — nil).
+    private func writeSupportAfterDelete() {
+        let subject = "Возврат остатка после удаления аккаунта"
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        if let url = URL(string: "mailto:\(AccountDelete.supportEmail)?subject=\(subject)") {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
     }
 

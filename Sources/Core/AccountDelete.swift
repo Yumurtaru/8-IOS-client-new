@@ -8,16 +8,23 @@ import Foundation
 /// ошибка чтения баланса удаление не блокирует (предупреждения просто нет).
 /// Паритет с Android (core/AccountDelete.kt).
 enum AccountDelete {
+    /// Куда писать за остатком: после удаления аккаунт закрыт, «Мои обращения» в приложении недоступны —
+    /// поэтому называем почту (features.support.email, иначе support@yumurta.ru) и просим указать телефон аккаунта.
+    @MainActor static var supportEmail: String {
+        let e = FeaturesStore.shared.current.supportEmail
+        return e.isEmpty ? "support@yumurta.ru" : e
+    }
+
     /// Предупреждение перед удалением; баланс неизвестен (nil) или не больше нуля → nil.
-    static func walletWarning(_ balance: Decimal?) -> String? {
+    @MainActor static func walletWarning(_ balance: Decimal?) -> String? {
         guard let b = balance, b > 0 else { return nil }
-        return "Остаток \(Money.format(b)) можно вернуть по заявке в поддержку — или потратьте его заранее"
+        return "Остаток \(Money.format(b)) после удаления вернём по письму на \(supportEmail) (укажите телефон аккаунта) — или потратьте его заранее"
     }
 
     /// Сообщение после удаления по wallet_left ответа; нет остатка → nil.
-    static func walletLeftNote(_ left: Decimal?) -> String? {
+    @MainActor static func walletLeftNote(_ left: Decimal?) -> String? {
         guard let l = left, l > 0 else { return nil }
-        return "Остаток \(Money.format(l)) можно вернуть по заявке в поддержку"
+        return "Остаток \(Money.format(l)) вернём: напишите на \(supportEmail) и укажите телефон аккаунта"
     }
 }
 

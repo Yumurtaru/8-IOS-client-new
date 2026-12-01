@@ -177,7 +177,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Task {
                 await withTaskGroup(of: UIBackgroundFetchResult.self) { group in
                     group.addTask {
-                        await OrderLiveActivity.refresh(orderId: id)
+                        // Вместе с Live Activity — снимок виджета «Активный заказ» (как Android по push).
+                        async let live: Void = OrderLiveActivity.refresh(orderId: id)
+                        async let widget: Void = OrderWidgetBridge.refreshFromPush()
+                        _ = await (live, widget)
                         return .newData
                     }
                     group.addTask {
@@ -275,16 +278,33 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// Волна 4313: переход по данным уведомления — общий для push и строки ленты
     /// «Уведомления» (data_json, см. AppNotification.notifPayload), чтобы строка
     /// вела туда же, куда push. Только на главном потоке. false — вести некуда.
+    /// fromProfile = true — строка ленты «Уведомления»: она уже в шторке профиля, поэтому
+    /// разделы профиля (кошелёк, покупка, брони, посылка…) открываются сразу поверх ленты,
+    /// без закрытия и повторного открытия профиля.
     @discardableResult
-    static func openNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
-        guard let go = notificationAction(userInfo) else { return false }
+    static func openNotification(_ userInfo: [AnyHashable: Any], fromProfile: Bool = false) -> Bool {
+        guard let go = notificationAction(userInfo, fromProfile: fromProfile) else { return false }
         go()
         return true
     }
 
     /// Есть ли у уведомления экран для перехода (стрелка у строки ленты).
     static func canOpenNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
-        notificationAction(userInfo) != nil
+        notificationAction(userInfo, fromProfile: true) != nil
+    }
+
+    /// Раздел профиля по уведомлению. Push — закрыть окна поверх вкладок и открыть профиль;
+    /// строка ленты (она в профиле) — сразу раздел (его откроет ProfileView по ProfilePushIntent).
+    private static func profileScreen(_ screen: ProfilePushIntent.Screen, fromProfile: Bool) -> () -> Void {
+        if fromProfile { return { ProfilePushIntent.open(screen) } }
+        return {
+            let nav = NavCoordinator.shared
+            nav.revealForPush(closeAll: true) {
+                DeepLinkRouter.shared.requestedTab = 0
+                nav.profileOpen = true
+                ProfilePushIntent.open(screen)
+            }
+        }
     }
 
     /// Волна 4313: push ПРОДАВЦУ. Сервер шлёт их на все устройства владельца,
@@ -314,7 +334,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// Что сделать по данным уведомления; nil — просто открыть приложение.
-    private static func notificationAction(_ userInfo: [AnyHashable: Any]) -> (() -> Void)? {
+    private static func notificationAction(_ userInfo: [AnyHashable: Any], fromProfile: Bool = false) -> (() -> Void)? {
         let type = (userInfo["type"] as? String) ?? ""
         let orderId = intValue(userInfo["order_id"])
         // П-21.1: «цена снизилась / снова в наличии» — только product_id без type.
@@ -352,47 +372,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // А101: event no_courier_yet («Курьера пока нет» за 30 мин до забора) и любой будущий
         // event — так же: баннер с текстом сервера, тап — карточка; открытая — перечитывается.
         if let pid = parcelId(userInfo) {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.parcel(pid))
-                }
-            }
+            return profileScreen(.parcel(pid), fromProfile: fromProfile)
         }
         // А97: решение по заявке курьера (pool_account + event approve|reject) — сервер шлёт его
         // в клиентское приложение, если приложения курьера нет. Тап — «Профиль → Стать курьером».
         // А98 (П-50 №2): так же event block|unblock — экран перечитает статус («заблокирован» / «вы курьер»).
         // Другие и будущие event — тот же экран: он лишь перечитывает статус, вреда нет (как в А97).
         if type == "pool_account" {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.courier)
-                }
-            }
+            return profileScreen(.courier, fromProfile: fromProfile)
         }
         // А5453: «Мой город» (type=city_feed, post_id, comment_id?) — комментарий к моему посту, ответ,
         // пост одобрен/отклонён, итоги опроса. Тап — пост; раздел выключен — главная (решает профиль).
         if type == "city_feed", let pid = intValue(userInfo["post_id"]), pid > 0 {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.cityPost(pid))
-                }
-            }
+            return profileScreen(.cityPost(pid), fromProfile: fromProfile)
         }
         // А5456: подарок (type=gift, gift_id) — экран подарка; раздел выключен — главная (решает профиль).
         if type == "gift", let gid = intValue(userInfo["gift_id"]), gid > 0 {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.giftOpen(gid))
-                }
-            }
+            return profileScreen(.giftOpen(gid), fromProfile: fromProfile)
         }
         // А5459: «Чат города» (type=chat_reply, room_id, city_id, message_id) — ответ на моё сообщение.
         // Тап — комната с прокруткой к сообщению; раздел выключен — главная (решает профиль).
@@ -407,24 +403,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     NotificationCenter.default.post(name: .ymChatPushed, object: info)
                 }
             }
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.chatRoom(rid, cid, mid))
-                }
-            }
+            return profileScreen(.chatRoom(rid, cid, mid), fromProfile: fromProfile)
         }
         // П-84: квитанция о покупке на кассе (store_purchase, order_id) — «Профиль → Покупки → карточка».
         // Гость: профиль предложит вход и после него откроет карточку (pendingPush); чужой push отсеян выше isForeign.
         if type == "store_purchase", let id = orderId, id > 0 {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.purchase(id))
-                }
-            }
+            return profileScreen(.purchase(id), fromProfile: fromProfile)
         }
         if type == "order_chat", let id = orderId, id > 0 {
             // Открытые корзина/«Жильё» не дали бы показать чат — сначала закрываем.
@@ -432,13 +416,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         // Бронь стола у покупателя (без shop_id; продавцу с shop_id — выше) — «Мои брони».
         if type == "reservation" {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.myReservations)
-                }
-            }
+            return profileScreen(.myReservations, fromProfile: fromProfile)
         }
         if let id = orderId, id > 0 {
             return {
@@ -474,13 +452,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // А102: ответ поддержки с номером обращения — сразу его переписка (профиль →
         // SupportTicketView). Гость — профиль с «Войти», как у посылок (consumePushIntent).
         if let tid = ticketId(userInfo) {
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(.ticket(tid))
-                }
-            }
+            return profileScreen(.ticket(tid), fromProfile: fromProfile)
         }
         // П-21.1: кошелёк (screen=wallet) и ответ поддержки (type=support) — оба
         // раздела в профиле (А102: support без ticket_id — «Поддержка», как раньше).
@@ -490,13 +462,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // Волна 4313: сразу нужный раздел профиля (его открывает ProfileView).
             let part: ProfilePushIntent.Screen = screen == "wallet" ? .wallet
                 : (type == "support" ? .support : .bonuses)
-            return {
-                nav.revealForPush(closeAll: true) {
-                    DeepLinkRouter.shared.requestedTab = 0
-                    nav.profileOpen = true
-                    ProfilePushIntent.open(part)
-                }
-            }
+            return profileScreen(part, fromProfile: fromProfile)
         }
         // А516: «Мы скучали» / «Вас давно не было» (type=retention, и для шаблона
         // retention_30; в data только type) — главная. review_request несёт order_id —

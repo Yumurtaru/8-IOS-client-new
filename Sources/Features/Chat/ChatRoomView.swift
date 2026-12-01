@@ -255,10 +255,11 @@ struct ChatRoomView: View {
         }
     }
 
-    /// Почему к сообщению не перешли: старше загруженной истории или его нет (скрыто / удалено).
+    /// Почему к сообщению не перешли: старше загруженной истории (а она ещё есть) или его больше нет
+    /// (скрыто / удалено / старше N дней — история загружена до границы, has_more = false).
     private func missingHint(_ id: Int) -> String {
-        if id < (model.messages.first?.id ?? 0) { return "Сообщение далеко в истории" }
-        return "Сообщение недоступно"
+        if model.hasMore && id < (model.messages.first?.id ?? 0) { return "Сообщение далеко в истории" }
+        return "Сообщение больше недоступно"
     }
 
     /// «1 новое», «2 новых», «5 новых», «21 новое».
@@ -452,7 +453,11 @@ struct ChatRoomView: View {
     /// Время и ключ дня уже посчитаны при разборе (timeLabel / dayKey) — здесь только сравнение строк.
     private var rows: [CityChatRow] {
         var out: [CityChatRow] = []
-        if model.hasMore { out.append(.older) }
+        if model.hasMore {
+            out.append(.older)
+        } else if !model.messages.isEmpty, let note = ChatLogic.ageLimitNote(days: model.limits.visibleDays) {
+            out.append(.ageLimit(note))
+        }
         var prev: CityChatMessage?
         var prevDay = ""
         var forceFirst = true
@@ -683,6 +688,8 @@ struct ChatRoomView: View {
         switch row {
         case .older:
             olderRow
+        case .ageLimit(let note):
+            ageLimitRow(note)
         case .divider:
             dividerView
         case .date(_, let label):
@@ -722,6 +729,15 @@ struct ChatRoomView: View {
         }
         .onAppear { model.olderRowVisible = true; loadOlderIfAllowed() }
         .onDisappear { model.olderRowVisible = false }
+    }
+
+    /// Граница видимости: старше N дней сервер жителям не отдаёт — объясняем, почему лента дальше не листается.
+    private func ageLimitRow(_ note: String) -> some View {
+        Text(note)
+            .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
     }
 
     private func loadOlderIfAllowed() {

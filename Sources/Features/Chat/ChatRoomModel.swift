@@ -430,8 +430,10 @@ final class ChatRoomModel: ObservableObject {
 
     private func saveCache() {
         guard started, ownsSession else { return }
-        var list = messages
+        // Старше N дней в кэш не кладём (кроме закрепа): при следующем входе их не должно быть видно.
+        var list = ChatLogic.dropAged(messages, days: limits.visibleDays, keepId: room.pinned?.id)
         var more = hasMore
+        if list.count < messages.count { more = false }   // отбросили старые — дальше в прошлое грузить нечего
         if list.count > CityChatCache.keepMessages {
             list = Array(list.suffix(CityChatCache.keepMessages))
             more = true
@@ -459,6 +461,19 @@ final class ChatRoomModel: ObservableObject {
             if o.activePollMs > 0 { pollMs = o.activePollMs }
         } else if let o = overview {
             apply(o, fresh: false)
+        }
+        // Кэш мог пролежать до 10 минут: за это время сообщения у границы N дней могли устареть.
+        let kept = ChatLogic.dropAged(messages, days: limits.visibleDays, keepId: room.pinned?.id)
+        if kept.count < messages.count {
+            if kept.isEmpty {
+                // Всё устарело — показывать нечего: обычная загрузка истории (кэш-курсор не берём).
+                messages = []
+                cursor = 0
+                hasMore = false
+                return false
+            }
+            messages = kept
+            hasMore = false
         }
         dividerId = nil
         started = true
@@ -644,8 +659,13 @@ final class ChatRoomModel: ObservableObject {
             let h = try await ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: first)
             guard ep == epoch else { return }   // ответ прежнего аккаунта
             // Курсор из страниц истории НЕ берём — только из первой загрузки и updates.
-            messages = ChatLogic.upsert(messages, h.messages)
-            if hasMore != h.hasMore { hasMore = h.hasMore }
+            // Видны только последние N дней: страница пустая или со старыми (за границей) — дальше не грузим,
+            // иначе крутилка вверху спрашивала бы сервер снова и снова.
+            let page = ChatLogic.dropAged(h.messages, days: limits.visibleDays, keepId: room.pinned?.id)
+            let border = page.isEmpty || page.count < h.messages.count
+            messages = ChatLogic.upsert(messages, page)
+            let more = h.hasMore && !border
+            if hasMore != more { hasMore = more }
             if olderFailed { olderFailed = false }
             requestScroll("m\(first)", anchor: .top, animated: false, delay: 0.02)
         } catch is CancellationError {
