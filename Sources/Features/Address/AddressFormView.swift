@@ -396,8 +396,9 @@ struct AddressFormView: View {
             return
         }
         needHouse = false
-        // Улицу правят руками — прежняя точка (подсказки, места, карты, сохранённая) не этого адреса.
-        dropPoint()
+        // Улицу правят руками — точка подсказки или сохранённая больше не этого адреса.
+        // Точку с карты и «Моё местоположение» поставил сам человек — правка опечатки её не сбрасывает.
+        if source == .suggest || source == .saved { dropPoint() }
         let q = Self.trim(text)
         guard q.count >= 3 else {
             suggestions = []
@@ -415,11 +416,11 @@ struct AddressFormView: View {
         suggestTask = job
     }
 
-    /// П-92 №1: точка подсказки/места — точка конкретного дома. Вписали другой дом —
-    /// lat/lng = nil, и сервер найдёт точку по «город, улица, д N». Точку, уточнённую
-    /// на карте, правка дома не трогает: её поставил сам человек.
+    /// П-92 №1: точка подсказки (или сохранённая) — точка конкретного дома. Вписали другой
+    /// дом — lat/lng = nil, и сервер найдёт точку по «город, улица, д N». Точку с карты и
+    /// «Моё местоположение» правка дома не трогает: это место, где человек сам указал/стоит.
     private func houseEdited(_ v: String) {
-        guard source == .suggest || source == .location || source == .saved else { return }
+        guard source == .suggest || source == .saved else { return }
         guard let ph = pointHouse, !Self.norm(ph).isEmpty else { return }
         if Self.norm(v) != Self.norm(ph) { dropPoint() }
     }

@@ -124,8 +124,9 @@ final class Session: ObservableObject {
             CityChatCache.shared.clear()
             CityChatMuteStore.shared.resetMemory()   // П-93: беззвучные комнаты — только память; диск по uid (401 → вход того же человека)
             CityComposeDraftStore.clear()   // черновик записи «Мой город» — свой файл, не в кэше: стираем явно
-            // Последний использованный и выбранный адрес оформления — адреса прежнего человека.
-            AddressCheckoutMemo.clear()
+            // Выбранный в этом запуске адрес оформления — только память; последний использованный
+            // на диске привязан к uid (401 → вход того же человека получит его снова).
+            AddressCheckoutMemo.clearMemory()
             // Виджеты и Live Activity заказа прежнего аккаунта: раньше чистились только
             // вкладкой «Заказы» (создаётся лениво) — без её открытия оставались на экране блокировки.
             Task { @MainActor in OrderWidgetBridge.clear() }
@@ -137,6 +138,7 @@ final class Session: ObservableObject {
         }
         if wasLoggedIn && clearLocalData {
             CityChatMuteStore.clearAll()   // П-93: явный выход / удаление аккаунта — беззвучные комнаты и с диска
+            AddressCheckoutMemo.clear()    // явный выход / удаление аккаунта — последний адрес и с диска
             Task { @MainActor in
                 Cart.shared.clear()
                 // AT-7: неотвеченную бронь жилья прежнего аккаунта не повторяем.

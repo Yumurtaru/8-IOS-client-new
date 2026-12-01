@@ -270,9 +270,16 @@ enum AddressCheckoutMemo {
         return nil
     }
 
-    static func clear() {
+    /// Обычный выход / 401: только выбор этого запуска. Последний адрес на диске
+    /// привязан к id пользователя — тот же человек после входа получит его снова.
+    static func clearMemory() {
         pickedId = nil
         pickedEpoch = -1
+    }
+
+    /// Явный выход с очисткой данных / удаление аккаунта: и диск.
+    static func clear() {
+        clearMemory()
         UserDefaults.standard.removeObject(forKey: lastKey)
     }
 }
