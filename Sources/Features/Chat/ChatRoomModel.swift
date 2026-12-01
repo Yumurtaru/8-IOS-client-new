@@ -5,8 +5,10 @@ import Combine
 // Сеть — ChatAPI; чистая логика (upsert, разделитель «Новые») — ChatLogic в Net/ChatModels.swift.
 
 extension Notification.Name {
-    /// Push chat_reply, когда эта комната уже открыта: объект — id сообщения.
+    /// Push chat_reply, когда эта комната уже открыта: объект — [String: Int] с ключами room, city, mid (старый формат — просто id сообщения).
     static let ymChatPushed = Notification.Name("ym.chatPushed")
+    /// Неотправленный текст закрывающейся модели комнаты → открытому экрану той же комнаты: [String: Any] room, city, text.
+    static let ymChatRestoreText = Notification.Name("ym.chatRestoreText")
 }
 
 /// Какая комната сейчас на экране (push по ней не кладёт второй экран).
@@ -100,6 +102,8 @@ final class ChatRoomModel: ObservableObject {
     @Published private(set) var offline = false
     /// Подгрузка истории не удалась: вверху ленты «Повторить» (retryOlder). Успешный опрос повторяет сам.
     @Published private(set) var olderFailed = false
+    /// Overview не загрузился (и в кэше его нет): вместо «Загрузка…» внизу — «Не удалось загрузить чат» + «Повторить».
+    @Published private(set) var overviewFailed = false
 
     // Хранилища счётчиков: присваиваем только при изменении, иначе каждый onAppear будит весь экран.
     @Published private var onlineValue = 0
@@ -132,6 +136,16 @@ final class ChatRoomModel: ObservableObject {
     private var screenOn = false
     /// Эхо своих сообщений, спрятанное, пока шла отправка с тем же текстом (см. hideOwnEchoes).
     private var hiddenEchoes: [CityChatMessage] = []
+    /// Эпоха аккаунта (Session.accountEpoch) на момент создания / последнего сброса модели.
+    private var epoch = 0
+    /// Экран комнаты сейчас показан (onAppear..onDisappear). Не путать с screenOn: опрос гаснет и в фоне.
+    var visible = false
+    /// Неотправленное из прошлого запуска уже поднято из UserDefaults.
+    private var outboxRestored = false
+    /// Когда экран ушёл в фон (опрос остановлен, а экран остался): по возврату — «Новые сообщения».
+    private var backgroundedAt: Date?
+    /// Первый опрос после долгого фона: чужие новые — под разделитель, без автопрокрутки.
+    private var resumeFresh = false
 
     // Адаптивный опрос.
     private var emptyStreak = 0
@@ -155,7 +169,10 @@ final class ChatRoomModel: ObservableObject {
     private var deleting = Set<Int>()
     private var committingEdit = false
 
-    init(roomId: Int, room: ChatRoom?, overview: ChatOverview?, cityId: Int?, focusMessageId: Int?) {
+    /// overviewFetchedAt — когда переданный overview получен с сервера (из кэша — .distantPast / nil):
+    /// от этого считается «устарел» (mute, правила, лимиты), а не от момента входа в комнату.
+    init(roomId: Int, room: ChatRoom?, overview: ChatOverview?, cityId: Int?, focusMessageId: Int?,
+         overviewFetchedAt: Date? = nil) {
         self.roomId = roomId
         var r = room ?? ChatRoom()
         if room == nil { r.id = roomId; r.title = "Чат" }
@@ -166,7 +183,8 @@ final class ChatRoomModel: ObservableObject {
         self.onlineValue = r.online
         self.focusId = (focusMessageId ?? 0) > 0 ? focusMessageId : nil
         self.cacheCityKey = knownCity ?? Session.shared.cityId ?? 0
-        if let o = overview { pollMs = o.activePollMs } else { overviewAt = Date.distantPast }
+        if let o = overview { pollMs = o.activePollMs; overviewAt = overviewFetchedAt ?? Date.distantPast } else { overviewAt = Date.distantPast }
+        epoch = Session.shared.accountEpoch
         composer.configure(roomId: roomId, cityKey: cacheCityKey)
         composer.objectWillChange
             .sink { [weak self] _ in
@@ -184,7 +202,68 @@ final class ChatRoomModel: ObservableObject {
     }
 
     /// Аккаунт тот же, что при создании модели, и вход не потерян.
-    private var ownsSession: Bool { !signedOut && Session.shared.isLoggedIn }
+    private var ownsSession: Bool { !signedOut && Session.shared.isLoggedIn && Session.shared.accountEpoch == epoch }
+
+    /// Сменился аккаунт (выход / вход другого) с тех пор, как модель создана или сброшена: чужое состояние
+    /// (черновик, «свои» сообщения, правила, курсор) выбрасываем целиком. true — сброс был, экрану перезапустить загрузку.
+    @discardableResult
+    func syncAccount() -> Bool {
+        let cur = Session.shared.accountEpoch
+        guard cur != epoch else { return false }
+        epoch = cur
+        signedOut = !Session.shared.isLoggedIn
+        readTask?.cancel(); readTask = nil
+        cooldownTask?.cancel(); cooldownTask = nil
+        overviewTask?.cancel(); overviewTask = nil
+        drainTask?.cancel(); drainTask = nil
+        stopRealtime()
+        readSleeping = false
+        messages = []
+        outbox = []
+        hiddenEchoes = []
+        overview = nil
+        hasMore = false
+        loading = true
+        loadingOlder = false
+        error = nil
+        fatal = nil
+        dividerId = nil
+        toast = nil
+        sheet = nil
+        scrollTo = nil
+        olderEnabled = false
+        deleteTarget = nil
+        blockTarget = nil
+        offline = false
+        olderFailed = false
+        overviewFailed = false
+        atBottom = true
+        newBelow = 0
+        started = false
+        cursor = 0
+        pollFromServer = false
+        polling = false
+        lastReadSent = 0
+        maxSeen = 0
+        sendingRead = false
+        focusDone = true
+        emptyStreak = 0
+        errorStreak = 0
+        retryAfterMs = 0
+        needFirstDelay = false
+        wakeRequested = false
+        listShown = false
+        pendingOlderCheck = false
+        reactionBusy = []
+        deleting = []
+        committingEdit = false
+        outboxRestored = false
+        backgroundedAt = nil
+        resumeFresh = false
+        overviewAt = Date.distantPast
+        composer.resetForAccount(roomId: roomId, cityKey: cacheCityKey)
+        return true
+    }
 
     // MARK: Производные и прокси
 
@@ -317,7 +396,7 @@ final class ChatRoomModel: ObservableObject {
             if o.cityId > 0 { cityId = o.cityId }
             if o.activePollMs > 0 { pollMs = o.activePollMs }
         } else if let o = overview {
-            apply(o)
+            apply(o, fresh: false)
         }
         dividerId = nil
         started = true
@@ -327,8 +406,11 @@ final class ChatRoomModel: ObservableObject {
 
     // MARK: Загрузка
 
-    private func apply(_ o: ChatOverview) {
+    /// fresh: false — overview из кэша / переданный экраном: время «получен» не обновляем (иначе mute, правила
+    /// и лимиты считались бы свежими ещё 2 минуты) и кэш не перештамповываем.
+    private func apply(_ o: ChatOverview, fresh: Bool = true) {
         overview = o
+        if overviewFailed { overviewFailed = false }
         if o.cityId > 0 && cityId != o.cityId { cityId = o.cityId }
         // Интервал из updates точнее; из overview берём, пока updates ещё не отвечал.
         if !pollFromServer && o.activePollMs > 0 { pollMs = o.activePollMs }
@@ -336,8 +418,10 @@ final class ChatRoomModel: ObservableObject {
             setRoom(r)
             setOnline(r.online)
         }
-        overviewAt = Date()
-        if ownsSession { CityChatCache.shared.putOverview(o) }
+        if fresh {
+            overviewAt = Date()
+            if ownsSession { CityChatCache.shared.putOverview(o) }
+        }
         if ChatLive.roomId == roomId, o.cityId > 0 { ChatLive.cityId = o.cityId }
     }
 
@@ -345,6 +429,9 @@ final class ChatRoomModel: ObservableObject {
     /// Иначе overview (если не передан) и история — параллельно.
     func start() async {
         error = nil
+        overviewFailed = false
+        restoreOutboxFromStore()
+        let ep = epoch
         if restoreFromCache() {
             await finishRestore()
             return
@@ -353,29 +440,35 @@ final class ChatRoomModel: ObservableObject {
         do {
             let h: ChatHistory
             if let o = overview {
-                apply(o)
+                apply(o, fresh: false)
                 h = try await ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: 0)
             } else if let c = CityChatCache.shared.overview(for: cityId ?? Session.shared.cityId, maxAge: 600) {
                 // Правила и лимиты из кэша — сразу; свежие подтянутся в фоне.
-                apply(c)
+                apply(c, fresh: false)
                 spawnOverviewRefresh()
                 h = try await ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: 0)
             } else {
                 async let ov = ChatAPI.overview(cityId: cityId)
                 async let hi = ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: 0)
                 let pair = try await (ov, hi)
+                guard ep == epoch else { return }   // за время запроса сменился аккаунт
                 apply(pair.0)
                 h = pair.1
             }
+            guard ep == epoch else { return }
             applyFirstPage(h)
             await initialScroll()
         } catch is CancellationError {
             return
         } catch let e as CityError {
+            guard ep == epoch else { return }
             loading = false
+            if overview == nil { overviewFailed = true }
             if e.isFeatureDisabled || e.code == "room_not_found" || e.needsLogin { fatal = e.message } else { error = e.message }
         } catch {
+            guard ep == epoch else { return }
             loading = false
+            if overview == nil { overviewFailed = true }
             self.error = CityAPI.message(error)
         }
     }
@@ -467,9 +560,11 @@ final class ChatRoomModel: ObservableObject {
     func loadOlder() async {
         guard started, hasMore, !loadingOlder, let first = messages.first?.id else { return }
         loadingOlder = true
-        defer { loadingOlder = false }
+        let ep = epoch
+        defer { if ep == epoch { loadingOlder = false } }   // после смены аккаунта флаг уже сброшен syncAccount
         do {
             let h = try await ChatAPI.history(roomId: roomId, cityId: cityId, beforeId: first)
+            guard ep == epoch else { return }   // ответ прежнего аккаунта
             // Курсор из страниц истории НЕ берём — только из первой загрузки и updates.
             messages = ChatLogic.upsert(messages, h.messages)
             if hasMore != h.hasMore { hasMore = h.hasMore }
@@ -478,6 +573,7 @@ final class ChatRoomModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            guard ep == epoch else { return }
             // Тост — только при первой неудаче: автоповтор после опроса не должен сыпать им каждые 3 с.
             let firstFail = !olderFailed
             olderFailed = true
@@ -553,8 +649,20 @@ final class ChatRoomModel: ObservableObject {
     }
 
     private func fetchOverview() async {
-        overviewAt = Date()   // и при неудаче: повтор не раньше, чем через 120 с
-        guard let o = try? await ChatAPI.overview(cityId: cityId) else { return }
+        let ep = epoch
+        // Есть что показывать — при неудаче повтор не раньше, чем через 120 с. Нет overview совсем —
+        // без паузы (иначе полки «Не удалось загрузить» + «Повторить» молчали бы две минуты).
+        if overview != nil {
+            overviewAt = Date()
+        } else if overviewFailed {
+            overviewFailed = false
+        }
+        let got = try? await ChatAPI.overview(cityId: cityId)
+        guard ep == epoch else { return }
+        guard let o = got else {
+            if overview == nil && !Task.isCancelled { overviewFailed = true }
+            return
+        }
         apply(o)
     }
 
@@ -572,16 +680,24 @@ final class ChatRoomModel: ObservableObject {
         guard started else { return }
         emptyStreak = 0
         screenOn = true
+        // Вернулись с экрана «в фоне» (опрос стоял, экран остался): долгий фон — чужие новые под разделитель.
+        var resumed = false
+        if let t = backgroundedAt { resumed = Date().timeIntervalSince(t) >= 10 }
+        backgroundedAt = nil
+        resumeFresh = resumed
         startRealtime()
         defer {
             screenOn = false
+            resumeFresh = false
             stopRealtime()
             flushReadCore()
             composer.persistDraftNow()
             saveCache()
-            // Экран закрыт (onDisappear уже снял ChatLive): неотправленное - в черновик комнаты.
+            // Экран закрыт (onDisappear уже отработал): неотправленное - в черновик комнаты.
             // Иначе (перезапуск задачи / фон) это сделает flushRead из onDisappear, если он будет.
-            if ChatLive.roomId != roomId { parkOutbox() }
+            if !visible { parkOutbox() } else { backgroundedAt = Date() }
+            // Неотправленное переживёт и выгрузку приложения из памяти в фоне.
+            syncOutboxStore()
         }
         // Сразу после истории updates не нужен — первый круг с паузой.
         if needFirstDelay {
@@ -597,6 +713,7 @@ final class ChatRoomModel: ObservableObject {
             startRealtime()
             if Date().timeIntervalSince(overviewAt) > 120 { spawnOverviewRefresh() }
             let outcome = await pollStep()
+            resumeFresh = false
             var again = false
             switch outcome {
             case .data(let n):
@@ -631,9 +748,11 @@ final class ChatRoomModel: ObservableObject {
         guard started, !polling else { return .skipped }
         polling = true
         lastPollAt = Date()
+        let ep = epoch
         defer { polling = false }
         do {
             let u = try await ChatAPI.updates(roomId: roomId, cityId: cityId, cursor: cursor)
+            guard ep == epoch else { return .skipped }   // ответ прежнего аккаунта
             cursor = max(cursor, u.cursor)
             if u.pollMs > 0 { pollMs = u.pollMs; pollFromServer = true }
             setOnline(u.online)
@@ -644,7 +763,7 @@ final class ChatRoomModel: ObservableObject {
         } catch is CancellationError {
             return .skipped
         } catch let e as CityError {
-            if Task.isCancelled { return .skipped }
+            if Task.isCancelled || ep != epoch { return .skipped }
             if e.isFeatureDisabled || e.code == "room_not_found" || e.needsLogin {
                 fatal = e.message
                 return .failed
@@ -653,7 +772,7 @@ final class ChatRoomModel: ObservableObject {
             return .failed
         } catch {
             // Сеть мигнула — следующий круг опроса повторит с тем же курсором.
-            if Task.isCancelled { return .skipped }
+            if Task.isCancelled || ep != epoch { return .skipped }
             noteFailure(retryAfter: 0)
             return .failed
         }
@@ -765,7 +884,12 @@ final class ChatRoomModel: ObservableObject {
             !oldIds.contains($0.id) && !$0.isGone && !$0.mine
                 && !ChatLogic.isStaleOutsideWindow(before, $0, hasMore: more)
         }
-        if was {
+        if resumeFresh, let firstNew = fresh.min(by: { $0.id < $1.id }) {
+            // Вернулись из фона: разделитель на первое чужое и без автопрокрутки (читатель сам решит, куда).
+            resumeFresh = false
+            dividerId = firstNew.id
+            newBelow += fresh.count
+        } else if was {
             if !fresh.isEmpty { scrollToBottom() }
         } else if !fresh.isEmpty {
             newBelow += fresh.count
@@ -828,8 +952,12 @@ final class ChatRoomModel: ObservableObject {
         let target = maxSeen
         guard target > lastReadSent, !sendingRead else { return }
         sendingRead = true
+        let ep = epoch
         var ok = false
-        if let unread = try? await ChatAPI.markRead(roomId: roomId, cityId: cityId, lastId: target) {
+        let res = try? await ChatAPI.markRead(roomId: roomId, cityId: cityId, lastId: target)
+        // Аккаунт сменился: syncAccount уже сбросил sendingRead/lastReadSent — чужой ответ не применяем.
+        guard ep == epoch else { return }
+        if let unread = res {
             lastReadSent = max(lastReadSent, target)
             setUnread(unread)
             ok = true
@@ -847,7 +975,8 @@ final class ChatRoomModel: ObservableObject {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // Проверка cooldown — только для новых сообщений, не для правки.
         let isEdit = editing != nil
-        guard !t.isEmpty, isEdit || cooldown == 0, ChatLogic.textLength(t) <= limits.textMax else { return }
+        guard !t.isEmpty, isEdit || cooldown == 0, ChatLogic.textLength(t) <= limits.textMax,
+              CityChatComposerModel.lineCount(t) <= CityChatComposerModel.maxLines else { return }
         noteActivity()
         if let e = editing {
             commitEdit(e, text: t)
@@ -868,6 +997,7 @@ final class ChatRoomModel: ObservableObject {
             outbox.append(o)
             startDrain()
         }
+        syncOutboxStore()
         scrollToBottom()
     }
 
@@ -882,6 +1012,7 @@ final class ChatRoomModel: ObservableObject {
         outbox.removeAll { $0.clientId == clientId }
         flushEchoes(forText: o.text)
         restoreToComposer(o)
+        syncOutboxStore()
     }
 
     private func setState(_ clientId: String, _ s: ChatOutgoing.Phase) {
@@ -897,6 +1028,13 @@ final class ChatRoomModel: ObservableObject {
 
     /// Вернуть текст неотправленного в поле: ДОПИСАТЬ к набранному (не терять и не затирать), вернуть ответ.
     /// Идёт правка — в savedDraft (после неё он вернётся в поле).
+    /// Текст из другой (закрывающейся) модели той же комнаты: дописать к черновику этого экрана.
+    func restoreText(_ text: String) {
+        guard !text.isEmpty, ownsSession else { return }
+        restoreToComposer(ChatOutgoing(clientId: "restore", text: text, replyToId: nil, replyAuthor: nil))
+        composer.persistDraftNow()
+    }
+
     private func restoreToComposer(_ o: ChatOutgoing) {
         var reply: CityChatMessage?
         if let rid = o.replyToId { reply = messages.first(where: { $0.id == rid && !$0.isGone }) }
@@ -916,14 +1054,70 @@ final class ChatRoomModel: ObservableObject {
         outbox.removeAll { $0.state == .failed || $0.state == .waitingRules }
         for o in parked {
             flushEchoes(forText: o.text)
-            restoreToComposer(o)
+            if visible {
+                restoreToComposer(o)
+            } else {
+                // Экран уже закрыт (возможно, комнату открыли заново новой моделью со своим черновиком):
+                // дописываем к тому, что лежит в UserDefaults, а не затираем его своим.
+                // Комната уже открыта другой моделью — её persistDraftNow затёрла бы дописанное в UserDefaults:
+                // передаём текст открытому экрану, он допишет к своему полю.
+                if ChatLive.isLive(roomId: roomId, cityId: cacheCityKey) {
+                    let info: [String: Any] = ["room": roomId, "city": cacheCityKey, "text": o.text]
+                    NotificationCenter.default.post(name: .ymChatRestoreText, object: info)
+                } else {
+                    composer.appendToStoredDraft(o.text)
+                }
+            }
         }
-        composer.persistDraftNow()
+        if visible { composer.persistDraftNow() }
+        syncOutboxStore()
     }
 
     private func parkOutboxIfLeft() {
-        guard !screenOn, ChatLive.roomId != roomId else { return }
+        // Не ChatLive: при повторном входе ChatLive уже указывает на НОВУЮ модель той же комнаты,
+        // и старая (ещё досылающая POST) не парковала бы упавшее. Смотрим, на экране ли именно эта модель.
+        guard !screenOn, !visible else { return }
         parkOutbox()
+    }
+
+    // MARK: Неотправленное переживает выгрузку приложения
+
+    private var outboxStoreKey: String { "\(CityChatCache.outboxPrefix)\(roomId).\(cacheCityKey)" }
+
+    /// «Не отправлено» / «Ждёт правил» — в UserDefaults (с clientId: повтор после запуска не создаст дубль на сервере).
+    /// Пусто — ключ убираем. Пока прежнее не поднято (outboxRestored), не пишем: не затереть сохранённое.
+    private func syncOutboxStore() {
+        guard outboxRestored, ownsSession else { return }
+        let pending = outbox.filter { $0.state == .failed || $0.state == .waitingRules }
+        if pending.isEmpty {
+            // Не на экране, а комнату уже держит другая модель — общий ключ принадлежит ей.
+            if !visible && ChatLive.isLive(roomId: roomId, cityId: cacheCityKey) { return }
+            UserDefaults.standard.removeObject(forKey: outboxStoreKey)
+            return
+        }
+        var arr: [[String: Any]] = []
+        for o in pending {
+            var d: [String: Any] = ["c": o.clientId, "t": o.text]
+            if let r = o.replyToId { d["r"] = r }
+            if let a = o.replyAuthor { d["a"] = a }
+            arr.append(d)
+        }
+        UserDefaults.standard.set(arr, forKey: outboxStoreKey)
+    }
+
+    /// Старт: поднять неотправленное прошлого запуска как «Не отправлено» (Повторить / Убрать).
+    private func restoreOutboxFromStore() {
+        guard !outboxRestored else { return }
+        outboxRestored = true
+        guard ownsSession,
+              let arr = UserDefaults.standard.array(forKey: outboxStoreKey) as? [[String: Any]] else { return }
+        for d in arr {
+            guard let c = d["c"] as? String, let t = d["t"] as? String, !t.isEmpty,
+                  !outbox.contains(where: { $0.clientId == c }) else { continue }
+            var o = ChatOutgoing(clientId: c, text: t, replyToId: d["r"] as? Int, replyAuthor: d["a"] as? String)
+            o.state = .failed
+            outbox.append(o)
+        }
     }
 
     // MARK: Очередь отправки
@@ -943,6 +1137,10 @@ final class ChatRoomModel: ObservableObject {
     /// по порядку окончания проверки — «спасибо» обгоняло бы вопрос. Сбой — упавшее и всё за ним «Не отправлено».
     private func drain() async {
         while let next = outbox.first(where: { $0.state == .sending }) {
+            if Task.isCancelled { return }   // сброс модели при смене аккаунта
+            // Медленный режим: после успешной отправки ждём конца паузы, а не ловим 429 и не возвращаем текст в поле.
+            await waitCooldown()
+            if Task.isCancelled { return }
             let r = await deliver(next.clientId)
             if r == .failed {
                 for i in outbox.indices where outbox[i].state == .sending { outbox[i].state = .failed }
@@ -952,14 +1150,26 @@ final class ChatRoomModel: ObservableObject {
         }
         // Между последней проверкой и этим присваиванием нет await — новая отправка не потеряется.
         drainTask = nil
+        syncOutboxStore()
         parkOutboxIfLeft()
+    }
+
+    /// Ждёт, пока composer.cooldown дойдёт до 0 (не дольше ~5 минут). Отмена задачи — выходим сразу.
+    private func waitCooldown() async {
+        var n = 0
+        while composer.cooldown > 0 && n < 1200 && !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            n += 1
+        }
     }
 
     /// Отправка с ТЕМ ЖЕ client_id при любом повторе (обрыв сети, правила приняты).
     private func deliver(_ clientId: String) async -> SendResult {
         guard let o = outbox.first(where: { $0.clientId == clientId }) else { return .rejected }
+        let ep = epoch
         do {
             let m = try await ChatAPI.send(roomId: roomId, cityId: cityId, text: o.text, replyToId: o.replyToId, clientId: clientId)
+            guard ep == epoch else { return .rejected }   // аккаунт сменился: чужое сообщение в новую ленту не кладём
             outbox.removeAll { $0.clientId == clientId }
             hiddenEchoes.removeAll { $0.id == m.id }
             flushEchoes(forText: o.text, except: m.id)
@@ -969,8 +1179,10 @@ final class ChatRoomModel: ObservableObject {
             if !isAdmin && room.slowModeSec > 0 { startCooldown(room.slowModeSec) }
             return .sent
         } catch let e as CityError {
+            guard ep == epoch else { return .rejected }
             return handleSendError(e, o)
         } catch {
+            guard ep == epoch else { return .rejected }
             return failOrConfirm(o)
         }
     }
@@ -1068,7 +1280,7 @@ final class ChatRoomModel: ObservableObject {
     /// false — править нельзя (писать нельзя / окно правки вышло, тогда toast): экран ничего не меняет.
     @discardableResult
     func startEdit(_ m: CityChatMessage) -> Bool {
-        guard composerBlockText == nil else { return false }
+        guard composerBlockText == nil, !committingEdit else { return false }   // идёт сохранение прежней правки
         guard canEditNow(m) else {
             toast = "Время на правку вышло"
             return false
@@ -1102,16 +1314,24 @@ final class ChatRoomModel: ObservableObject {
     private func commitEdit(_ m: CityChatMessage, text: String) {
         guard !committingEdit else { return }
         committingEdit = true
+        composer.savingEdit = true   // «✕» в плашке правки гасим, пока идёт PATCH
+        let ep = epoch
         Task {
-            defer { committingEdit = false }
+            defer {
+                if ep == epoch { committingEdit = false; composer.savingEdit = false }
+            }
             do {
                 let upd = try await ChatAPI.edit(id: m.id, text: text)
+                guard ep == epoch else { return }
                 messages = ChatLogic.upsert(messages, [upd])
-                finishEdit()
+                // Идёт именно эта правка — закрываем; иначе (на случай гонки) не трогаем чужое поле.
+                if composer.editing?.id == m.id { finishEdit() }
             } catch let e as CityError {
+                guard ep == epoch else { return }
                 toast = e.message
-                if e.code == "edit_window_closed" { cancelEdit() }
+                if e.code == "edit_window_closed", composer.editing?.id == m.id { cancelEdit() }
             } catch {
+                guard ep == epoch else { return }
                 toast = CityAPI.message(error)
             }
         }
@@ -1120,7 +1340,7 @@ final class ChatRoomModel: ObservableObject {
     /// false — писать нельзя (rules_not_accepted не запрет: правила покажутся при отправке).
     @discardableResult
     func startReply(_ m: CityChatMessage) -> Bool {
-        guard composerBlockText == nil else { return false }
+        guard composerBlockText == nil, !committingEdit else { return false }
         if composer.editing != nil { finishEdit() }
         composer.replyTo = m
         return true

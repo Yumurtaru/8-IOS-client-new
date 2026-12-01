@@ -14,6 +14,20 @@ final class CityChatComposerModel: ObservableObject {
     }
     @Published var editing: CityChatMessage?
     @Published private(set) var cooldown = 0
+    /// Идёт сохранение правки (PATCH): «✕» в плашке и кнопка отправки отключены, чтобы ответ не затёр набранное.
+    @Published var savingEdit = false
+
+    /// Сервер не принимает больше 15 строк (после схлопывания пустых).
+    nonisolated static let maxLines = 15
+
+    /// Строк после схлопывания пустых (3+ переносов подряд сервер сводит к двум); пусто — 0.
+    nonisolated static func lineCount(_ draft: String) -> Int {
+        guard draft.contains("\n") else { return draft.isEmpty ? 0 : 1 }
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return t.isEmpty ? 0 : t.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
 
     /// Черновик, который был в поле до начала правки (вернуть при отмене / после сохранения).
     var savedDraft: String?
@@ -39,6 +53,30 @@ final class CityChatComposerModel: ObservableObject {
         pendingReplyId = UserDefaults.standard.integer(forKey: rk)
         draftKey = dk
         replyKey = rk
+    }
+
+    /// Сменился аккаунт: поле, ответ, правка и пауза прежнего человека — долой; черновик нового читаем заново.
+    func resetForAccount(roomId: Int, cityKey: Int) {
+        saveTask?.cancel()
+        saveTask = nil
+        draftKey = nil   // пока чистим — в UserDefaults ничего не пишем
+        replyKey = nil
+        editing = nil
+        savedDraft = nil
+        savedReply = nil
+        replyTo = nil
+        draft = ""
+        pendingReplyId = 0
+        savingEdit = false
+        cooldown = 0
+        configure(roomId: roomId, cityKey: cityKey)
+    }
+
+    /// Дописать текст к черновику, который лежит в UserDefaults (экран закрыт, модель уже не владеет полем).
+    func appendToStoredDraft(_ text: String) {
+        guard let k = draftKey, mayPersist, !text.isEmpty else { return }
+        let cur = UserDefaults.standard.string(forKey: k) ?? ""
+        UserDefaults.standard.set(cur.isEmpty ? text : "\(cur)\n\(text)", forKey: k)
     }
 
     /// Ответ из прошлого запуска: найден среди загруженных — ставим, нет — забываем.

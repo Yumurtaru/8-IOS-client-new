@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 // «Чат города» (А5459): комната — пузыри, ответы, реакции, закреп, «Новые сообщения», композер.
 // Опрос updates — .task(id: active): отменяется при уходе с экрана и когда приложение не на переднем плане.
@@ -42,9 +43,11 @@ struct ChatRoomView: View {
 
     private let initialFocus: Int?
 
-    init(roomId: Int, room: ChatRoom? = nil, overview: ChatOverview? = nil, cityId: Int? = nil, focusMessageId: Int? = nil) {
+    init(roomId: Int, room: ChatRoom? = nil, overview: ChatOverview? = nil, cityId: Int? = nil, focusMessageId: Int? = nil,
+         overviewFetchedAt: Date? = nil) {
         _model = StateObject(wrappedValue: ChatRoomModel(roomId: roomId, room: room, overview: overview,
-                                                         cityId: cityId, focusMessageId: focusMessageId))
+                                                         cityId: cityId, focusMessageId: focusMessageId,
+                                                         overviewFetchedAt: overviewFetchedAt))
         initialFocus = (focusMessageId ?? 0) > 0 ? focusMessageId : nil
         let unread = room?.unread ?? overview?.rooms.first(where: { $0.id == roomId })?.unread ?? 0
         _entryUnread = State(initialValue: unread)
@@ -70,6 +73,8 @@ struct ChatRoomView: View {
         .onAppear { screenAppeared() }
         .onDisappear { screenDisappeared() }
         .onReceive(NotificationCenter.default.publisher(for: .ymChatPushed)) { note in handlePush(note) }
+        .onReceive(NotificationCenter.default.publisher(for: .ymChatRestoreText)) { note in handleRestoreText(note) }
+        .onReceive(Session.shared.$accountEpoch.dropFirst()) { _ in accountChanged() }
         .sheet(item: $model.sheet, onDismiss: { model.rulesDismissed() }) { s in
             sheetContent(s)
         }
@@ -96,21 +101,66 @@ struct ChatRoomView: View {
         ChatLive.setLive(roomId: model.roomId, cityId: model.cityId)
         // Поле ввода смотрит на composer напрямую — модель комнаты (и лента) больше не будится набором текста.
         model.forwardComposerChanges = false
+        model.visible = true
     }
 
     private func screenDisappeared() {
+        model.visible = false
         if ChatLive.roomId == model.roomId { ChatLive.roomId = nil }
         model.flushRead()
     }
 
+    /// Push по открытой комнате: [room, city, mid]. Чужая комната / чужой город (комнаты без города общие) — игнор.
+    /// Старый формат (просто id сообщения) тоже принимаем.
     private func handlePush(_ note: Notification) {
-        guard let id = note.object as? Int else { return }
+        var id = 0
+        if let d = note.object as? [String: Int] {
+            guard (d["room"] ?? 0) == model.roomId else { return }
+            let c = d["city"] ?? 0
+            if c > 0, let mine = model.cityId, mine > 0, mine != c { return }
+            id = d["mid"] ?? 0
+        } else if let i = note.object as? Int {
+            id = i
+        }
+        guard id > 0 else { return }
         // Push: сообщения нет в загруженном — идём вниз (оно новее), а не стоим на месте.
         Task { await showFocus(id, scroll: true, fromPush: true) }
     }
 
+    /// Неотправленное из закрывшейся модели этой же комнаты: дописываем к полю ввода открытого экрана.
+    private func handleRestoreText(_ note: Notification) {
+        guard model.visible, let d = note.object as? [String: Any],
+              let room = d["room"] as? Int, room == model.roomId,
+              let text = d["text"] as? String else { return }
+        let c = (d["city"] as? Int) ?? 0
+        if c > 0, let mine = model.cityId, mine > 0, mine != c { return }
+        model.restoreText(text)
+    }
+
+    /// Вышли / вошли другим человеком, пока экран жив: прежнее состояние сброшено — грузим заново
+    /// (после «Войти» на «нужен вход» это и есть автоповтор). Откладываем на такт: Published отдаёт значение до записи.
+    private func accountChanged() {
+        DispatchQueue.main.async { applyAccountChange() }
+    }
+
+    private func applyAccountChange() {
+        guard model.syncAccount() else { return }
+        resetViewState()
+        runId += 1
+    }
+
+    private func resetViewState() {
+        scrolled = false
+        highlightId = nil
+        hint = nil
+        blockedId = nil
+        entryUnread = 0
+        didInitialFocus = true
+    }
+
     private func run() async {
         guard active else { return }
+        if model.syncAccount() { resetViewState() }
         if !model.started { await model.start() } else { await model.reloadOverview() }
         await initialFocusHighlight()
         await model.pollLoop()
@@ -374,6 +424,15 @@ struct ChatRoomView: View {
             )
     }
 
+    /// «Повторить» под лентой: история уже есть — только перечитать overview; иначе перезапуск загрузки.
+    private func retryOverview() {
+        if model.started {
+            Task { await model.reloadOverview(force: true) }
+        } else {
+            runId += 1
+        }
+    }
+
     private func retryFatal() {
         model.fatal = nil
         runId += 1
@@ -573,11 +632,12 @@ struct ChatRoomView: View {
     private var composerSection: some View {
         if model.fatal != nil {
             EmptyView()
-        } else if model.overview == nil && !model.loading {
-            // Обзор не пришёл (ошибка сети): не вечное «Загрузка…», а повтор.
+        } else if model.overview == nil && !model.loading && model.overviewFailed {
+            // Обзор не пришёл (ошибка сети): не вечное «Загрузка…», а повтор. Только после настоящей неудачи
+            // запроса: вход из кэша без overview не должен мигать ошибкой, пока запрос ещё идёт.
             HStack(spacing: 10) {
                 Text("Не удалось загрузить чат").font(YMFont.body).foregroundStyle(YMColor.muted)
-                Button("Повторить") { runId += 1 }
+                Button("Повторить") { retryOverview() }
                     .font(YMFont.body).foregroundStyle(YMColor.accent)
             }
             .frame(maxWidth: .infinity)

@@ -25,6 +25,8 @@ struct ChatRoomsView: View {
     @State private var error: String?
     @State private var openRoom: ChatRoom?
     @State private var sheet: ChatRoomsSheet?
+    /// Когда overview получен с сервера (из кэша — .distantPast): комната считает «устарел» от этого момента.
+    @State private var overviewFetchedAt = Date.distantPast
 
     /// Прошлый overview из кэша в памяти — список комнат виден сразу, свежий подтянется в фоне.
     init() {
@@ -33,7 +35,7 @@ struct ChatRoomsView: View {
         _loading = State(initialValue: cached == nil)
     }
 
-    private var taskKey: String { "\(session.isLoggedIn)|\(scenePhase == .active)" }
+    private var taskKey: String { "\(session.isLoggedIn)|\(scenePhase == .active)|\(session.accountEpoch)" }
 
     var body: some View {
         ScrollView {
@@ -65,13 +67,15 @@ struct ChatRoomsView: View {
         .refreshable { await load(silent: true) }
         .task(id: taskKey) { await run() }
         .onAppear { syncUnreadFromCache() }
+        .onChange(of: session.accountEpoch) { _ in forgetAccount() }
         .sheet(item: $sheet) { s in sheetContent(s) }
         .navigationDestination(isPresented: Binding(
             get: { openRoom != nil },
             set: { if !$0 { openRoom = nil } }
         )) {
             if let r = openRoom {
-                ChatRoomView(roomId: r.id, room: r, overview: overview, cityId: overview?.cityId ?? session.cityId)
+                ChatRoomView(roomId: r.id, room: r, overview: overview, cityId: overview?.cityId ?? session.cityId,
+                             overviewFetchedAt: overviewFetchedAt)
             }
         }
     }
@@ -120,6 +124,7 @@ struct ChatRoomsView: View {
         do {
             let o = try await ChatAPI.overview(cityId: session.cityId)
             overview = o
+            overviewFetchedAt = Date()
             CityChatCache.shared.putOverview(o)
             error = nil
         } catch is CancellationError {
@@ -128,6 +133,15 @@ struct ChatRoomsView: View {
             if !silent || overview == nil { self.error = CityAPI.message(error) }
         }
         loading = false
+    }
+
+    /// Вышли / вошли другим человеком: список комнат, правила и «свои» флаги прежнего аккаунта не показываем.
+    private func forgetAccount() {
+        overview = nil
+        overviewFetchedAt = Date.distantPast
+        error = nil
+        loading = true
+        sheet = nil
     }
 
     /// Вернулись из комнаты: счётчики непрочитанного там уже обновились (markRead) — берём их из кэша.

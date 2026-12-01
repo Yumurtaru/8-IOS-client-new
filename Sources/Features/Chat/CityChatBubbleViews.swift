@@ -401,7 +401,7 @@ struct CityChatComposerView: View {
                 contextBar(title: "Ответ на \(r.author.name)", subtitle: r.text ?? "") { composer.replyTo = nil }
             }
             if let e = composer.editing {
-                contextBar(title: "Изменение", subtitle: e.text ?? "") { model.cancelEdit() }
+                contextBar(title: "Изменение", subtitle: e.text ?? "", busy: composer.savingEdit) { model.cancelEdit() }
             }
             inputRow
             footer
@@ -432,7 +432,8 @@ struct CityChatComposerView: View {
         if model.atBottom { model.scrollToBottom(animated: false) }
     }
 
-    private func contextBar(title: String, subtitle: String, onClose: @escaping () -> Void) -> some View {
+    /// busy: идёт сохранение — вместо «✕» крутилка (отмена в этот момент затёрла бы набранное ответом сервера).
+    private func contextBar(title: String, subtitle: String, busy: Bool = false, onClose: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             Rectangle().fill(YMColor.accent).frame(width: 3)
             VStack(alignment: .leading, spacing: 0) {
@@ -440,10 +441,14 @@ struct CityChatComposerView: View {
                 Text(subtitle).font(YMFont.caption).foregroundStyle(YMColor.muted).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Button { onClose() } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted).font(.system(size: 18))
+            if busy {
+                ProgressView().frame(width: 28, height: 28)
+            } else {
+                Button { onClose() } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(YMColor.muted).font(.system(size: 18))
+                }
+                .accessibilityLabel("Отмена")
             }
-            .accessibilityLabel("Отмена")
         }
         .frame(minHeight: 36)
     }
@@ -475,16 +480,14 @@ struct CityChatComposerView: View {
     private var canSend: Bool {
         let t = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let free = composer.editing != nil || composer.cooldown == 0
-        return !t.isEmpty && free && ChatLogic.textLength(t) <= textMax
+        // Больше 15 строк сервер отвечает 422: кнопка гаснет вместе с красным предупреждением под полем.
+        return !t.isEmpty && free && !composer.savingEdit && ChatLogic.textLength(t) <= textMax
+            && CityChatComposerModel.lineCount(t) <= CityChatComposerModel.maxLines
     }
 
-    /// Строк после схлопывания пустых (3+ переносов подряд сервер сводит к двум); пусто — 0.
+    /// Строк после схлопывания пустых (см. CityChatComposerModel.lineCount); пусто — 0.
     private func lineCount(_ draft: String) -> Int {
-        guard draft.contains("\n") else { return draft.isEmpty ? 0 : 1 }
-        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-        return t.isEmpty ? 0 : t.split(separator: "\n", omittingEmptySubsequences: false).count
+        CityChatComposerModel.lineCount(draft)
     }
 
     @ViewBuilder

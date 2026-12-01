@@ -11,6 +11,8 @@ final class CityChatCache: @unchecked Sendable {
     /// Ключи UserDefaults черновиков — чистятся при выходе вместе с кэшем.
     static let draftPrefix = "ym.chat.draft."
     static let replyPrefix = "ym.chat.reply."
+    /// «Не отправлено» / «Ждёт правил» — переживает выгрузку приложения (тоже чистится при выходе).
+    static let outboxPrefix = "ym.chat.outbox."
 
     struct RoomEntry {
         var messages: [CityChatMessage]
@@ -107,7 +109,8 @@ final class CityChatCache: @unchecked Sendable {
         lock.unlock()
         let ud = UserDefaults.standard
         for k in ud.dictionaryRepresentation().keys
-        where k.hasPrefix(CityChatCache.draftPrefix) || k.hasPrefix(CityChatCache.replyPrefix) {
+        where k.hasPrefix(CityChatCache.draftPrefix) || k.hasPrefix(CityChatCache.replyPrefix)
+            || k.hasPrefix(CityChatCache.outboxPrefix) {
             ud.removeObject(forKey: k)
         }
     }

@@ -985,7 +985,8 @@ struct ProfileView: View {
                 return
             }
             if ChatLive.isLive(roomId: room, cityId: city) {
-                NotificationCenter.default.post(name: .ymChatPushed, object: message)
+                let info: [String: Int] = ["room": room, "city": city, "mid": message]
+                NotificationCenter.default.post(name: .ymChatPushed, object: info)
             } else {
                 path.append(ProfileRoute.chatRooms)
                 path.append(ProfileRoute.chatRoom(room, city, message))

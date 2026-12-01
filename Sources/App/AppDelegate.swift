@@ -396,7 +396,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // Эта комната уже открыта: только прокрутка к сообщению, профиль не открываем.
             if ChatLive.isLive(roomId: rid, cityId: cid) {
                 return {
-                    NotificationCenter.default.post(name: .ymChatPushed, object: mid)
+                    // room/city/mid: экран другой комнаты (или другого города) на такой push не реагирует.
+                    let info: [String: Int] = ["room": rid, "city": cid, "mid": mid]
+                    NotificationCenter.default.post(name: .ymChatPushed, object: info)
                 }
             }
             return {
