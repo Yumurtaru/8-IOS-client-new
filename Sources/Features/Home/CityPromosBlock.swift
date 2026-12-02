@@ -1,8 +1,9 @@
 //
 //  CityPromosBlock.swift — «Акции в городе» на Главной (kM_ios_promos).
-//  GET /api/v1/city-map?city_id=&layers=promos (CityMapAPI.fetch, тот же ETag-кэш, ключ с городом).
-//  Заведения с акцией: открытые первыми, затем по дате окончания; не больше 12.
-//  Нет акций / ошибка / старый сервер / карта выключена — блок не рисуется.
+//  Круг Н: GET /api/v1/city-promos?city_id=&limit=12 (CityPromosAPI, ETag/304), порядок — как отдал сервер.
+//  Запасной путь (старый сервер: 404 / не JSON): GET /api/v1/city-map?layers=promos (CityMapAPI.fetch):
+//  открытые первыми, затем по дате окончания; не больше 12.
+//  Нет акций / ошибка / карта выключена — блок не рисуется.
 //
 
 import SwiftUI
@@ -12,7 +13,7 @@ struct CityPromosBlock: View {
     let onOpenShop: (String) -> Void
 
     @ObservedObject private var features = FeaturesStore.shared
-    @State private var items: [CityMapShop] = []
+    @State private var items: [CityPromoItem] = []
 
     private var taskKey: String { "\(cityId ?? 0)" }
 
@@ -54,16 +55,16 @@ struct CityPromosBlock: View {
         .padding(.top, 12)
     }
 
-    private func card(_ s: CityMapShop) -> some View {
+    private func card(_ s: CityPromoItem) -> some View {
         Button { Haptics.light(); open(s) } label: { cardBody(s) }
             .buttonStyle(.plain)
     }
 
-    private func open(_ s: CityMapShop) {
+    private func open(_ s: CityPromoItem) {
         if !s.slug.isEmpty { onOpenShop(s.slug) }
     }
 
-    private func cardBody(_ s: CityMapShop) -> some View {
+    private func cardBody(_ s: CityPromoItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 logo(s)
@@ -72,11 +73,11 @@ struct CityPromosBlock: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            Text(s.promo?.title ?? "")
+            Text(s.title)
                 .font(YMFont.caption).foregroundStyle(YMColor.text)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
-            let until = untilText(s.promo?.until)
+            let until = untilText(s.until)
             if !until.isEmpty {
                 Text(until).font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
@@ -89,12 +90,12 @@ struct CityPromosBlock: View {
         .contentShape(Rectangle())
     }
 
-    private func logo(_ s: CityMapShop) -> some View {
+    private func logo(_ s: CityPromoItem) -> some View {
         ZStack {
             Circle().fill(YMUi.accentFill)
             Text(String(s.name.prefix(1)).uppercased())
                 .font(.system(size: 14, weight: .heavy)).foregroundStyle(YMPalette.goldInk)
-            if let url = API.imageURL(s.logoForPin) {
+            if let url = API.imageURL(s.logo) {
                 CachedAsyncImage(url: url, maxPixel: 200) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()
@@ -119,6 +120,13 @@ struct CityPromosBlock: View {
 
     private func load() async {
         let cid = cityId
+        // Новая лёгкая ручка; nil — старый сервер / сбой → прежний путь через карту.
+        if let fresh = await CityPromosAPI.fetch(cityId: cid, limit: 12) {
+            if Task.isCancelled { return }
+            items = fresh
+            return
+        }
+        if Task.isCancelled { return }
         do {
             let d = try await CityMapAPI.fetch(cityId: cid, layers: "promos")
             if Task.isCancelled { return }
@@ -130,7 +138,7 @@ struct CityPromosBlock: View {
     }
 
     /// Только с акцией; открытые сейчас первыми, затем у кого акция кончается раньше; до 12.
-    private static func pick(_ shops: [CityMapShop]) -> [CityMapShop] {
+    private static func pick(_ shops: [CityMapShop]) -> [CityPromoItem] {
         let withPromo = shops.filter { $0.promo != nil && !$0.slug.isEmpty }
         let sorted = withPromo.sorted { a, b in
             if a.openNow != b.openNow { return a.openNow && !b.openNow }
@@ -138,6 +146,6 @@ struct CityPromosBlock: View {
             let db = CityJSON.date(b.promo?.until) ?? Date.distantFuture
             return da < db
         }
-        return Array(sorted.prefix(12))
+        return Array(sorted.prefix(12)).compactMap { CityPromoItem(mapShop: $0) }
     }
 }

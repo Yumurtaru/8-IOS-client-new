@@ -72,6 +72,7 @@ struct ProfileView: View {
     /// А97: GET /api/v1/features — «Отправить посылку» и «Стать курьером».
     @ObservedObject private var features = FeaturesStore.shared
     @ObservedObject private var adChatFeature = AdChatFeature.shared
+    @ObservedObject private var shopChatFeature = ShopChatFeature.shared
     /// А97: у аккаунта уже есть заявка курьера (GET /pool/me) — пункт виден и при courier_signup: false.
     @State private var courierHasRecord = false
     /// Гость нажал «Стать курьером» / «Отправить посылку» — после входа открываем этот экран.
@@ -206,6 +207,8 @@ struct ProfileView: View {
         .onAppear { consumePushIntent() }
         // Круг И: значок «Сообщения по объявлениям» (GET ad-threads/unread); 404/503 — пункт скрывается.
         .task(id: session.isLoggedIn) { await adChatFeature.refreshUnread() }
+        // Круг Н: значок «Сообщения заведениям» (GET shop-threads/unread); 404/503 — пункт скрывается.
+        .task(id: session.isLoggedIn) { await shopChatFeature.refreshUnread() }
         // А102: профиль закрыли, не войдя, — отложенный переход из push забываем.
         .onDisappear { if !session.isLoggedIn { pendingPush = nil } }
         .onReceive(NotificationCenter.default.publisher(for: ProfilePushIntent.note)) { _ in consumePushIntent() }
@@ -364,6 +367,8 @@ struct ProfileView: View {
         case .myData:       MyDataView()
         case .adThreads:    AdThreadsListView()
         case .adThread(let id): AdChatRoomView(threadId: id, initial: nil)
+        case .shopThreads:  ShopThreadsListView()
+        case .shopThread(let id): ShopChatRoomView(threadId: id, initial: nil)
         case .giveaways:    GiveawaysView()
         }
     }
@@ -516,6 +521,13 @@ struct ProfileView: View {
                 menuRow(icon: "bubble.left.and.bubble.right", label: "Сообщения по объявлениям",
                         badge: adChatFeature.unread > 0 ? String(min(adChatFeature.unread, 99)) : nil) {
                     path.append(ProfileRoute.adThreads)
+                }
+                divider
+            }
+            if shopChatFeature.available {
+                menuRow(icon: "text.bubble", label: "Сообщения заведениям",
+                        badge: shopChatFeature.unread > 0 ? String(min(shopChatFeature.unread, 99)) : nil) {
+                    path.append(ProfileRoute.shopThreads)
                 }
                 divider
             }
@@ -983,7 +995,7 @@ struct ProfileView: View {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
             switch screen {
-            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen, .myData, .adThread, .myAds: pendingPush = screen
+            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen, .myData, .adThread, .shopThread, .myAds: pendingPush = screen
             // А104: лента после push о выигрыше в розыгрыше (гостем .notifications приходит только от него).
             case .notifications: pendingPush = screen
             default: break
@@ -1057,6 +1069,14 @@ struct ProfileView: View {
                 path.append(ProfileRoute.adThreads)
                 path.append(ProfileRoute.adThread(id))
             }
+        // Круг Н: push shop_message — переписка с заведением (id <= 0 — сводный push без диалога: только список).
+        case .shopThread(let id):
+            if id <= 0 {
+                path.append(ProfileRoute.shopThreads)
+            } else if ShopChatLive.openThreadId != id {
+                path.append(ProfileRoute.shopThreads)
+                path.append(ProfileRoute.shopThread(id))
+            }
         case .myAds: path.append(ProfileRoute.myAds)
         case .giveaways: path.append(ProfileRoute.giveaways)
         // Круг Г: push type=return — экран «Возвраты»; уже открыт — только перечитываем.
@@ -1111,7 +1131,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData, adThread(Int), myAds, giveaways }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData, adThread(Int), shopThread(Int), myAds, giveaways }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 
@@ -1148,6 +1168,8 @@ private enum ProfileRoute: Hashable {
     case myData           // П-95: «Мои данные» (152-ФЗ)
     case adThreads        // Круг И: «Сообщения по объявлениям»
     case adThread(Int)    // Круг И: переписка (push ad_message)
+    case shopThreads      // Круг Н: «Сообщения заведениям»
+    case shopThread(Int)  // Круг Н: переписка с заведением (push shop_message)
     case giveaways        // Круг И: «Розыгрыши»
     case about            // kM_ios_promos: «О Yumurta»
 }

@@ -954,8 +954,12 @@ struct OrgView: View {
                 }
             }
             .padding(14)
-            // «Позвонить» — телефон из карточки заведения (phone); нет номера — строки нет.
-            if let tel = shopTelURL, let shown = vm.detail?.phone {
+            // Круг Н: chat_enabled — «Написать» (главная) и маленькая иконка «Позвонить»; иначе прежняя строка с телефоном.
+            if vm.detail?.chatEnabled == true, let sid = vm.detail?.id {
+                Divider().overlay(YMColor.hairline).padding(.horizontal, 14)
+                ShopChatContactRow(shopId: sid, telURL: shopTelURL, phoneShown: vm.detail?.phone)
+            } else if let tel = shopTelURL, let shown = vm.detail?.phone {
+                // «Позвонить» — телефон из карточки заведения (phone); нет номера — строки нет.
                 Divider().overlay(YMColor.hairline).padding(.horizontal, 14)
                 Button {
                     Haptics.light()

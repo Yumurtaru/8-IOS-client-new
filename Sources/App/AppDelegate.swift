@@ -166,6 +166,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return
             }
         }
+        // Круг Н: сообщение заведения (type=shop_message, thread_id) — открытая переписка перечитывается, значок обновляется;
+        // эта переписка на экране — баннер не нужен. Push продавцу (_aud=seller) покупателю не показываем.
+        if (info["type"] as? String) == "shop_message" {
+            if (info["_aud"] as? String) == "seller" {
+                completionHandler([])
+                return
+            }
+            let sid = Self.intValue(info["thread_id"]) ?? 0
+            NotificationCenter.default.post(name: .ymShopChatPushed, object: sid)
+            Task { @MainActor in await ShopChatFeature.shared.refreshUnread() }
+            if sid > 0, ShopChatLive.openThreadId == sid {
+                completionHandler([])
+                return
+            }
+        }
         completionHandler([.banner, .sound])
     }
 
@@ -283,6 +298,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if (userInfo["type"] as? String) == "ad_message", let tid = Self.intValue(userInfo["thread_id"]) {
                 NotificationCenter.default.post(name: .ymAdChatPushed, object: tid)
             }
+            if (userInfo["type"] as? String) == "shop_message", let tid = Self.intValue(userInfo["thread_id"]) {
+                NotificationCenter.default.post(name: .ymShopChatPushed, object: tid)
+            }
             if ((userInfo["type"] as? String) ?? "").hasPrefix("pd_request") { NotificationCenter.default.post(name: .ymPDPushed, object: nil) }
             Self.postGroupCart(userInfo)
             Self.clearBadge()
@@ -375,6 +393,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (userInfo["screen"] as? String) == "lodging_bookings" { return true }
         // Чат и бронь стола продавцу приходят с shop_id, покупателю — без него.
         if type == "order_chat" || type == "reservation" || type == "return" { return userInfo["shop_id"] != nil }
+        // Круг Н: shop_message — продавцу с _aud=seller, покупателю (и старый сервер без _aud) — переписка.
+        if type == "shop_message" { return (userInfo["_aud"] as? String) == "seller" }
         return false
     }
 
@@ -458,6 +478,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return { NotificationCenter.default.post(name: .ymAdChatPushed, object: tid) }
             }
             return profileScreen(.adThread(tid), fromProfile: fromProfile)
+        }
+        // Круг Н: сообщение заведения (type=shop_message, thread_id) — переписка; сводный push без thread_id — список.
+        // Открытая переписка перечитывается по .ymShopChatPushed (handleNotification), второй экран не кладём.
+        if type == "shop_message" {
+            let tid = intValue(userInfo["thread_id"]) ?? 0
+            if tid > 0, ShopChatLive.openThreadId == tid {
+                return { NotificationCenter.default.post(name: .ymShopChatPushed, object: tid) }
+            }
+            return profileScreen(.shopThread(tid), fromProfile: fromProfile)
         }
         // Круг И: «Вы выиграли в розыгрыше» (type=giveaway) — экран «Розыгрыши» (там «Вы победили — N место»).
         if type == "giveaway" {

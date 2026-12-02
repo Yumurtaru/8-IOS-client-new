@@ -496,6 +496,8 @@ struct ShopDetail: Codable, Identifiable {
     var cityName: String?
     /// Круг И (П-97 №10): действующие акции заведения (до 5). Нет ключа — nil.
     @LossyList var promotions: [ShopPromotion]?
+    /// Круг Н (П-103): заведение принимает сообщения покупателей («Написать» на карточке). Нет ключа (старый сервер) — nil.
+    @LenientBool var chatEnabled: Bool?
 }
 /// День графика заведения: open/close — "HH:MM[:SS]" или nil (часы не заданы).
 struct ScheduleDay: Codable, Hashable {
