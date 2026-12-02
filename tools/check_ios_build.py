@@ -12,6 +12,7 @@
      init нет (свойство с дефолтом есть — memberwise при явном init не создаётся).
   9. СТРОКА: «\\(» вне строкового литерала — интерполяция после закрытой кавычки.
  11. ИМПОРТ: NSLock/Date/URL… без import Foundation (Network/Combine его не дают в Xcode 26).
+ 12. АТРИБУТ: attr[r].underlineStyle = … — неоднозначно (SwiftUI/UIKit); писать AttributeScopes.SwiftUIAttributes.….self.
 Запуск: из папки проекта `T=Sources py -3 tools/check_ios_build.py`
 (админке и курьеру — тот же файл из 8 IOS-client-new/tools).
 
@@ -356,6 +357,18 @@ for f, text in src.items():
     m = FOUNDATION_T.search(re.sub(r'//.*', '', text))
     if m:
         add('ИМПОРТ', f, 1, f'{m.group(1)} без import Foundation — добавить import Foundation')
+
+# 12) АТРИБУТ: присваивание атрибута AttributedString по короткому имени (underlineStyle/foregroundColor/…)
+#     — имя есть и в SwiftUIAttributes, и в UIKitAttributes → «ambiguous use»; в файле без SwiftUI/UIKit
+#     атрибута нет вовсе (ChatLinks.swift продавца, 02.12.2026). Писать явно:
+#     attr[r][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
+ATTR_SHORT = re.compile(r'\]\s*\.\s*(underlineStyle|strikethroughStyle|foregroundColor|backgroundColor|font|kern|tracking|baselineOffset)\s*=\s*\.')  # справа неявный член (.single/.red) — тип не снимает неоднозначность
+for f, text in src.items():
+    for i, ln in enumerate(text.split('\n'), 1):
+        s = re.sub(r'//.*', '', ln)
+        m = ATTR_SHORT.search(s)
+        if m:
+            add('АТРИБУТ', f, i, f'.{m.group(1)} у AttributedString по короткому имени — указать AttributeScopes.SwiftUIAttributes.…Attribute.self')
 
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:
