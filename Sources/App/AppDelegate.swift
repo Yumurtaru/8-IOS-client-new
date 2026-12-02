@@ -146,6 +146,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             completionHandler([])
             return
         }
+        // Круг И: сообщение в чате объявлений — открытая переписка перечитывается, значок обновляется;
+        // эта переписка на экране — баннер не нужен.
+        if (info["type"] as? String) == "ad_message", let tid = Self.intValue(info["thread_id"]), tid > 0 {
+            NotificationCenter.default.post(name: .ymAdChatPushed, object: tid)
+            Task { @MainActor in await AdChatFeature.shared.refreshUnread() }
+            if AdChatLive.openThreadId == tid {
+                completionHandler([])
+                return
+            }
+        }
         completionHandler([.banner, .sound])
     }
 
@@ -260,6 +270,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if (userInfo["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(userInfo)) }
             if (userInfo["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(userInfo["gift_id"])) }
             if (userInfo["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
+            if (userInfo["type"] as? String) == "ad_message", let tid = Self.intValue(userInfo["thread_id"]) {
+                NotificationCenter.default.post(name: .ymAdChatPushed, object: tid)
+            }
             if ((userInfo["type"] as? String) ?? "").hasPrefix("pd_request") { NotificationCenter.default.post(name: .ymPDPushed, object: nil) }
             Self.postGroupCart(userInfo)
             Self.clearBadge()
@@ -426,6 +439,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 }
             }
             return profileScreen(.chatRoom(rid, cid, mid), fromProfile: fromProfile)
+        }
+        // Круг И: сообщение в чате объявлений (type=ad_message, thread_id, ad_id) — переписка.
+        // Открытая переписка перечитывается по .ymAdChatPushed (handleNotification), второй экран не кладём.
+        if type == "ad_message", let tid = intValue(userInfo["thread_id"]), tid > 0 {
+            // Эта переписка уже на экране: только перечитать, без перехода.
+            if AdChatLive.openThreadId == tid {
+                return { NotificationCenter.default.post(name: .ymAdChatPushed, object: tid) }
+            }
+            return profileScreen(.adThread(tid), fromProfile: fromProfile)
+        }
+        // Круг И: «Вы выиграли в розыгрыше» (type=giveaway) — экран «Розыгрыши» (там «Вы победили — N место»).
+        if type == "giveaway" {
+            return profileScreen(.giveaways, fromProfile: fromProfile)
+        }
+        // Круг И: рубрику выключили / включили (type=ad_frozen | ad_unfrozen, ad_id) — «Мои объявления».
+        if type == "ad_frozen" || type == "ad_unfrozen" {
+            return profileScreen(.myAds, fromProfile: fromProfile)
         }
         // П-84: квитанция о покупке на кассе (store_purchase, order_id) — «Профиль → Покупки → карточка».
         // Гость: профиль предложит вход и после него откроет карточку (pendingPush); чужой push отсеян выше isForeign.

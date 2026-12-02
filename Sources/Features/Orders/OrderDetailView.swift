@@ -993,6 +993,12 @@ struct OrderDetailView: View {
         return t.isEmpty ? nil : "Будет готов к \(t)"
     }
 
+    /// Круг И: причина отмены для покупателя — только cancel_reason_public (cancel_reason на старом сервере — внутренняя пометка продавца); пусто — nil.
+    private func cancelReasonText(_ o: OrderDetail) -> String? {
+        if let t = o.cancelReasonPublic?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        return nil
+    }
+
     // MARK: Таймлайн статусов
 
     private func timelineCard(_ o: OrderDetail) -> some View {
@@ -1034,6 +1040,12 @@ struct OrderDetailView: View {
                     Text(stayCode(o) == "no_show" ? "Незаезд"
                          : (o.shopType == "lodging" ? "Бронь отменена" : (o.shopType == "service" ? "Запись отменена" : "Заказ отменён")))
                         .font(YMFont.headline).foregroundStyle(YMColor.statusCancel)
+                }
+                if let reason = cancelReasonText(o) {
+                    Text("Причина: \(reason)")
+                        .font(YMFont.callout).foregroundStyle(YMColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, YMSpace.sm)
                 }
             } else {
                 let current = OrderFlow.stepIndex(shownStatus(o))

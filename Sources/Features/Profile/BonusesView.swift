@@ -89,7 +89,7 @@ struct BonusesView: View {
                         // П-25 №3: в истории shop_id может быть null — ключ по id
                         // операции (догрузка страниц не путает строки).
                         ForEach(Array(history.enumerated()), id: \.element.stableId) { idx, t in
-                            HistoryRow(tx: t)
+                            historyLine(t)
                             if idx != history.count - 1 { Divider().overlay(YMColor.hairline) }
                         }
                     }
@@ -171,6 +171,20 @@ struct BonusesView: View {
     }
 
     // MARK: Данные
+
+    /// Круг И: у операции есть заказ (order_id) — строка ведёт в его карточку; нет — как раньше.
+    @ViewBuilder private func historyLine(_ t: BonusTx) -> some View {
+        if let oid = t.orderId, oid > 0 {
+            NavigationLink {
+                OrderDetailView(id: oid, onChat: { orderId in NavCoordinator.shared.openChat(orderId: orderId) })
+            } label: {
+                HistoryRow(tx: t)
+            }
+            .buttonStyle(.plain)
+        } else {
+            HistoryRow(tx: t)
+        }
+    }
 
     private func load() async {
         // Возврат на экран (pop, смена таба): данные уже показаны — обновляем тихо,

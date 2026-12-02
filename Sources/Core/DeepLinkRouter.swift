@@ -59,6 +59,17 @@ final class DeepLinkRouter: ObservableObject {
             DispatchQueue.main.async { NavCoordinator.shared.openGroup(code: code) }
             return true
         }
+        // Круг И: пост «Мой город» — https://yumurta.ru/feed?post=N и yumurta://feed?post=N.
+        // Тот же путь, что у push city_feed: профиль → пост (гость пост читает). Без post — не наша ссылка.
+        let isFeedLink = url.scheme?.lowercased() == "yumurta" ? url.host?.lowercased() == "feed" : parts.first == "feed"
+        if isFeedLink {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if let raw = items.first(where: { $0.name == "post" })?.value, let pid = Int(raw), pid > 0 {
+                Self.openFeedPost(pid)
+                return true
+            }
+            return false
+        }
         // Организация: тот же экран, что открывается по тапу на уведомление
         // «новое заведение в городе».
         var shopSlug: String?
@@ -112,6 +123,17 @@ final class DeepLinkRouter: ObservableObject {
         let host = url.host?.lowercased() ?? ""
         guard scheme == "https" || scheme == "http", host == "yumurta.ru" || host == "www.yumurta.ru" else { return }
         DispatchQueue.main.async { Self.presentSafari(url) }
+    }
+
+    private static func openFeedPost(_ id: Int) {
+        DispatchQueue.main.async {
+            let nav = NavCoordinator.shared
+            nav.revealForPush(closeAll: true) {
+                DeepLinkRouter.shared.requestedTab = 0
+                nav.profileOpen = true
+                ProfilePushIntent.open(.cityPost(id))
+            }
+        }
     }
 
     /// Слаг из ссылки (уже decoded): не пустой, без «/», не «.» и «..», разумной длины.

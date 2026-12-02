@@ -288,8 +288,14 @@ struct CityPostCard: View {
         } else if post.status == "rejected" {
             banner(rejectedText, YMColor.statusCancel)
         } else if post.status == "hidden" {
-            banner("Скрыто модератором", YMColor.statusCancel)
+            banner(hiddenText, YMColor.statusCancel)
         }
+    }
+
+    private var hiddenText: String {
+        let why = post.rejectReason ?? ""
+        if why.isEmpty { return "Скрыто модератором" }
+        return "Скрыто модератором. Причина: \(why)"
     }
 
     private var rejectedText: String {

@@ -91,6 +91,11 @@ struct ReservationDeposit: Decodable {
     let url: String?
     /// П-94: pending | paid | applied …; nil — нет поля (ответ создания брони его не шлёт).
     let status: String?
+    /// Круг И (П-96 №6): до какого момента отмена вернёт депозит (ISO со смещением города), окно в часах и
+    /// «вернут ли при отмене прямо сейчас». Нет полей (старый сервер / нет депозита) — nil.
+    @LenientText var refundUntil: String?
+    @LenientInt var refundHours: Int?
+    @LenientBool var refundableNow: Bool?
 }
 struct ReservationResp: Decodable {
     @LenientInt var id: Int?

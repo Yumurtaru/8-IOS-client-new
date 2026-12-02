@@ -77,6 +77,32 @@ struct AddressSaveAck: Decodable {
     @LenientDouble var lat: Double?
     @LenientDouble var lng: Double?
     @LenientBool var geocoded: Bool?
+    /// Круг И (П-98 №7): проверка точки — в городе ли она. Подсказка, не отказ. Нет ключа — nil.
+    var pointCheck: AddressPointCheck?
+}
+
+/// `point_check {in_city: bool|null, distance_km: float|null}` в ответе POST/PUT адреса.
+struct AddressPointCheck: Decodable {
+    var inCity: Bool?
+    var distanceKm: Double?
+
+    private enum CodingKeys: String, CodingKey { case inCity, distanceKm }
+    /// Не бросает: чужая форма поля не роняет разбор ответа сохранения адреса.
+    init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        inCity = ((try? c.decodeIfPresent(LenientBool.self, forKey: .inCity)) ?? nil)?.wrappedValue
+        distanceKm = ((try? c.decodeIfPresent(LenientDouble.self, forKey: .distanceKm)) ?? nil)?.wrappedValue
+    }
+
+    /// «Точка вне города (~12 км)» — только если сервер уверенно сказал in_city == false.
+    var hint: String? {
+        guard inCity == false else { return nil }
+        if let d = distanceKm, d > 0.5 {
+            let n = Int(d.rounded())
+            return "Точка вне города (~\(max(1, n)) км)"
+        }
+        return "Точка вне города"
+    }
 }
 
 enum AddressAPI {

@@ -50,6 +50,8 @@ struct MyReviewItem: Decodable {
     @LenientInt var orderId: Int?
     var shopName: String?
     var reply: MyReviewFlexText?
+    /// Круг И (П-97): причина решения модератора (moderation_note). Нет — nil.
+    @LenientText var moderationNote: String?
 
     var rowId: Int { id ?? 0 }
     var replyText: String? {
@@ -188,6 +190,11 @@ struct MyReviewsView: View {
             let meta = metaLine(r)
             if !meta.isEmpty {
                 Text(meta).font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
+            if let note = r.moderationNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty, MyReviewsLogic.isBad(r.status) {
+                Text("Причина: \(note)")
+                    .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let reply = r.replyText {
                 VStack(alignment: .leading, spacing: 2) {

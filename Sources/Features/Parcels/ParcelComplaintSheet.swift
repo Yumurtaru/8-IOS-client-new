@@ -7,6 +7,8 @@ import SwiftUI
 
 struct ParcelComplaintSheet: View {
     let parcelId: Int
+    /// Круг И: курьер, на которого жалуется человек (по карточке на экране); nil — не сверяем.
+    var courierId: Int? = nil
     /// Жалоба принята: свежая карточка посылки из ответа.
     let onSent: (Parcel) -> Void
     /// 409 complaint_exists: жалоба уже есть — окно закрыто, текст показать, карточку перечитать.
@@ -157,7 +159,7 @@ struct ParcelComplaintSheet: View {
         Task { @MainActor in
             defer { sending = false }
             do {
-                let p = try await ParcelAPI.complain(parcelId, reason: reason, comment: text)
+                let p = try await ParcelAPI.complain(parcelId, reason: reason, comment: text, courierId: courierId)
                 Haptics.success()
                 onSent(p)
                 dismiss()
@@ -165,6 +167,10 @@ struct ParcelComplaintSheet: View {
                 Haptics.error()
                 switch f.code {
                 case "complaint_exists":
+                    onExists(f.message)
+                    dismiss()
+                // Круг И: курьер уже сменился — карточка перечитывается, жаловаться надо на нового.
+                case "courier_changed":
                     onExists(f.message)
                     dismiss()
                 case "validation" where !f.fields.isEmpty:

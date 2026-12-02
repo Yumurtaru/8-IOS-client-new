@@ -119,6 +119,12 @@ struct CartView: View {
                 if layered { notes[line.key] = .removed; caps[line.key] = 0 }
                 continue
             }
+            if row.deleted == true {
+                // Круг И (П-97 №6): сервер вернул строку с deleted:true — «Товар удалён», «Убрать».
+                notes[line.key] = .removed
+                caps[line.key] = 0
+                continue
+            }
             if row.available == true {
                 taken[line.productId, default: 0] += line.qty
                 // Строка больше потолка прошла — остаток вырос, потолок «+» снимаем.
@@ -152,7 +158,16 @@ struct CartView: View {
         stockCaps = caps
         let before = cart.total
         if cart.applyPrices(prices), cart.total != before {
-            priceNote = "Цены обновились по данным магазина: было \(Money.format(before)), стало \(Money.format(cart.total))"
+            let changed = "Цены обновились по данным магазина: было \(Money.format(before)), стало \(Money.format(cart.total))"
+            // Пауза заведения — тоже говорим, даже когда цены поменялись в той же сверке.
+            if v?.shopPaused == true {
+                priceNote = "\(changed)\n\(ShopPause.baseText)"
+            } else {
+                priceNote = changed
+            }
+        } else if v?.shopPaused == true {
+            // Круг И (П-97 №4): заведение на паузе — корзину не трогаем, говорим до «Оформить».
+            priceNote = ShopPause.baseText
         } else {
             priceNote = nil
         }

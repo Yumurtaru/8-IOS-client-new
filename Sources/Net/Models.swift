@@ -48,10 +48,13 @@ struct PageMeta: Decodable {
     /// П-25 №2 (А62): у api/v1/orders — всего строк списка (все статусы, записи
     /// и брони тоже). Старый сервер не шлёт — nil, считаем по странице, как раньше.
     let total: Int?
+    /// Круг И (П-97 №14): у чата заказа — до какого id сообщения прочитал продавец (0 — ничего). Нет — nil.
+    let readUpto: Int?
     init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
-            page = nil; perPage = nil; hasMore = nil; unread = nil; total = nil; return
+            page = nil; perPage = nil; hasMore = nil; unread = nil; total = nil; readUpto = nil; return
         }
+        readUpto = (try? c.decode(Int.self, forKey: .readUpto)) ?? (try? c.decode(String.self, forKey: .readUpto)).flatMap { Int($0) }
         total = (try? c.decode(Int.self, forKey: .total)) ?? (try? c.decode(String.self, forKey: .total)).flatMap { Int($0) }
         unread = (try? c.decode(Int.self, forKey: .unread)) ?? (try? c.decode(String.self, forKey: .unread)).flatMap { Int($0) }
         page = (try? c.decode(Int.self, forKey: .page)) ?? (try? c.decode(String.self, forKey: .page)).flatMap { Int($0) }
@@ -59,7 +62,7 @@ struct PageMeta: Decodable {
         hasMore = (try? c.decode(Bool.self, forKey: .hasMore)) ?? (try? c.decode(Int.self, forKey: .hasMore)).map { $0 != 0 }
     }
     // Ключи в camelCase: декодер API переводит snake_case сам (per_page → perPage).
-    enum CodingKeys: String, CodingKey { case page, perPage, hasMore, unread, total }
+    enum CodingKeys: String, CodingKey { case page, perPage, hasMore, unread, total, readUpto }
 }
 
 /// Получатель meta: API.perform передаёт ему meta конверта после разбора data.
@@ -291,6 +294,10 @@ struct Category: Codable, Identifiable, Hashable {
     /// А1326 (сайт): родительская категория меню (`parent_id`) — подкатегории в два уровня; nil — верхний уровень.
     /// `/api/v1/categories` отдаёт список деревом: категория, сразу за ней её подкатегории.
     @LenientInt var parentId: Int?
+    /// Круг И (3 уровня категорий): настоящий родитель (`tree_parent_id`) и глубина 1…3 (`depth`).
+    /// Старый сервер полей не отдаёт — тогда дерево строится по parent_id.
+    @LenientInt var treeParentId: Int?
+    @LenientInt var depth: Int?
 }
 
 struct Shop: Codable, Identifiable, Hashable {
@@ -487,6 +494,8 @@ struct ShopDetail: Codable, Identifiable {
     /// оформлении создаётся в нём, а не в городе шапки. Нет полей — город шапки, как раньше.
     @LenientInt var cityId: Int?
     var cityName: String?
+    /// Круг И (П-97 №10): действующие акции заведения (до 5). Нет ключа — nil.
+    @LossyList var promotions: [ShopPromotion]?
 }
 /// День графика заведения: open/close — "HH:MM[:SS]" или nil (часы не заданы).
 struct ScheduleDay: Codable, Hashable {
@@ -557,6 +566,8 @@ struct Product: Codable, Identifiable, Hashable {
     /// раньше приложение его не знало — товар клали в корзину, а оформление
     /// отклонялось «Часть товаров закончилась» без указания какой.
     @LenientBool var stopped: Bool?
+    /// Избранное: товар закончился на складе (06_favorites out_of_stock, круг И). Нет поля — nil.
+    @LenientBool var outOfStock: Bool?
     /// Платное продвижение товара (аддитивно, 1 = показать бейдж «Реклама»).
     /// Сервер ставит продвинутые товары в начало выдачи поиска — подъём обязан
     /// быть помечен, иначе это неотмеченная реклама.
@@ -741,6 +752,11 @@ struct Appointment: Codable, Identifiable {
     @LenientBool var isPast: Bool?
     /// А63: комментарий клиента мастеру (то, что ввели при записи). null — нет.
     let clientComment: String?
+    /// Круг И (П-96 №14 / П-98 №3): пояс заведения, начало визита unix-секундами и «можно отменить» по серверу.
+    /// Нет полей (старый сервер) — nil, экран считает как раньше.
+    @LenientText var timezone: String?
+    @LenientInt var startsTs: Int?
+    @LenientBool var canCancel: Bool?
 }
 struct OrderItem: Codable, Identifiable {
     /// order_items.id — настоящий, стабильный ключ строки. Появился вместе с
@@ -890,6 +906,9 @@ struct OrderDetail: Codable, Identifiable {
     @LenientText var readyAt: String?
     /// П-92: заказ оформлен с «Не звонить» (no_call). nil — старый сервер.
     @LenientBool var noCall: Bool?
+    /// Круг И (П-96 №20): публичная причина отмены (cancel_reason_public) и прежний cancel_reason. Нет — nil.
+    @LenientText var cancelReasonPublic: String?
+    @LenientText var cancelReason: String?
 }
 /// `stay` карточки заказа: {date_from, date_to, nights, adults, children, unit,
 /// check_in_from, check_out_until, status}. status — статус самой брони:
@@ -1018,6 +1037,8 @@ struct BonusShopBalance: Codable { @LenientInt var shopId: Int?; let shop: Strin
 // Операция по баллам (ответ /profile/bonuses/history).
 // П-22.4: amount — строка "10.00", читаем точным Decimal (знак у старых строк бывает неверным).
 struct BonusTx: Codable { @LenientInt var id: Int?; let shop: String?; let type: String?; @LenientDecimal var amount: Decimal?; let createdAt: String?
+    /// Круг И (П-97 №10): заказ, по которому начислено/списано (order_id). Нет — nil.
+    @LenientInt var orderId: Int?
     var stableId: String { "\(id ?? 0)-\(createdAt ?? "")" } }
 struct AppNotification: Codable, Identifiable { let id: Int; let type: String?; let title: String?; let body: String?; @LenientInt var isRead: Int?; let createdAt: String?
     var read: Bool { (isRead ?? 0) > 0 }
@@ -1163,6 +1184,9 @@ struct AdCard: Codable, Identifiable, Hashable {
     var blockReason: String?
     /// Раздел объявления выключили в админке: объявление активно, но в ленте его нет.
     @LenientBool var categoryOff: Bool?
+    /// Круг И: рубрику выключали — срок приостановлен. Старый сервер — полей нет (nil).
+    @LenientBool var frozen: Bool?
+    @LenientInt var frozenDaysLeft: Int?
 
     var stableId: Int { id ?? 0 }
     var photoURL: String? { (photo?.isEmpty == false ? photo : nil) ?? (photoThumb?.isEmpty == false ? photoThumb : nil) }
@@ -1221,6 +1245,9 @@ struct AdDetail: Codable, Identifiable {
     /// тарифу рубрики. nil — старый сервер без поля, считаем «можно».
     @LenientBool var canPublish: Bool?
     var publishBlockReason: String?
+    /// Круг И: срок приостановлен (рубрику выключали). Нет полей — nil.
+    @LenientBool var frozen: Bool?
+    @LenientInt var frozenDaysLeft: Int?
 }
 struct AdDetailResponse: Codable { var ad: AdDetail? }
 struct MyAdsResponse: Codable {
@@ -1295,7 +1322,11 @@ struct AdPhotoUploadedResponse: Codable {
     var photo: AdPhoto?
     @LenientInt var photosCount: Int?
 }
-struct AdContactResponse: Codable { var phone: String? }
+struct AdContactResponse: Codable {
+    var phone: String?
+    /// Круг И: автор скрыл номер — связь через чат объявлений.
+    @LenientBool var phoneHidden: Bool?
+}
 struct AdFavoriteResponse: Codable { var favorite: Bool? }
 struct AdReportBody: Encodable { let reason: String; let comment: String? }
 /// Тело POST api/v1/ads/{id}/publish. expected_price — сумма, которую видел человек
@@ -1555,7 +1586,11 @@ struct Slot: Codable, Identifiable {
 }
 
 // ---- Подарочные карты ----
-struct GiftCard: Codable { let code: String?; @LenientDecimal var balance: Decimal?; let status: String?; let expiresAt: String? }
+struct GiftCard: Codable {
+    let code: String?; @LenientDecimal var balance: Decimal?; let status: String?; let expiresAt: String?
+    /// Круг И: где карту можно потратить (старый сервер — nil).
+    var shop: GiftCardShopRef? = nil
+}
 
 // ---- Заявки / отклики ----
 struct Application: Codable, Identifiable { let id: Int; let status: String?; let title: String?; let shop: String?; let createdAt: String? }
@@ -1589,7 +1624,9 @@ struct NotifReadBody: Encodable { let ids: [Int] }
 /// items — А111: частичный возврат по количеству (type = "partial"): [{item_id, qty}],
 /// qty дробное у весовых (core/helpers.php returnBuild). nil — возврат всего заказа.
 struct ReturnCreateBody: Encodable { let orderId: Int; let type: String; let reasonCode: String; let reasonText: String?
-    var items: [ReturnLineBody]? = nil }
+    var items: [ReturnLineBody]? = nil
+    /// Круг И (П-96 №24): способ возврата — "manual" (деньгами); nil/не шлём — по умолчанию бонусами. Старый сервер поле игнорирует.
+    var refundMethod: String? = nil }
 /// А111: строка частичного возврата — order_items.id и сколько вернуть.
 struct ReturnLineBody: Encodable { let itemId: Int; let qty: Double }
 /// А111: GET api/profile/returns/{id} (маршрут сайта, конверт {ok, data}, Bearer).

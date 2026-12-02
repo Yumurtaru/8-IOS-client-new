@@ -311,9 +311,13 @@ struct BookingItem: Identifiable {
     /// отмену не принимает (П-25 №4).
     let isPast: Bool
     let startsAt: Date?
+    /// Круг И: can_cancel сервера (nil — старый сервер, считаем сами).
+    let serverCanCancel: Bool?
     /// Отменять можно только предстоящую и ещё не начатую запись — те же статусы,
     /// что принимает сервер в POST api/v1/orders/{id}/cancel.
     var canCancel: Bool {
+        // Круг И: поле есть — показ кнопки по нему (сервер знает окно отмены и пояс заведения).
+        if let sc = serverCanCancel { return orderId != nil && sc && (startsAt.map { $0 > Date() } ?? true) }
         guard orderId != nil, status == .confirmed || status == .pending, !isPast else { return false }
         guard let s = startsAt else { return true }
         return s > Date()
@@ -329,7 +333,13 @@ struct BookingItem: Identifiable {
         let note = (a.clientComment ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         clientComment = note.isEmpty ? nil : note
         isPast = a.isPast == true
-        startsAt = BookingItem.start(a.date, a.timeStart)
+        // Круг И: starts_ts — точный момент начала (unix); нет — как раньше, по дате и времени (Москва).
+        if let ts = a.startsTs, ts >= 1_000_000_000 {
+            startsAt = Date(timeIntervalSince1970: TimeInterval(ts))
+        } else {
+            startsAt = BookingItem.start(a.date, a.timeStart)
+        }
+        serverCanCancel = a.canCancel
         switch (a.status ?? "").lowercased() {
         case "cancelled", "canceled": status = .cancelled
         case "accepted", "confirmed": status = .confirmed

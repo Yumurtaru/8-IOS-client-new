@@ -373,6 +373,10 @@ struct MyAdsView: View {
                                 if let br = ad.blockReason, !br.isEmpty {
                                     Text(br).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                                 }
+                                if ad.frozen == true {
+                                    Text(AdFrozenText.line(daysLeft: ad.frozenDaysLeft))
+                                        .font(YMFont.caption).foregroundStyle(YMColor.statusPending)
+                                }
                                 if ad.categoryOff == true {
                                     Text("Раздел «\(ad.categoryName ?? "")» временно закрыт — объявление не показывается в ленте")
                                         .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)

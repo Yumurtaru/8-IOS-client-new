@@ -303,7 +303,12 @@ private final class ChatThreadViewModel: ObservableObject {
             ? "api/v1/orders/\(orderId)/chat?after_id=\(lastChatId)"
             : "api/v1/orders/\(orderId)/chat"
         let batch: [ChatMessage]
-        do { batch = try await API.shared.list(path) }
+        var readUpto: Int? = nil
+        do {
+            let pg: Page<ChatMessage> = try await API.shared.page(path)
+            batch = pg.items
+            readUpto = pg.meta?.readUpto
+        }
         catch is CancellationError { return false }
         catch {
             if lastChatId == 0 { historyFailed = true }
@@ -315,6 +320,9 @@ private final class ChatThreadViewModel: ObservableObject {
         }
         historyFailed = false
         historyDenied = nil
+        // Круг И (П-97 №14): meta.read_upto — «прочитано» у своих сообщений id ≤ read_upto и на открытом экране.
+        // Только если сервер прислал отметку; уже полученное «прочитано» не снимаем.
+        if let ru = readUpto, ru > 0 { markReadUpTo(ru) }
         guard !batch.isEmpty else { return true }
         if lastChatId == 0 {
             // Локальные фото «отправляется/ошибка» не стираем первой порцией
@@ -328,7 +336,15 @@ private final class ChatThreadViewModel: ObservableObject {
             messages.append(contentsOf: batch.filter { m in m.id.map { !known.contains($0) } ?? true })
         }
         lastChatId = max(lastChatId, batch.compactMap { $0.id }.max() ?? 0)
+        if let ru = readUpto, ru > 0 { markReadUpTo(ru) }
         return true
+    }
+
+    /// Свои сообщения с id ≤ readUpto — прочитаны продавцом (✓✓).
+    private func markReadUpTo(_ upto: Int) {
+        for i in messages.indices where messages[i].mine == true && messages[i].read != true && messages[i].localState == nil {
+            if let id = messages[i].id, id <= upto { messages[i].read = true }
+        }
     }
 
     private var pollTick = 0

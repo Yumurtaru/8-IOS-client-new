@@ -1639,6 +1639,10 @@ private struct FavProductCard: View {
                     if let w = product.wholesaleLabel {
                         Text(w).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                     }
+                    // Круг И (П-97): избранное отдаёт stopped / out_of_stock — помечаем, что позиции сейчас нет.
+                    if product.stopped == true || product.outOfStock == true {
+                        Text("Нет в наличии").ymFont(12, weight: .semibold).foregroundStyle(YMColor.statusCancel).lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, 15).padding(.top, 12).padding(.bottom, 14)
             }

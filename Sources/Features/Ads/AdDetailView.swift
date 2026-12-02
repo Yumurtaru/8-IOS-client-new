@@ -49,6 +49,24 @@ final class AdDetailViewModel: ObservableObject {
     @Published var phone: String?
     @Published var favorite = false
     @Published var toast: String?
+    /// Круг И: сервер ответил phone_hidden — вместо номера «Написать автору».
+    @Published var phoneHidden = false
+    @Published var chatBusy = false
+
+    /// Круг И: открыть (создать) диалог с автором. nil — ошибка (текст в toast).
+    func openChat(_ id: Int) async -> AdThread? {
+        guard !chatBusy else { return nil }
+        chatBusy = true
+        defer { chatBusy = false }
+        do {
+            return try await AdChatAPI.openThread(adId: id)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            toast = AdChatAPI.message(error)
+            return nil
+        }
+    }
 
     /// Поколение избранного: ответ загрузки, ушедшей до переключения сердечка, его не затирает.
     private var favGen = 0
@@ -87,7 +105,15 @@ final class AdDetailViewModel: ObservableObject {
         // любой сбой показывался как «Телефон недоступен», и человек не повторял.
         do {
             let r = try await API.shared.adContact(id)
-            if let p = r.phone, !p.isEmpty { phone = p; phoneAdId = id } else { toast = "Телефон недоступен" }
+            if let p = r.phone, !p.isEmpty { phone = p; phoneAdId = id }
+            else if r.phoneHidden == true {
+                phoneHidden = true
+                // Чат сейчас выключен: «Написать автору» не появится — говорим, почему номера нет.
+                if !AdChatFeature.shared.available {
+                    toast = "Автор скрыл телефон — связь через чат пока недоступна"
+                }
+            }
+            else { toast = "Телефон недоступен" }
         } catch is CancellationError {
         } catch {
             toast = (error as? LocalizedError)?.errorDescription ?? "Телефон недоступен"
@@ -133,6 +159,9 @@ struct AdDetailView: View {
     /// Телефон, избранное и жалоба требуют входа (сервер отвечает 401). Гость
     /// раньше видел «Телефон недоступен» / «Не удалось…» и не знал, что надо войти.
     @State private var showAuth = false
+    @State private var chatThread: AdThread?
+    @State private var showChat = false
+    @ObservedObject private var chatFeature = AdChatFeature.shared
     private func needsAuth() -> Bool {
         if Session.shared.isLoggedIn { return false }
         showAuth = true
@@ -169,6 +198,10 @@ struct AdDetailView: View {
                     }
             }
         }
+        // На уровне body, а не на кнопке: переписка не вылетает, если условие показа кнопки поменялось.
+        .navigationDestination(isPresented: $showChat) {
+            if let t = chatThread { AdChatRoomView(threadId: t.id, initial: t) }
+        }
         .sheet(isPresented: $showAuth) {
             NavigationStack {
                 // После входа перечитываем объявление: у гостя «В избранном»
@@ -197,6 +230,27 @@ struct AdDetailView: View {
         }
     }
 
+    /// Круг И: «Написать автору» вместо «Показать телефон», когда автор скрыл номер
+    /// (phone_hidden в карточке или в ответе contact). Чат выключен сервером (503) — кнопки нет.
+    private func adChatShown(_ a: AdDetail) -> Bool {
+        (a.phoneHidden == true || vm.phoneHidden) && vm.phone == nil && chatFeature.available
+    }
+
+    private var writeAuthorButton: some View {
+        Button {
+            if needsAuth() { return }
+            Task { @MainActor in
+                if let t = await vm.openChat(adId) { chatThread = t; showChat = true }
+            }
+        } label: {
+            Label("Написать автору", systemImage: "bubble.left.fill")
+                .font(YMFont.headline).foregroundStyle(YMColor.onAccent)
+                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                .background(YMColor.accent, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+        }
+        .disabled(vm.chatBusy)
+    }
+
     private func sendReport(_ r: String) {
         let c = reportComment
         reportReason = nil
@@ -209,6 +263,14 @@ struct AdDetailView: View {
                 if (a.status ?? "active") != "active" {
                     Text("Это объявление сейчас не показывается в общей ленте.")
                         .font(YMFont.callout).foregroundStyle(YMColor.muted)
+                        .padding(YMSpace.md)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: YMRadius.card, style: .continuous))
+                }
+
+                if a.frozen == true {
+                    Text(AdFrozenText.line(daysLeft: a.frozenDaysLeft))
+                        .font(YMFont.callout).foregroundStyle(YMColor.statusPending)
                         .padding(YMSpace.md)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: YMRadius.card, style: .continuous))
@@ -262,7 +324,9 @@ struct AdDetailView: View {
                         .font(YMFont.caption).foregroundStyle(YMColor.muted)
                 }
 
-                if let p = vm.phone {
+                if a.isMine != true, adChatShown(a) {
+                    writeAuthorButton
+                } else if let p = vm.phone {
                     Button {
                         if let u = AdPhoneFmt.dialURL(p) { openURL(u) }
                     } label: {

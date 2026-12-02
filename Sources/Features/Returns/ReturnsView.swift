@@ -39,7 +39,9 @@ enum ReturnsLive {
 }
 
 /// Тело POST api/v1/support: обращение «Спор по возврату №…» (сервер сам не дублирует то же обращение за 2 минуты).
-private struct ReturnDisputeBody: Encodable { let subject: String; let message: String }
+private struct ReturnDisputeBody: Encodable { let subject: String; let message: String
+    /// Круг И (П-96 №25): связь обращения с заявкой на возврат. Старый сервер поле игнорирует.
+    var returnId: Int? = nil }
 
 enum ReturnStatus {
     /// Русская подпись статуса заявки на возврат.
@@ -412,7 +414,7 @@ private struct ReturnCard: View {
         guard !disputeSending, !disputed else { return }
         disputeSending = true
         disputeError = nil
-        let body = ReturnDisputeBody(subject: disputeSubject(), message: disputeText())
+        let body = ReturnDisputeBody(subject: disputeSubject(), message: disputeText(), returnId: item.id > 0 ? item.id : nil)
         Task { await runDispute(body) }
     }
 
@@ -479,7 +481,7 @@ private struct ReturnCard: View {
         let text = (d.reasonText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let reply = shopReply(d)
         let method: String? = d.refundMethod == "bonus" ? "Бонусами на счёт"
-            : (d.refundMethod == "manual" ? "Выплата магазином" : nil)
+            : (d.refundMethod == "manual" ? "Деньгами" : nil)
         let log = (d.log ?? []).filter { !($0.status ?? "").isEmpty }
         let why: String? = reply == nil ? closeReason(d) : nil
         let closedBySite = autoClosed
@@ -594,6 +596,8 @@ struct ReturnCreateView: View {
     /// Можно ли вернуть выбранный заказ (GET orders/{id}/return-eligibility):
     /// срок, активная заявка, всё ли уже возвращено. nil — ещё проверяем/не знаем.
     @State private var eligibility: ReturnEligibility?
+    /// Круг И: способ возврата — "bonus" (по умолчанию) | "manual".
+    @State private var refundMethod = "bonus"
 
     private var eligibleOrders: [Order] {
         // Записи на услуги и брони — не возвращаются как товар.
@@ -798,6 +802,16 @@ struct ReturnCreateView: View {
                     .disabled(locked)
                 }
 
+                // Круг И (П-96 №24): способ возврата — бонусами (по умолчанию) или деньгами.
+                section(title: "Способ возврата") {
+                    Picker("Способ возврата", selection: $refundMethod) {
+                        Text("Бонусами на счёт").tag("bonus")
+                        Text("Деньгами").tag("manual")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(locked)
+                }
+
                 // Комментарий
                 section(title: reasonCode == "other" ? "Комментарий" : "Комментарий (необязательно)") {
                     if otherWithoutText && !locked {
@@ -986,7 +1000,8 @@ struct ReturnCreateView: View {
             body = ReturnCreateBody(orderId: orderId, type: partial ? "partial" : "full", reasonCode: reasonCode,
                                     reasonText: comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                         ? nil : comment.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    items: partial ? pickedLines : nil)
+                                    items: partial ? pickedLines : nil,
+                                    refundMethod: refundMethod == "manual" ? "manual" : nil)
             mayHaveSent = false
         }
         sending = true; error = nil

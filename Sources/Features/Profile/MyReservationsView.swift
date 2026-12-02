@@ -39,6 +39,8 @@ struct MyReservationCancelResp: Decodable {
     @LenientInt var id: Int?
     let status: String?
     let statusTitle: String?
+    /// Круг И (П-96 №6): что стало с депозитом — "refunded" | "kept" | nil (депозита не было / старый сервер).
+    @LenientText var depositResult: String?
 }
 
 // MARK: - Чистая логика
@@ -92,6 +94,39 @@ enum MyReservationsLogic {
         guard let d, d.required == true else { return false }
         let st = (d.status ?? "").lowercased()
         return st == "paid" || st == "applied"
+    }
+
+    /// "2026-12-05T18:00:00+05:00" → «05.12 18:00» (время города заведения, как отдал сервер); не разобралось — nil.
+    static func refundUntilLabel(_ iso: String?) -> String? {
+        guard let s = iso?.trimmingCharacters(in: .whitespaces), s.count >= 16 else { return nil }
+        let chars = Array(s)
+        guard chars[4] == "-", chars[7] == "-", chars[13] == ":" else { return nil }
+        let day = String(chars[8..<10]), mon = String(chars[5..<7]), hm = String(chars[11..<16])
+        return "\(day).\(mon) \(hm)"
+    }
+    /// Вернут ли депозит при отмене прямо сейчас: срок refund_until разбирается — сравниваем с текущим временем
+    /// (экран мог быть открыт дольше срока), иначе — refundable_now с сервера; nil — сервер не сказал.
+    static func refundableNow(_ d: ReservationDeposit?, now: Date = Date()) -> Bool? {
+        guard let d else { return nil }
+        if let raw = d.refundUntil?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            var date = f.date(from: raw)
+            if date == nil {
+                f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                date = f.date(from: raw)
+            }
+            if let date { return now < date }
+        }
+        return d.refundableNow
+    }
+    /// Итог депозита после отмены для тоста: «Депозит вернётся» / «Депозит удержан»; иначе nil.
+    static func depositResultText(_ r: String?) -> String? {
+        switch (r ?? "").lowercased() {
+        case "refunded": return "Депозит вернётся"
+        case "kept": return "Депозит удержан"
+        default: return nil
+        }
     }
 
     static func isCancelled(_ s: String?) -> Bool { s == "cancelled" || s == "rejected" || s == "no_show" }
@@ -213,6 +248,15 @@ struct MyReservationsView: View {
         let base = [r.shop?.name ?? "", MyReservationsLogic.whenLabel(r.date, r.time)]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         if MyReservationsLogic.depositPaid(r.deposit) {
+            // Круг И (П-96 №6): сервер знает, вернут ли депозит при отмене прямо сейчас.
+            let refundable = MyReservationsLogic.refundableNow(r.deposit)
+            if refundable == true {
+                if let u = MyReservationsLogic.refundUntilLabel(r.deposit?.refundUntil) {
+                    return base + "\nДепозит вернётся, если отменить до \(u)"
+                }
+                return base + "\nДепозит вернётся."
+            }
+            if refundable == false { return base + "\nОтмена позже срока — депозит будет удержан." }
             return base + "\nВнесённый депозит может не вернуться — условия уточните у заведения."
         }
         return base
@@ -340,7 +384,11 @@ struct MyReservationsView: View {
                 y.canCancel = false
                 return y
             }
-            toast = "Бронь отменена"
+            if let dr = MyReservationsLogic.depositResultText(resp.depositResult) {
+                toast = "Бронь отменена. \(dr)"
+            } else {
+                toast = "Бронь отменена"
+            }
             Haptics.success()
         } catch {
             toast = error.userMessage ?? "Не удалось отменить бронь"

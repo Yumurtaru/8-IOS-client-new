@@ -713,9 +713,11 @@ struct CityPostScreen: View {
     }
 
     private func hiddenOwnLabel(_ c: FeedComment) -> String {
+        let reasonText = c.rejectReason ?? ""
+        let why = reasonText.isEmpty ? "" : ". Причина: \(reasonText)"
         switch c.status {
-        case "rejected": return "Не опубликован: отклонён модератором"
-        case "hidden":   return "Не опубликован: скрыт модератором"
+        case "rejected": return "Не опубликован: отклонён модератором\(why)"
+        case "hidden":   return "Не опубликован: скрыт модератором\(why)"
         default:         return "Не опубликован"
         }
     }

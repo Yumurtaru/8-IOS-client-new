@@ -116,6 +116,8 @@ final class ParcelFormModel: ObservableObject {
     @Published var whenMin = 0
     @Published var comment = ""
     @Published var confirm = false
+    /// Круг И: SMS с кодом вручения получателю (доплата sms_fee). Шлём только при включённом и доступном.
+    @Published var notifySms = false
     // Машина (А80)
     @Published private(set) var trip = "city"
     @Published private(set) var vehicleClass = "car"
@@ -364,6 +366,7 @@ final class ParcelFormModel: ObservableObject {
         ]
         // Город не выбран — сервер возьмёт город аккаунта.
         if cityId > 0 { b["city_id"] = cityId }
+        if notifySms, quote?.smsAvailable == true { b["notify_sms"] = true }
         // Свои имена: `t` выше - функция обрезки, `f` ниже - цена; тень имён здесь не нужна.
         if let pf = pair(fromLat, fromLng) { b["pickup_lat"] = pf.0; b["pickup_lng"] = pf.1 }
         if let pt = pair(toLat, toLng) { b["drop_lat"] = pt.0; b["drop_lng"] = pt.1 }
@@ -526,6 +529,7 @@ struct ParcelFormView: View {
                     field("Получатель", text: $m.recipientName, prompt: "Имя", limit: 120, error: m.error("recipient_name"))
                     field("Телефон получателя", text: $m.recipientPhone, prompt: "+7 900 000-00-00", limit: 32,
                           keyboard: .phonePad, error: m.error("recipient_phone"))
+                    smsToggle
                 }
                 section("Что везём") {
                     field("Описание", text: $m.what, prompt: "Ключи, документы, пакет с одеждой", limit: 300, error: m.error("description"))
@@ -666,6 +670,26 @@ struct ParcelFormView: View {
         .background(YMColor.statusPending.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(YMColor.statusPending.opacity(0.45), lineWidth: 1))
         .accessibilityElement(children: .combine)
+    }
+
+    /// Круг И: «SMS-код получателю (+N ₽)» — только если сервер сообщил sms_available (старый — переключателя нет).
+    @ViewBuilder private var smsToggle: some View {
+        if let q = m.quote, q.smsAvailable == true {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $m.notifySms) {
+                    Text(smsToggleTitle(q.smsFee)).font(YMFont.subhead).foregroundStyle(YMColor.text)
+                }
+                .tint(YMColor.accent)
+                if let e = m.error("notify_sms") { ParcelErrorLine(text: e) }
+            }
+        }
+    }
+
+    private func smsToggleTitle(_ fee: Decimal?) -> String {
+        let n = fee ?? 0
+        // С копейками (sms_fee "9.50" → «9,50 ₽»): столько и спишет сервер.
+        let amount = Money.format(n)
+        return "SMS-код получателю (+\(amount))"
     }
 
     private func section<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {

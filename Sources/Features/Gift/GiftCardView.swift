@@ -34,6 +34,18 @@ struct GiftCardView: View {
         ScrollView {
             VStack(spacing: YMSpace.lg) {
                 heroCard
+                if session.isLoggedIn {
+                    NavigationLink { GiftCardsMineView() } label: {
+                        HStack {
+                            Text("Мои подарочные карты").font(YMFont.headline).foregroundStyle(YMColor.accent)
+                            Spacer()
+                            Image(systemName: "chevron.right").ymIcon(13, weight: .semibold).foregroundStyle(YMColor.muted)
+                        }
+                        .padding(YMSpace.md)
+                        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
                 inputSection
                 if session.isLoggedIn && !myCards.isEmpty { myCardsBlock }
 
@@ -195,6 +207,9 @@ struct GiftCardView: View {
                     .font(YMFont.largeTitle).foregroundStyle(YMColor.accent)
             }
             infoRow("Статус", statusLabel(c.status), valueColor: active ? YMColor.statusDone : YMColor.muted)
+            if let shopName = c.shop?.name, !shopName.isEmpty {
+                infoRow("Где потратить", shopName)
+            }
             if let e = c.expiresAt, !e.isEmpty {
                 // Срок — со временем (карта перестаёт действовать в этот момент);
                 // дата другого года теперь показывается с годом (DateFmt.short).

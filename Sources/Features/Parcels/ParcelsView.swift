@@ -328,7 +328,7 @@ struct ParcelDetailView: View {
             }
             // А81: «Пожаловаться» на курьера.
             .sheet(isPresented: $showComplaint) {
-                ParcelComplaintSheet(parcelId: id, onSent: { fresh in
+                ParcelComplaintSheet(parcelId: id, courierId: p?.courier?.userId, onSent: { fresh in
                     p = fresh
                     message = "Жалоба отправлена администратору"
                     // Список «Мои посылки» и эта карточка перечитываются (строка «Жалоба: …»).
@@ -414,6 +414,13 @@ struct ParcelDetailView: View {
                 if let r = p.failReason, !r.isEmpty {
                     Text(r).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
                 }
+                if let fl = p.failCodeLabel {
+                    Text(fl).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
+                }
+                if p.status == "failed", let due = p.feeDue {
+                    Text(due > 0 ? "Стоимость поездки за недоставку: \(Money.format(due))" : "Недоставка по вине курьера — платить не нужно")
+                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
                 if p.status == "cancelled", let r = p.cancelReason, !r.isEmpty {
                     Text(r).font(YMFont.caption).foregroundStyle(YMColor.muted)
                 }
@@ -436,6 +443,15 @@ struct ParcelDetailView: View {
                 }
                 if let cp = p.complaint {
                     Text(cp.line).font(YMFont.callout).foregroundStyle(YMColor.muted)
+                }
+                if p.notifySms {
+                    Text("SMS-код получателю включён").font(YMFont.callout).foregroundStyle(YMColor.muted)
+                }
+                if let tu = p.trackUrl, let url = URL(string: tu) {
+                    ShareLink(item: url) {
+                        Label("Поделиться ссылкой отслеживания", systemImage: "square.and.arrow.up")
+                            .font(YMFont.callout).foregroundStyle(YMColor.accent)
+                    }
                 }
             }
             .padding(YMSpace.lg).frame(maxWidth: .infinity, alignment: .leading).ymCard(radius: 18)

@@ -261,7 +261,7 @@ struct CartV2StockNoteRow: View {
         switch note {
         case .gone: return "Нет в наличии"
         case .short(let left, _): return "Осталось \(fmtQty(left, line.unit))"
-        case .removed: return "Товар больше не продаётся"
+        case .removed: return "Товар удалён"
         case .modsGone(let message, _, _, _): return message
         }
     }

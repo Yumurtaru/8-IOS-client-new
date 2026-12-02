@@ -21,6 +21,57 @@ import MapKit
 //  Деньги — только Decimal через Money. Мини-карта — MapKit. Токены — YM*.
 //
 
+// MARK: - Дерево категорий меню
+
+/// Круг И: дерево категорий магазина до 3 уровней. Строится один раз при загрузке категорий.
+struct OrgCategoryTree {
+    /// Верхний уровень: без родителя или «сирота» (родитель не пришёл). Порядок сервера.
+    let tops: [Category]
+    private let below: [Int: [Category]]
+
+    /// Настоящий родитель категории. Есть `depth` (новый сервер) — берём `tree_parent_id`
+    /// (у корня nil; у L3 `parent_id` = L1 «для совместимости», он не годится); иначе — `parent_id`.
+    static func effectiveParent(_ c: Category) -> Int? {
+        if c.depth != nil { return c.treeParentId }
+        return c.treeParentId ?? c.parentId
+    }
+
+    init(_ all: [Category]) {
+        let ids = Set(all.map { $0.id })
+        var kids: [Int: [Category]] = [:]
+        var top: [Category] = []
+        for c in all {
+            if let p = Self.effectiveParent(c), p != c.id, ids.contains(p) {
+                kids[p, default: []].append(c)
+            } else {
+                top.append(c)
+            }
+        }
+        tops = top
+        // Потомки каждой категории деревом (категория, сразу за ней её подкатегории). Лимит уровня
+        // и `seen` — защита от петель и слишком глубоких остатков импорта (≥ 3 уровней от корня вкладки).
+        var out: [Int: [Category]] = [:]
+        for c in all {
+            var list: [Category] = []
+            var seen: Set<Int> = [c.id]
+            func walk(_ pid: Int, _ level: Int) {
+                guard level < 3 else { return }
+                for k in kids[pid] ?? [] where !seen.contains(k.id) {
+                    seen.insert(k.id)
+                    list.append(k)
+                    walk(k.id, level + 1)
+                }
+            }
+            walk(c.id, 0)
+            if !list.isEmpty { out[c.id] = list }
+        }
+        below = out
+    }
+
+    /// Все потомки (L2 и L3) в порядке сервера.
+    func descendants(of rootId: Int) -> [Category] { below[rootId] ?? [] }
+}
+
 // MARK: - ViewModel
 
 @MainActor
@@ -36,6 +87,9 @@ final class OrgViewModel: ObservableObject {
     /// запросом по shopId, как на Android (Repo.categories(shopId)). НЕ путать с
     /// detail.categories (категории-теги организации).
     @Published var productCategories: [Category] = []
+    /// Карта детей и потомки каждой категории: считается один раз при загрузке категорий,
+    /// а не заново на каждый вызов из body и при прокрутке.
+    var categoryTree = OrgCategoryTree([])
     @Published var loading = true
     @Published var error: String?
     /// Меню не загрузилось при загруженной карточке. Раньше ошибка глоталась
@@ -132,6 +186,7 @@ final class OrgViewModel: ObservableObject {
         if let shopId = detail?.id {
             Task { @MainActor in
                 if let cats: [Category] = try? await API.shared.list("api/v1/categories", query: ["shop_id": String(shopId)]) {
+                    categoryTree = OrgCategoryTree(cats)
                     productCategories = cats
                 }
             }
@@ -729,6 +784,9 @@ struct OrgView: View {
 
                 // «Вакансии (N)» (GET shops/{slug}/jobs); пусто — строки нет.
                 OrgJobsCard(slug: vm.slug)
+
+                // Круг И: «Акции» заведения (promotions[] карточки); нет данных — блока нет.
+                OrgPromotionsCard(items: vm.detail?.promotions ?? [], timezone: vm.detail?.timezone)
             }
 
             // Услуга (запись) или меню. У ресторана и магазина — И меню, И блок
@@ -1508,24 +1566,25 @@ struct OrgView: View {
     /// Паритет с Android: раздел без товаров не показываем — вкладка открывала
     /// «В этом разделе пока пусто» (подкатегории, скрытые позиции).
     private var categories: [Category] {
-        let all = vm.productCategories
-        let ids = Set(all.map { $0.id })
+        let tree = vm.categoryTree
         let used = Set(vm.products.compactMap { $0.categoryId })
-        // Верхний уровень: без parent_id или «сирота» (родитель не пришёл). Старый сервер — все такие.
-        let tops = all.filter { c in
-            guard let p = c.parentId, p != c.id else { return true }
-            return !ids.contains(p)
-        }
-        return tops.filter { c in
-            used.contains(c.id) || all.contains { $0.parentId == c.id && $0.id != c.id && used.contains($0.id) }
+        // Верхний уровень (OrgCategoryTree.tops): без родителя или «сирота» (родитель не пришёл;
+        // платформенный tree_parent_id корня среди категорий магазина не найдётся — это корень).
+        return tree.tops.filter { c in
+            used.contains(c.id) || tree.descendants(of: c.id).contains { used.contains($0.id) }
         }
     }
 
-    /// Непустые подкатегории активной категории.
+    /// Подкатегории активной категории (L2 и L3), у которых есть позиции — свои или во вложенных.
+    /// Заголовок L2 не теряем, если товары лежат только в её L3.
     private var activeSubcategories: [Category] {
         guard activeCat != 0 else { return [] }
+        let tree = vm.categoryTree
         let used = Set(vm.products.compactMap { $0.categoryId })
-        return vm.productCategories.filter { $0.parentId == activeCat && $0.id != activeCat && used.contains($0.id) }
+        let subs = tree.descendants(of: activeCat).filter { $0.id != activeCat }
+        return subs.filter { sub in
+            used.contains(sub.id) || tree.descendants(of: sub.id).contains { used.contains($0.id) }
+        }
     }
     private func productsOf(_ catId: Int) -> [Product] { vm.products.filter { $0.categoryId == catId } }
     private var ownProducts: [Product] { productsOf(activeCat) }
@@ -1575,7 +1634,8 @@ struct OrgView: View {
         // Поиск — по всему меню, независимо от выбранной вкладки.
         if menuSearching { return menuSearchResults }
         if activeCat == 0 { return vm.products }
-        let kids = Set(activeSubcategories.map { $0.id })
+        // Товары категории = её поддерево (сама категория, L2 и L3).
+        let kids = Set(vm.categoryTree.descendants(of: activeCat).map { $0.id })
         return vm.products.filter { $0.categoryId == activeCat || ($0.categoryId.map { kids.contains($0) } ?? false) }
     }
 

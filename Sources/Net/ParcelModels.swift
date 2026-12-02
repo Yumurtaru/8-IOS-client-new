@@ -233,9 +233,14 @@ struct ParcelQuote: Decodable {
     /// А101: вызов «на потом» — ищем курьера до времени забора. Старый сервер поля не шлёт —
     /// выбор «Когда забрать» и подсказки как раньше.
     let scheduledSearch: ParcelSchedSearch?
+    /// Круг И: SMS с кодом вручения получателю за доплату. Старый сервер — nil (переключателя нет).
+    let smsAvailable: Bool?
+    let smsFee: Decimal?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        smsAvailable = c.pBool(.smsAvailable)
+        smsFee = c.pMoney(.smsFee)
         enabled = c.pBool(.enabled)
         cityId = c.pInt(.cityId)
         couriersOnline = c.pInt(.couriersOnline)
@@ -269,7 +274,7 @@ struct ParcelQuote: Decodable {
     private enum CodingKeys: String, CodingKey {
         case enabled, cityId, couriersOnline, distanceKm, suggestedFee, minFee, maxFee, base, perKm
         case searchMinutes, maxActive, sizes, rules, rule, vehicles, intercityEnabled, loaderPrice, cargo, drivers
-        case scheduledSearch
+        case scheduledSearch, smsAvailable, smsFee
     }
 }
 
@@ -304,8 +309,11 @@ struct ParcelCourier: Decodable, Hashable {
     let lat: Double?
     let lng: Double?
     let etaMinutes: Int?
+    /// Круг И: id курьера (courier.user_id) — для жалобы (сервер сверяет, что курьер не сменился).
+    let userId: Int?
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        userId = c.pInt(.userId)
         name = c.pStr(.name) ?? "Курьер"
         phone = c.pStr(.phone) ?? ""
         car = c.pStr(.car) ?? ""
@@ -315,7 +323,7 @@ struct ParcelCourier: Decodable, Hashable {
         lng = c.pDbl(.lng)
         etaMinutes = c.pInt(.etaMinutes)
     }
-    private enum CodingKeys: String, CodingKey { case name, phone, car, rating, vehicleLabel, lat, lng, etaMinutes }
+    private enum CodingKeys: String, CodingKey { case name, phone, car, rating, vehicleLabel, lat, lng, etaMinutes, userId }
 }
 
 /// Кому предложили межгород, пока он не ответил.
@@ -400,6 +408,14 @@ struct Parcel: Decodable, Identifiable, Hashable {
     let complaint: ParcelComplaint?
     /// Круг Д (parcels №3): когда курьер нажал «Я на месте» (arrived_at; nil — не приехал / старый сервер).
     let arrivedAt: String?
+    /// Круг И: ссылка отслеживания для получателя (https://…/pt/{token}); null у старых посылок / старый сервер.
+    let trackUrl: String?
+    /// SMS с кодом вручения выбрано; доплата sms_fee (деньги — Decimal).
+    let notifySms: Bool
+    let smsFee: Decimal?
+    /// Структурная причина недоставки и сумма курьеру (fee_due: "0.00" — по вине курьера; nil — решает администратор).
+    let failCodeLabel: String?
+    let feeDue: Decimal?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -441,13 +457,20 @@ struct Parcel: Decodable, Identifiable, Hashable {
         sizeLabel = c.pStr(.sizeLabel) ?? ""
         complaint = try? c.decodeIfPresent(ParcelComplaint.self, forKey: .complaint)
         arrivedAt = c.pStr(.arrivedAt)
+        let tu = c.pStr(.trackUrl)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        trackUrl = (tu?.isEmpty == false) ? tu : nil
+        notifySms = c.pBool(.notifySms) ?? false
+        smsFee = c.pMoney(.smsFee)
+        let fl = c.pStr(.failCodeLabel)
+        failCodeLabel = (fl?.isEmpty == false) ? fl : nil
+        feeDue = c.pMoney(.feeDue)
     }
     private enum CodingKeys: String, CodingKey {
         case id, status, statusLabel, pickupAddress, dropAddress, pickupAt, fee, feeBy, distanceKm, createdAt, expiresAt
         case failReason, cancelReason, rating, offeredTo, comment, can, courier, target
         case vehicleClass, vehicleLabel, cargoKg, loaders, trip, destCityId, destCity
         case pickupName, pickupPhone, recipientName, recipientPhone, description, size, sizeLabel, complaint
-        case arrivedAt
+        case arrivedAt, trackUrl, notifySms, smsFee, failCodeLabel, feeDue
     }
 
     /// Посылка в пути — карточку и список опрашиваем раз в 15 с.
@@ -555,8 +578,10 @@ enum ParcelAPI {
     /// А81: жалоба на курьера — POST /api/v1/parcels/{id}/complaint {reason, comment}.
     /// Ответ — свежая карточка. Отказы: 409 complaint_exists | no_courier | too_old,
     /// 422 validation (details.reason / details.comment), 404, 503 unavailable.
-    static func complain(_ id: Int, reason: String, comment: String) async throws -> Parcel {
+    static func complain(_ id: Int, reason: String, comment: String, courierId: Int? = nil) async throws -> Parcel {
         var b: [String: Any] = ["reason": reason]
+        // Круг И: на какого курьера жалуемся — курьер сменился → 409 courier_changed.
+        if let cid = courierId, cid > 0 { b["courier_id"] = cid }
         if !comment.isEmpty { b["comment"] = comment }
         return try await action(id, "complaint", b)
     }

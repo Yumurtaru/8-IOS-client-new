@@ -150,8 +150,12 @@ struct CartValidateLine: Decodable {
     @LenientText var modsMissing: String?
     /// Круг Д: сервер убрал часть добавок строки (удалена/на стопе/отвязана/лимит группы). Нет — nil.
     @LenientBool var modsLimited: Bool?
+    /// Круг И (П-97 №6): товар удалён продавцом — строка `{available:false, deleted:true}`. Нет ключа — nil.
+    @LenientBool var deleted: Bool?
 }
 struct CartValidateResult: Decodable {
+    /// Круг И (П-97 №4): заведение на паузе приёма (в т.ч. из-за долга кошелька). Нет ключа — nil.
+    @LenientBool var shopPaused: Bool?
     let items: [CartValidateLine]?
     @LenientDouble var subtotal: Double?
     @LenientBool var hasIssues: Bool?

@@ -267,6 +267,7 @@ struct AdsBoardView: View {
     /// ленте и нажимал «Подать объявление» / «Мои» второй раз.
     private enum AfterAuth { case form, my }
     @State private var afterAuth: AfterAuth?
+    @ObservedObject private var adChatFeature = AdChatFeature.shared
 
     private let columns = [GridItem(.adaptive(minimum: 130), spacing: YMSpace.md)]
 
@@ -313,10 +314,20 @@ struct AdsBoardView: View {
                         if session.isLoggedIn { path.append(AdsRoute.my) } else { afterAuth = .my; showAuth = true }
                     } label: { Text("Мои") }
                 }
+                // Круг И: «Сообщения по объявлениям» (значок — непрочитанные); выключено на сервере — скрыто.
+                if session.isLoggedIn && adChatFeature.available {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button { path.append(AdsRoute.messages) } label: {
+                            Image(systemName: adChatFeature.unread > 0 ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                        }
+                        .accessibilityLabel(adChatFeature.unread > 0 ? "Сообщения по объявлениям, есть новые" : "Сообщения по объявлениям")
+                    }
+                }
             }
             .navigationDestination(for: AdsRoute.self) { route in
                 switch route {
                 case .my: MyAdsView()
+                case .messages: AdThreadsListView()
                 case .detail(let id): AdDetailView(adId: id)
                 case .job(let id): JobDetailView(jobId: id)
                 }
@@ -331,6 +342,7 @@ struct AdsBoardView: View {
                 }
             }
             .task { await vm.start() }
+            .task(id: session.isLoggedIn) { await adChatFeature.refreshUnread() }
             // Push «объявление скоро уйдёт в архив» (ad_id): раньше открывалась
             // общая лента, а «Продлить» есть только в «Мои» — туда и ведём.
             .onAppear { consumePushIntent() }
@@ -573,6 +585,8 @@ enum AdsPushIntent {
 /// Куда ходим из ленты. Отдельный тип, чтобы NavigationPath был типизированным.
 enum AdsRoute: Hashable {
     case my
+    /// Круг И: «Сообщения по объявлениям».
+    case messages
     case detail(Int)
     /// Вакансия магазина из рубрики «Вакансии».
     case job(Int)

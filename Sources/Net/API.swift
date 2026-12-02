@@ -760,14 +760,14 @@ final class API {
     func adUpdate(_ id: Int, _ body: AdSaveBody) async throws { try await putVoid("api/v1/ads/\(id)", body: body) }
     /// Оплатить и опубликовать. expectedPrice — сумма с кнопки: цена рубрики изменилась —
     /// 409 price_changed (см. AdPublishBody, priceChangedTo), денег не списано.
-    /// Ключа повтора у этой ручки на сервере нет (v1IdemReplay не зовётся): двойное
-    /// списание отсекает сам Ads::publish (активное = дубликат, платёж за 2 минуты = повтор).
+    /// Сервер принимает Idempotency-Key (П-99 №2) — повтор после обрыва не спишет дважды;
+    /// ещё и Ads::publish отсекает дубликат (активное = дубликат, платёж за 2 минуты = повтор).
     func adPublish(_ id: Int, expectedPrice: Decimal? = nil) async throws -> AdPublishResponse {
-        try await post("api/v1/ads/\(id)/publish", body: AdPublishBody(renew: nil, expectedPrice: expectedPrice.map { Money.wire($0) }))
+        try await post("api/v1/ads/\(id)/publish", body: AdPublishBody(renew: nil, expectedPrice: expectedPrice.map { Money.wire($0) }), retryKey: true)
     }
     /// Продлить действующее объявление заранее (последние 3 дня срока). Сервер продлевает только по явному renew=true.
     func adRenew(_ id: Int, expectedPrice: Decimal? = nil) async throws -> AdPublishResponse {
-        try await post("api/v1/ads/\(id)/publish", body: AdPublishBody(renew: true, expectedPrice: expectedPrice.map { Money.wire($0) }))
+        try await post("api/v1/ads/\(id)/publish", body: AdPublishBody(renew: true, expectedPrice: expectedPrice.map { Money.wire($0) }), retryKey: true)
     }
     func adArchive(_ id: Int) async throws { _ = try await post("api/v1/ads/\(id)/archive", body: [String: String]()) as EmptyResp }
     func adDelete(_ id: Int) async throws { try await deleteVoid("api/v1/ads/\(id)") }

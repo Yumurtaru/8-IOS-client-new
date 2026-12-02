@@ -110,6 +110,10 @@ struct AddressFormView: View {
     @State private var error: String?
     /// Адрес сохранён, но сервер не нашёл точку.
     @State private var noPointAfterSave = false
+    /// Круг И (П-98 №7): мягкая подсказка «Точка вне города» после сохранения (адрес уже сохранён, не блокируем).
+    @State private var cityHintText = ""
+    @State private var showCityHint = false
+    @State private var hintAddress: Address?
     @State private var locating = false
     @State private var geoNote: String?
     /// Круг Е (permissions №6): к заметке про геопозицию добавить «Открыть настройки» (отказ или только приблизительно).
@@ -237,6 +241,11 @@ struct AddressFormView: View {
         // Смахнуть шторку нельзя, пока идёт сохранение или есть несохранённые правки:
         // раньше случайный жест стирал набранные улицу, квартиру и домофон.
         .interactiveDismissDisabled(saving || isDirty)
+        .alert("Адрес сохранён", isPresented: $showCityHint) {
+            Button("Понятно") { finishAfterHint() }
+        } message: {
+            Text("\(cityHintText). Проверьте, что точка на карте указана верно.")
+        }
         .onChange(of: askDiscard) { shown in
             // Закрываем форму после того, как закрылся сам диалог: dismiss из его кнопки мог потеряться.
             if !shown && discardNow { dismiss() }
@@ -612,6 +621,7 @@ struct AddressFormView: View {
             var la: Double? = f.hasPoint ? f.lat : nil
             var lo: Double? = f.hasPoint ? f.lng : nil
             let id: Int
+            var cityHint: String? = nil
             if let existing = storedId {
                 let textMoved = Self.norm(f.street) != Self.norm(stored.street)
                     || Self.norm(f.house) != Self.norm(stored.house)
@@ -645,6 +655,7 @@ struct AddressFormView: View {
                         la = a
                         lo = b
                     }
+                    cityHint = ack.pointCheck?.hint
                 }
                 id = existing
             } else {
@@ -657,6 +668,7 @@ struct AddressFormView: View {
                     newId = list.max(by: { $0.id < $1.id })?.id ?? 0
                 }
                 id = newId
+                cityHint = ack.pointCheck?.hint
                 // Ответ POST — точка, которую нашёл (или не нашёл) сервер.
                 if let a = ack.lat, let b = ack.lng, !(a == 0 && b == 0) {
                     la = a
@@ -682,7 +694,7 @@ struct AddressFormView: View {
                 Haptics.warning()
                 return
             }
-            finish(id: id, lat: la, lng: lo)
+            finish(id: id, lat: la, lng: lo, hint: cityHint)
         } catch is CancellationError {
         } catch {
             Haptics.error()
@@ -737,7 +749,7 @@ struct AddressFormView: View {
         return b
     }
 
-    private func finish(id: Int, lat: Double?, lng: Double?) {
+    private func finish(id: Int, lat: Double?, lng: Double?, hint: String? = nil) {
         let a = Address(
             id: id, label: labelOut, city: displayCity.isEmpty ? nil : displayCity,
             street: Self.trim(f.street), house: Self.trim(f.house),
@@ -745,8 +757,23 @@ struct AddressFormView: View {
             floor: opt(f.floor), intercom: opt(f.intercom),
             lat: lat, lng: lng, isDefault: f.isDefault ? 1 : 0
         )
+        if let h = hint, !h.isEmpty {
+            // Круг И: адрес уже сохранён — сообщаем вызывающему сразу (не после подсказки), чтобы закрытие/пересоздание
+            // формы не оставило его без адреса и не привело к дублю; подсказка закрывается кнопкой «Понятно», затем форма.
+            onSaved(a)
+            hintAddress = a
+            cityHintText = h
+            showCityHint = true
+            return
+        }
         Haptics.success()
         onSaved(a)
+        dismiss()
+    }
+
+    private func finishAfterHint() {
+        hintAddress = nil
+        Haptics.success()
         dismiss()
     }
 }

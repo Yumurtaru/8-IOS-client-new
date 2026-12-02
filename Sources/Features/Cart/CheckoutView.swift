@@ -2365,6 +2365,18 @@ struct CheckoutView: View {
             if code == "items_unavailable" { markUnavailable(api) }
             pricesCheckedFor = nil
             refreshPromo()
+        } else if status == 409 && code == "mods_changed" {
+            // Круг И (П-97 №7): добавки позиции изменились. Текст сервера уже на экране;
+            // перечитываем корзину и пересчёт — в корзине появится «Убрать добавку».
+            // Сервер шлёт одиночный product_id (не product_ids): название — из строки корзины, если в details его нет.
+            var nm = (api.rejectDetails?["product_name"] ?? api.rejectDetails?["productName"] ?? "").trimmingCharacters(in: .whitespaces)
+            if nm.isEmpty, let pid = Int(api.rejectDetails?["product_id"] ?? ""),
+               let line = cart.lines.first(where: { $0.productId == pid }) {
+                nm = line.name.trimmingCharacters(in: .whitespaces)
+            }
+            if !nm.isEmpty { errorText = "Состав позиции «\(nm)» изменился — часть добавок недоступна. Обновите корзину" }
+            pricesCheckedFor = nil
+            refreshPromo()
         } else if code == "shop_closed" || (status == 422 && code == nil) {
             // checkout №5: заведение закрылось, пока экран был открыт (422 «…оформите предзаказ»;
             // П-92 — shop_closed). Перечитываем карточку — экран сам переходит в предзаказ
@@ -2473,7 +2485,7 @@ struct CheckoutView: View {
                         }
                         continue
                     }
-                    if let t = CheckoutLineIssue.text(available: row.available, portionsLeft: row.portionsLeft) {
+                    if let t = CheckoutLineIssue.text(available: row.available, portionsLeft: row.portionsLeft, deleted: row.deleted) {
                         issues[line.key] = t
                     }
                     if row.available != true { gone.append(line.name); continue }

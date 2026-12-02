@@ -266,7 +266,8 @@ final class CheckoutBgTask {
 /// checkout №4: пометка под позицией оформления по сверке строк (POST api/cart/validate).
 /// Паритет с Android: «осталось N порций» — только при малом остатке (до 10).
 enum CheckoutLineIssue {
-    static func text(available: Bool?, portionsLeft: Int?) -> String? {
+    static func text(available: Bool?, portionsLeft: Int?, deleted: Bool? = nil) -> String? {
+        if deleted == true { return "Товар удалён — уберите из заказа в корзине" }
         if let n = portionsLeft, n >= 0, n <= 10 {
             return n == 0 ? "Порции закончились" : "Осталось \(n) \(portionsWord(n))"
         }

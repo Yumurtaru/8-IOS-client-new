@@ -275,6 +275,8 @@ struct FeedComment: Identifiable {
     var status = "published"
     var canDelete = false
     var repliesCount = 0
+    /// Круг И: причина, по которой модератор скрыл/отклонил комментарий (только автору; старый сервер — nil).
+    var rejectReason: String?
 
     init(json d: [String: Any]) {
         id = CityJSON.int(d["id"])
@@ -287,6 +289,7 @@ struct FeedComment: Identifiable {
         status = st.isEmpty ? "published" : st
         canDelete = CityJSON.bool(d["can_delete"])
         repliesCount = CityJSON.int(d["replies_count"])
+        rejectReason = CityJSON.optStr(d["reject_reason"])
     }
 }
 
