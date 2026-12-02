@@ -727,6 +727,46 @@ final class API {
         let r: AvatarResp = try await send(req, as: AvatarResp.self, upload: true)
         return r.avatar
     }
+    /// Круг К: заявка на возврат с фото — POST api/v1/returns как multipart (поля формы + `photos[]`, до 5).
+    /// Ключ повтора передаёт экран (один на отправку, повтор после обрыва — тот же): граница тела из ключа,
+    /// байты тела при повторе те же. Ответ: photos_saved / photos_failed.
+    func createReturnWithPhotos(_ b: ReturnCreateBody, photos: [Data], idempotencyKey: String) async throws -> ReturnCreatedResp {
+        let boundary = "Boundary-\(idempotencyKey)"
+        var req = URLRequest(url: URL(string: API.base + "/api/v1/returns")!)
+        req.httpMethod = "POST"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        if let token = TokenStore.access { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(value)\r\n".data(using: .utf8)!)
+        }
+        field("order_id", String(b.orderId))
+        field("type", b.type)
+        field("reason_code", b.reasonCode)
+        if let t = b.reasonText, !t.isEmpty { field("reason_text", t) }
+        if let m = b.refundMethod, !m.isEmpty { field("refund_method", m) }
+        if let lines = b.items, !lines.isEmpty {
+            // Сервер разбирает items строкой-JSON (multipart): [{"item_id":…,"qty":…}].
+            let arr: [[String: Any]] = lines.map { ["item_id": $0.itemId, "qty": $0.qty] }
+            if let d = try? JSONSerialization.data(withJSONObject: arr), let s = String(data: d, encoding: .utf8) {
+                field("items", s)
+            }
+        }
+        for (i, jpeg) in photos.prefix(5).enumerated() {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"photos[]\"; filename=\"return-\(i + 1).jpg\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+            body.append(jpeg)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        req.httpBody = body
+        return try await send(req, as: ReturnCreatedResp.self, upload: true)
+    }
+
     // ── Доска объявлений (routes/ads.php) ──────────────────────────────────
     //
     // Загрузка фото лежит ЗДЕСЬ, а не в отдельном файле: send() приватный и

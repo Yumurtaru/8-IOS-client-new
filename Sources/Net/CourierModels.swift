@@ -93,6 +93,8 @@ struct AppFeatures: Equatable {
     var sellerApp: CourierAppLinks?
     /// П-95: вход по коду из SMS (features.otp_login). Нет ключа / false — прежний вход.
     var otpLogin: Bool = false
+    /// П-101: upload_limits.post_max_bytes — предел тела запроса. nil — сервер не сообщил, 0 — без предела.
+    var uploadPostMaxBytes: Int?
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -122,7 +124,14 @@ struct AppFeatures: Equatable {
                            supportPhone: supportPhoneOf((d["support"] as? [String: Any])?["phone"]),
                            supportEmail: supportEmailOf((d["support"] as? [String: Any])?["email"]),
                            sellerApp: sellerLinks(d["seller_app"]),
-                           otpLogin: JSONLenient.bool(d["otp_login"]) ?? false)
+                           otpLogin: JSONLenient.bool(d["otp_login"]) ?? false,
+                           uploadPostMaxBytes: uploadPostMax(d["upload_limits"]))
+    }
+
+    /// upload_limits {post_max_bytes, file_max_bytes}: post_max_bytes >= 0 или nil (нет данных / мусор).
+    static func uploadPostMax(_ v: Any?) -> Int? {
+        guard let o = v as? [String: Any], let n = JSONLenient.int(o["post_max_bytes"]), n >= 0 else { return nil }
+        return n
     }
 
     /// seller_app {ios, android, web}; не объект — nil.

@@ -598,6 +598,12 @@ struct ReturnCreateView: View {
     @State private var eligibility: ReturnEligibility?
     /// Круг И: способ возврата — "bonus" (по умолчанию) | "manual".
     @State private var refundMethod = "bonus"
+    /// Круг К: фото к заявке (до 5), идут multipart `photos[]`; ключ повтора отправки с фото.
+    @State private var photoDrafts: [ReturnPhotoDraft] = []
+    @State private var photosLoading = false
+    @State private var photoKey: String?
+    /// Сервер не сохранил фото (или не принимает их) — текст на экране «Заявка отправлена».
+    @State private var photosNote: String?
 
     private var eligibleOrders: [Order] {
         // Записи на услуги и брони — не возвращаются как товар.
@@ -632,7 +638,7 @@ struct ReturnCreateView: View {
         if outcomeUnknown { return !sending && lastBody != nil }
         // Пока состав грузится — не отправляем: ушёл бы «весь заказ» вместо выбранного.
         return selectedOrderId != nil && !sending && !linesLoading && eligibility?.eligible != false && !nothingPicked
-            && !nothingReturnable && !otherWithoutText
+            && !nothingReturnable && !otherWithoutText && !photosLoading
     }
     /// «Другое» без текста магазину ничего не объясняет (сайт в профиле тоже требует текст).
     private var otherWithoutText: Bool {
@@ -830,6 +836,11 @@ struct ReturnCreateView: View {
                         .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
                 }
 
+                // Круг К: фото к заявке (необязательно, до 5).
+                section(title: "Фото (необязательно)") {
+                    ReturnPhotosField(drafts: $photoDrafts, loading: $photosLoading, locked: locked)
+                }
+
                 if let error {
                     Text(error)
                         .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
@@ -872,6 +883,11 @@ struct ReturnCreateView: View {
             Text("Продавец рассмотрит возврат. Статус появится в списке возвратов.")
                 .font(YMFont.callout).foregroundStyle(YMColor.muted)
                 .multilineTextAlignment(.center).padding(.horizontal, YMSpace.xxxl)
+            if let note = photosNote {
+                Text(note)
+                    .font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
+                    .multilineTextAlignment(.center).padding(.horizontal, YMSpace.xxxl)
+            }
             Button { dismiss() } label: { Text("Готово") }
                 .buttonStyle(YMPrimaryButtonStyle())
                 .padding(.horizontal, YMSpace.xl).padding(.top, YMSpace.sm)
@@ -986,6 +1002,20 @@ struct ReturnCreateView: View {
         if selectedOrderId == id { eligibility = r }
     }
 
+    /// Отправка заявки: без фото — как раньше (JSON, ключ повтора); с фото — multipart.
+    /// Возвращает текст о фото, которые сервер не сохранил (nil — всё в порядке).
+    private func submit(_ body: ReturnCreateBody, photos: [Data], key: String) async throws -> String? {
+        if photos.isEmpty {
+            try await API.shared.postVoid("api/v1/returns", body: body, retryKey: true)
+            return nil
+        }
+        await FeaturesStore.shared.refresh()
+        let cap = ReturnPhotoSize.cap(postMax: FeaturesStore.shared.current.uploadPostMaxBytes)
+        let fitted = await ReturnPhotoSize.fit(photos, limit: cap)
+        let r = try await API.shared.createReturnWithPhotos(body, photos: fitted, idempotencyKey: key)
+        return r.photosNote(sent: fitted.count)
+    }
+
     private func send() {
         // Двойное нажатие до перерисовки создавало две заявки на возврат
         // (вторая отказом «уже есть активная заявка» затирала успех).
@@ -1006,12 +1036,19 @@ struct ReturnCreateView: View {
         }
         sending = true; error = nil
         lastBody = body
+        // С фото — multipart со своим ключом повтора (тот же, пока ответа не было).
+        let key = photoKey ?? UUID().uuidString.lowercased()
+        if !photoDrafts.isEmpty { photoKey = key }
+        let photoData = photoDrafts.map { $0.data }
         Task {
             do {
                 // П-27.14: ключ повтора — после обрыва связи повтор получает ответ
                 // первого запроса, а не «уже есть заявка».
-                try await API.shared.postVoid("api/v1/returns", body: body, retryKey: true)
-                await MainActor.run { Haptics.success(); sending = false; outcomeUnknown = false; done = true }
+                let note = try await submit(body, photos: photoData, key: key)
+                await MainActor.run {
+                    Haptics.success(); sending = false; outcomeUnknown = false
+                    photosNote = note; photoKey = nil; done = true
+                }
             } catch is CancellationError {
                 await MainActor.run { sending = false; outcomeUnknown = true; notSent = false; mayHaveSent = true }
             } catch {
@@ -1024,6 +1061,7 @@ struct ReturnCreateView: View {
                 await MainActor.run {
                     self.error = error.localizedDescription; sending = false
                     outcomeUnknown = unknown; notSent = wasNotSent
+                    if !unknown { photoKey = nil }
                     if unknown && !wasNotSent { mayHaveSent = true }
                 }
             }
