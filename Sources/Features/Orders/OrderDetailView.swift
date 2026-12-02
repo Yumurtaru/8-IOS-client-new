@@ -153,7 +153,9 @@ final class OrderDetailViewModel: ObservableObject {
             if let a = error as? APIError, a.isUnknownOutcome, a.rejectStatus == nil {
                 var maybeDone = false
                 switch a {
-                case .timeout, .network, .server: maybeDone = true
+                case .timeout, .network: maybeDone = true
+                // .server — это и 5xx, и 200 с success:false (окончательный отказ): «могла пройти» только у общего текста 5xx.
+                case .server(let m): maybeDone = m == APIError.serverText("Ошибка сервера", status: 500)
                 case .http(let code): maybeDone = code >= 500
                 default: break
                 }

@@ -2712,8 +2712,9 @@ extension CheckoutView {
         s.promo = appliedCode
         s.dishComments = dishComments.filter { !$0.value.isEmpty }
         s.payment = payment.rawValue
-        s.byTime = byTime
-        s.preorderAt = preorderAt
+        // Время из черновика ещё ждёт карточку заведения — не затираем его на диске пустым.
+        s.byTime = draftByTime ?? byTime
+        s.preorderAt = draftPreorderAt ?? preorderAt
         s.tipChoice = tipChoice
         s.tipCustom = tipCustom
         s.leaveAtDoor = leaveAtDoor
