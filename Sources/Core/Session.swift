@@ -95,7 +95,12 @@ final class Session: ObservableObject {
     private func restoreIfLocked() {
         guard !signedOutExplicitly else { return }
         TokenStore.prepareInstall()
-        if token == nil, let t = TokenStore.access, !t.isEmpty { token = t }
+        if token == nil, let t = TokenStore.access, !t.isEmpty {
+            token = t
+            // Круг Л: вход восстановлен (запуск в фоне до разблокировки) — корневая задача уже отработала
+            // с пустым входом, поэтому токен push отправляем сейчас (повтор той же связки отсекается внутри).
+            Task { await Push.shared.registerIfPossible() }
+        }
         if cityId == nil {
             let c = UserDefaults.standard.integer(forKey: "cityId")
             if c != 0 { cityId = c; cityName = cityName ?? UserDefaults.standard.string(forKey: "cityName") }

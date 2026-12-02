@@ -95,6 +95,10 @@ struct YumurtaApp: App {
                         Task { await OrderWidgetBridge.syncOnActive() }
                         // П-93: срок «без звука» в чате города вышел (старый сервер) — вернуть прежний уровень.
                         Task { await CityChatMuteSync.restoreDue() }
+                        // Круг Л: токен push — повтор при каждом возврате (прошлая отправка не удалась, токен сменился,
+                        // разрешение включили в Настройках). Уже отправленная связка повторно не уходит.
+                        AppDelegate.registerIfAuthorizedNow()
+                        Task { await Push.shared.registerIfPossible() }
                     }
                 }
                 .task {

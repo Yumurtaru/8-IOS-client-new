@@ -541,13 +541,10 @@ struct SupportTicketView: View {
         .background(YMColor.bg.ignoresSafeArea())
         .navigationTitle("Обращение №\(id)")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await vm.load(silent: vm.ticket != nil) }
+        .task(id: scenePhase == .active) { await pollLoop() }
         .onReceive(NotificationCenter.default.publisher(for: .ymSupportPushed)) { n in
             if let pid = n.object as? Int, pid != id { return }
             Task { await vm.load(silent: true) }
-        }
-        .onChange(of: scenePhase) { p in
-            if p == .active { Task { await vm.load(silent: true) } }
         }
         // Сервер принял ответ — только теперь очищаем поле.
         .onChange(of: vm.sentCount) { _ in draft = "" }
@@ -556,6 +553,18 @@ struct SupportTicketView: View {
         // Ссылки в сообщениях: свой домен — во встроенном Safari, прочие https/http — в браузере.
         .environment(\.openURL, OpenURLAction { url in openMessageLink(url) })
         .sheet(item: $link) { l in SafariSheet(url: l.url).ignoresSafeArea() }
+    }
+
+    /// Круг Л: загрузка при открытии / возврате в приложение, затем опрос раз в 15 с, пока экран на виду.
+    /// В фоне задача отменяется (id меняется), возврат запускает её заново — сразу с запроса.
+    private func pollLoop() async {
+        guard scenePhase == .active else { return }
+        await vm.load(silent: vm.ticket != nil)
+        while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            if Task.isCancelled { return }
+            await vm.load(silent: true)
+        }
     }
 
     private func openMessageLink(_ url: URL) -> OpenURLAction.Result {

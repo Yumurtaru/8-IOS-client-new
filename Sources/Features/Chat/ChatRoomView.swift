@@ -81,6 +81,7 @@ struct ChatRoomView: View {
         .onAppear { screenAppeared() }
         .onDisappear { screenDisappeared() }
         .onReceive(NotificationCenter.default.publisher(for: .ymChatPushed)) { note in handlePush(note) }
+        .onReceive(NotificationCenter.default.publisher(for: .ymChatPollNow)) { note in handlePollNow(note) }
         .onReceive(NotificationCenter.default.publisher(for: .ymChatRestoreText)) { note in handleRestoreText(note) }
         .onReceive(Session.shared.$accountEpoch.dropFirst()) { _ in accountChanged() }
         .sheet(item: $model.sheet, onDismiss: { sheetDismissed() }) { s in
@@ -147,6 +148,14 @@ struct ChatRoomView: View {
         guard id > 0 else { return }
         // Push: сообщения нет в загруженном — идём вниз (оно новее), а не стоим на месте.
         Task { await showFocus(id, scroll: true, fromPush: true) }
+    }
+
+    /// Круг Л: push по этой открытой комнате — один опрос сразу, не ждём паузу цикла.
+    private func handlePollNow(_ note: Notification) {
+        guard model.visible, let d = note.object as? [String: Int], (d["room"] ?? 0) == model.roomId else { return }
+        let c = d["city"] ?? 0
+        if c > 0, let mine = model.cityId, mine > 0, mine != c { return }
+        Task { await model.pollOnce() }
     }
 
     /// Неотправленное из закрывшейся модели этой же комнаты: дописываем к полю ввода открытого экрана.

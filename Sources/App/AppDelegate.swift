@@ -61,7 +61,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// Разрешение уже есть — только регистрируемся в APNs (токен обновляется), окно не показываем.
-    func registerIfAuthorized() {
+    func registerIfAuthorized() { Self.registerIfAuthorizedNow() }
+
+    /// Без экземпляра: зовётся и при возврате в приложение (Круг Л) — разрешение могли включить в Настройках iPhone,
+    /// токен мог смениться; didRegister… отправит его на сервер (повтор той же связки отсекается в Push).
+    static func registerIfAuthorizedNow() {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
@@ -133,6 +137,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
            id == VisibleChat.orderId {
             completionHandler([])
             return
+        }
+        // Круг Л: push по открытой комнате (даже беззвучной) будит её опрос сразу, баннер ниже может быть заглушён.
+        if (info["type"] as? String) == "chat_reply", let rid = Self.intValue(info["room_id"]), rid > 0,
+           ChatLive.isLive(roomId: rid, cityId: Self.intValue(info["city_id"]) ?? 0) {
+            let wake: [String: Int] = ["room": rid, "city": Self.intValue(info["city_id"]) ?? 0]
+            NotificationCenter.default.post(name: .ymChatPollNow, object: wake)
         }
         // «Чат города»: комната открыта на экране — баннер не нужен, сообщение придёт опросом.
         if (info["type"] as? String) == "chat_reply", let rid = Self.intValue(info["room_id"]),

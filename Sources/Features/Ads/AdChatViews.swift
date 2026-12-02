@@ -230,6 +230,7 @@ final class AdChatRoomModel: ObservableObject {
 
     private var started = false
     private var polling = false
+    private var pollAgain = false
     private var readBusy = false
     private var pumping = false
 
@@ -283,10 +284,24 @@ final class AdChatRoomModel: ObservableObject {
     }
 
     /// Новые сообщения (after_id). Пока есть мои непрочитанные — перечитываем последнюю страницу, чтобы обновить «прочитано».
-    func poll() async {
-        guard started, !polling else { return }
+    func poll(requeue: Bool = true) async {
+        // Круг Л: push/событие пришло во время идущего опроса — после него опрашиваем ещё раз.
+        // Плановый тик цикла экрана (requeue: false) при идущем опросе просто пропускается.
+        if polling { if requeue { pollAgain = true }; return }
         polling = true
         defer { polling = false }
+        // Круг Л: первая загрузка не удалась — опрос повторяет её, чат не замерзает.
+        if !started {
+            await start()
+            return
+        }
+        repeat {
+            pollAgain = false
+            await pollOnceBody()
+        } while pollAgain && !Task.isCancelled
+    }
+
+    private func pollOnceBody() async {
         do {
             if messages.contains(where: { $0.mine && !$0.read }) {
                 let h = try await AdChatAPI.history(threadId: threadId)
@@ -519,7 +534,7 @@ struct AdChatRoomView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { break }
-                await vm.poll()
+                await vm.poll(requeue: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .ymAdChatPushed)) { n in

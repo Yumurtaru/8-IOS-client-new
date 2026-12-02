@@ -7,6 +7,8 @@ import Combine
 extension Notification.Name {
     /// Push chat_reply, когда эта комната уже открыта: объект — [String: Int] с ключами room, city, mid (старый формат — просто id сообщения).
     static let ymChatPushed = Notification.Name("ym.chatPushed")
+    /// Круг Л: push chat_reply по открытой комнате (баннер заглушён) — сразу один опрос; объект [String: Int] room, city.
+    static let ymChatPollNow = Notification.Name("ym.chatPollNow")
     /// Неотправленный текст закрывающейся модели комнаты → открытому экрану той же комнаты: [String: Any] room, city, text.
     static let ymChatRestoreText = Notification.Name("ym.chatRestoreText")
 }
