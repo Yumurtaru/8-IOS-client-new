@@ -80,10 +80,19 @@ enum OrderLiveActivity {
         switch OrderFlow.normalize(status) {
         case "cancelled":            return .cancelled
         case "done":                 return .done
-        case "in_delivery", "ready": return .onWay
-        case "preparing":            return .preparing
+        case "in_delivery":          return .onWay
+        // «ready» сервер (Notify::orderStep) отдаёт как «preparing»: так шкала не прыгает между push и списком.
+        case "preparing", "ready":   return .preparing
         default:                     return .placed
         }
+    }
+
+    /// Подпись шага, если сервер не прислал status_title: готовый заказ — «Готов…», а не «Готовится».
+    static func fallbackTitle(status: String?, step: OrderStep, isPickup: Bool) -> String {
+        if OrderFlow.normalize(status) == "ready" {
+            return isPickup ? "Готов — можно забирать" : "Готов, ждёт курьера"
+        }
+        return step.title(isPickup: isPickup)
     }
 
     static func isFinished(_ status: String?) -> Bool {
@@ -96,9 +105,21 @@ enum OrderLiveActivity {
         let token: String
     }
 
-    static func sendToken(orderId: Int, token: String) async {
-        guard serverPushEnabled else { return }
-        try? await API.shared.postVoid(tokenPath, body: TokenBody(orderId: orderId, token: token))
+    /// true — сервер принял токен (или отправка выключена). false — сбой сети: токен нужно досылать.
+    @discardableResult
+    static func sendToken(orderId: Int, token: String) async -> Bool {
+        guard serverPushEnabled else { return true }
+        do {
+            try await API.shared.postVoid(tokenPath, body: TokenBody(orderId: orderId, token: token))
+            return true
+        } catch {
+            // Явный отказ сервера (404, 422…) — повтор не поможет, не досылаем. Нет ответа (сеть, таймаут, 5xx) — досылаем.
+            if let e = error as? APIError {
+                if let c = e.rejectStatus, c < 500 { return true }
+                if case .http(let c) = e, c < 500 { return true }
+            }
+            return false
+        }
     }
 }
 
@@ -108,6 +129,8 @@ enum OrderActivityController {
     private static let lock = NSLock()
     private static var observedTokens = Set<String>()
     private static var observingPush = false
+    /// Токены, которые сервер ещё не принял (сбой сети): orderId -> hex. Досылаются при обновлении активности (под lock).
+    private static var pendingTokens = [Int: String]()
     /// Заказы, чья активность обновляется прямо сейчас, и время последнего обновления (под lock).
     private static var refreshing = Set<Int>()
     private static var lastRefresh = [Int: Date]()
@@ -186,6 +209,7 @@ enum OrderActivityController {
     private static func refreshClaimed(_ orderId: Int) async {
         guard let activity = find(orderId) else { return }
         observeToken(activity)
+        await flushPendingToken(orderId)
         guard let o: OrderDetail = try? await API.shared.get("api/v1/orders/\(orderId)") else { return }
         let isPickup = activity.attributes.isPickup
         let step = OrderLiveActivity.step(for: o.status)
@@ -199,7 +223,7 @@ enum OrderActivityController {
         }
         let title = (o.statusTitle ?? "").trimmingCharacters(in: .whitespaces)
         let state = OrderActivityAttributes.ContentState(
-            step: step, statusText: title.isEmpty ? step.title(isPickup: isPickup) : title,
+            step: step, statusText: title.isEmpty ? OrderLiveActivity.fallbackTitle(status: o.status, step: step, isPickup: isPickup) : title,
             etaMinutes: eta, etaAt: etaAt(eta), courierName: courier)
         if OrderLiveActivity.isFinished(o.status) {
             await finish(activity, state)
@@ -271,9 +295,33 @@ enum OrderActivityController {
         Task {
             for await data in a.pushTokenUpdates {
                 let hex = data.map { String(format: "%02x", $0) }.joined()
-                await OrderLiveActivity.sendToken(orderId: orderId, token: hex)
+                await deliverToken(orderId: orderId, hex: hex)
             }
         }
+    }
+
+    /// Отправка токена: при сбое запоминаем пару и досылаем при следующем обновлении активности.
+    private static func deliverToken(orderId: Int, hex: String) async {
+        let ok = await OrderLiveActivity.sendToken(orderId: orderId, token: hex)
+        recordTokenResult(orderId: orderId, hex: hex, ok: ok)
+    }
+
+    /// Синхронно (NSLock нельзя держать в async-контексте).
+    private static func recordTokenResult(orderId: Int, hex: String, ok: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if ok { if pendingTokens[orderId] == hex { pendingTokens[orderId] = nil } } else { pendingTokens[orderId] = hex }
+    }
+
+    private static func pendingToken(_ orderId: Int) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingTokens[orderId]
+    }
+
+    private static func flushPendingToken(_ orderId: Int) async {
+        guard let hex = pendingToken(orderId) else { return }
+        await deliverToken(orderId: orderId, hex: hex)
     }
 
     /// Push о заказе, пока приложение открыто (AppDelegate постит .ymOrderPushed).

@@ -16,7 +16,7 @@ struct OrderLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: ymStepIcon(context.state.step))
+                    Image(systemName: ymStepIcon(context.state.step, isPickup: context.attributes.isPickup))
                         .font(.title2)
                         .foregroundColor(WidgetTheme.gold)
                 }
@@ -42,12 +42,12 @@ struct OrderLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: ymStepIcon(context.state.step))
+                Image(systemName: ymStepIcon(context.state.step, isPickup: context.attributes.isPickup))
                     .foregroundColor(WidgetTheme.gold)
             } compactTrailing: {
                 OrderCompactTrailing(state: context.state)
             } minimal: {
-                Image(systemName: ymStepIcon(context.state.step))
+                Image(systemName: ymStepIcon(context.state.step, isPickup: context.attributes.isPickup))
                     .foregroundColor(WidgetTheme.gold)
             }
             .keylineTint(WidgetTheme.gold)
@@ -85,7 +85,7 @@ struct OrderLockScreenView: View {
                     .foregroundColor(WidgetTheme.gold)
             }
             HStack(alignment: .firstTextBaseline) {
-                Image(systemName: ymStepIcon(state.step))
+                Image(systemName: ymStepIcon(state.step, isPickup: attributes.isPickup))
                     .foregroundColor(WidgetTheme.gold)
                 Text(isStale ? ymStaleText : state.statusText)
                     .font(.title3.weight(.bold))
@@ -142,7 +142,8 @@ struct OrderCompactTrailing: View {
         } else if state.step == .cancelled {
             Image(systemName: "xmark").foregroundColor(WidgetTheme.danger)
         } else if let at = state.etaAt, at > Int(Date().timeIntervalSince1970) {
-            Text(Date(timeIntervalSince1970: TimeInterval(at)), style: .timer)
+            // timerInterval + countsDown: после расчётного времени останавливается на 0:00, а не считает вверх.
+            Text(timerInterval: Date()...Date(timeIntervalSince1970: TimeInterval(at)), countsDown: true)
                 .monospacedDigit()
                 .frame(maxWidth: 48)
                 .foregroundColor(WidgetTheme.gold)

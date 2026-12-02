@@ -761,7 +761,7 @@ private struct ReserveTableView: View {
             } else if case .notConnected? = api {
                 // Точно не ушло (нет сети). Исход прошлой отправки это не проясняет —
                 // если она была неизвестной, форма остаётся запертой.
-                self.error = error.userMessage ?? "Нет соединения с интернетом"
+                self.error = error.userMessage ?? "Нет подключения к интернету"
                 if !unsure { reload += 1 }
             } else if unsure, api?.rejectStatus == 429 {
                 // Повтор упёрся в лимит запросов — исход первой отправки всё ещё неизвестен.

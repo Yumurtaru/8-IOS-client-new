@@ -121,6 +121,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (info["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(info["gift_id"])) }
         // Круг Г: решение по возврату — открытый экран «Возвраты» перечитывается сразу.
         if (info["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
+        // Квитанция кассы (store_purchase) = заказ с кассы/киоска выдан: виджет «Активный заказ»
+        // перечитываем, чтобы он не висел на «Готов — можно забирать» (push done для кассы не шлётся).
+        if (info["type"] as? String) == "store_purchase" { Task { await OrderWidgetBridge.refreshFromPush() } }
         // П-72 п.3: открытый экран общего заказа перечитывается сразу.
         Self.postGroupCart(info)
         // Сообщение чата по заказу, который открыт на экране: баннер не нужен, чат уже перечитан выше.
@@ -194,6 +197,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     group.cancelAll()
                 }
                 once.call(.failed)
+            }
+            return
+        }
+        // store_purchase (квитанция кассы, если сервер разбудит приложение): снимок виджета — заново.
+        if (userInfo["type"] as? String) == "store_purchase", !Self.isForeign(userInfo) {
+            let once = FetchCompletionOnce(completionHandler)
+            Task {
+                await OrderWidgetBridge.refreshFromPush()
+                once.call(.newData)
             }
             return
         }

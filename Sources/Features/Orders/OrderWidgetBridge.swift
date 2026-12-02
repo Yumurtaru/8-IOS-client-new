@@ -67,7 +67,7 @@ enum OrderWidgetBridge {
                 s.shopName = a.shopName
                 let title = (a.statusTitle ?? "").trimmingCharacters(in: .whitespaces)
                 let step = OrderLiveActivity.step(for: a.status)
-                s.statusText = title.isEmpty ? step.title(isPickup: a.deliveryType == "pickup") : title
+                s.statusText = title.isEmpty ? OrderLiveActivity.fallbackTitle(status: a.status, step: step, isPickup: a.deliveryType == "pickup") : title
                 s.step = step.rawValue
             } else {
                 s.orderId = nil

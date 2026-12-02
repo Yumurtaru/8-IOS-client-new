@@ -27,11 +27,11 @@ extension View {
 }
 
 /// Иконка шага заказа.
-func ymStepIcon(_ step: OrderStep) -> String {
+func ymStepIcon(_ step: OrderStep, isPickup: Bool = false) -> String {
     switch step {
     case .placed:    return "bag.fill"
     case .preparing: return "flame.fill"
-    case .onWay:     return "bicycle"
+    case .onWay:     return isPickup ? "bag.fill" : "bicycle"
     case .done:      return "checkmark.circle.fill"
     case .cancelled: return "xmark.circle.fill"
     }

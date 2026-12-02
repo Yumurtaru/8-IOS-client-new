@@ -148,7 +148,7 @@ struct PlusView: View {
                 .font(YMFont.callout)
                 .foregroundStyle(YMColor.onAccent.opacity(0.85))
             if let cb = i.cashbackBonus, cb > 0 {
-                Text("Повышенный кэшбэк +\(formatCashback(cb))%")
+                Text("Повышенный кешбэк +\(formatCashback(cb))%")
                     .font(YMFont.subhead)
                     .foregroundStyle(YMColor.onAccent)
                     .padding(.top, YMSpace.xs)

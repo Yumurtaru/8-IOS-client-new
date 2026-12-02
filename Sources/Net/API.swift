@@ -26,12 +26,12 @@ enum APIError: LocalizedError {
         case .server(let m): return m
         case .rejected(_, let m, _): return m
         // Код ответа человеку ничего не говорит («Ошибка сервера (502)») — пишем по-русски.
-        case .http:          return "Сервер временно недоступен. Попробуйте позже"
-        case .network, .notConnected: return "Нет соединения с интернетом"
-        case .timeout:       return "Превышено время ожидания. Попробуйте ещё раз"
-        case .unauthorized:  return "Сессия истекла, войдите снова"
+        case .http:          return "Сервер временно недоступен — попробуйте позже"
+        case .network, .notConnected: return "Нет подключения к интернету"
+        case .timeout:       return "Сервер не отвечает — попробуйте ещё раз"
+        case .unauthorized:  return "Сессия истекла — войдите снова"
         case .guestNeedsLogin: return "Войдите, чтобы продолжить"
-        case .decoding:      return "Не удалось обработать ответ"
+        case .decoding:      return "Ошибка ответа сервера — обновите приложение"
         case .walletShortage(_, _, _, let m): return m
         }
     }
@@ -44,7 +44,7 @@ enum APIError: LocalizedError {
         // 403/409/422 без текста: «Нет доступа» и «код 422» не объясняли, что делать.
         case 403: return "Недостаточно прав для этого действия"
         case 404: return "Не найдено — возможно, уже удалено"
-        case 408: return "Превышено время ожидания. Попробуйте ещё раз"
+        case 408: return "Сервер не отвечает — попробуйте ещё раз"
         case 409: return "Данные уже изменились — обновите экран и попробуйте снова"
         case 413: return "Файл слишком большой"
         case 422: return "Проверьте введённые данные"
@@ -58,7 +58,7 @@ enum APIError: LocalizedError {
     static func serverText(_ msg: String, status: Int) -> String {
         guard status >= 500 else { return msg }
         let generic = ["Внутренняя ошибка сервера", "Ошибка формирования ответа", "Ошибка сервера"]
-        return generic.contains(msg) ? "Ошибка на сервере. Попробуйте ещё раз через минуту" : msg
+        return generic.contains(msg) ? "Сервер временно недоступен — попробуйте позже" : msg
     }
     /// Стоит ли повторять запрос при этой ошибке (для идемпотентных GET).
     var isRetryable: Bool {

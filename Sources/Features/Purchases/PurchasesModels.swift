@@ -87,6 +87,8 @@ struct PurchaseReturn: Codable, Hashable {
     @LenientInt var id: Int?
     var type: String?
     var status: String?
+    /// Подпись статуса от сервера (если пришла) — приоритетнее нашего словаря.
+    var statusTitle: String?
     @LenientDecimal var amount: Decimal?
     var createdAt: String?
     var fiscal: PurchaseFiscal?
@@ -173,6 +175,17 @@ enum PurchaseFlash {
 }
 
 enum PurchasesLogic {
+    /// Подпись статуса возврата в покупке: `status_title` сервера, иначе словарь экрана возвратов;
+    /// неизвестный код (и сырые closed/refunded латиницей) человеку не показываем.
+    static func returnStatusLabel(status: String?, title: String?) -> String? {
+        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        switch (status ?? "").lowercased() {
+        case "pending", "approved", "rejected", "refunded", "closed":
+            return ReturnStatus.label(status)
+        default:
+            return nil
+        }
+    }
     /// Слияние страниц: новые в конец, дубли по id отбрасываются, порядок сервера сохраняется.
     static func merge(_ current: [Purchase], _ incoming: [Purchase]) -> [Purchase] {
         var seen = Set<Int>()

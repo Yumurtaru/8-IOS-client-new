@@ -17,6 +17,30 @@ private let adReportReasons: [(String, String)] = [
     ("other", "Другое"),
 ]
 
+/// Номер объявления: сервер хранит цифры с ведущей 7 («79991234567»).
+enum AdPhoneFmt {
+    private static func digits(_ raw: String) -> String { raw.filter { $0.isNumber } }
+
+    /// «+7 999 123-45-67» для 11 цифр с 7/8 в начале; иначе номер как есть.
+    static func pretty(_ raw: String) -> String {
+        var d = digits(raw)
+        if d.count == 11, d.hasPrefix("8") { d = "7" + d.dropFirst() }
+        guard d.count == 11, d.hasPrefix("7") else { return raw }
+        let a = Array(d)
+        let code = String(a[1...3]), p1 = String(a[4...6]), p2 = String(a[7...8]), p3 = String(a[9...10])
+        return "+7 \(code) \(p1)-\(p2)-\(p3)"
+    }
+
+    /// Адрес для набора: `tel:+7…` (без «+» часть операторов «7…» не набирает).
+    static func dialURL(_ raw: String) -> URL? {
+        var d = digits(raw)
+        if d.count == 11, d.hasPrefix("8") { d = "7" + d.dropFirst() }
+        guard !d.isEmpty else { return nil }
+        let plus = (d.count == 11 && d.hasPrefix("7")) || raw.contains("+") ? "+" : ""
+        return URL(string: "tel:" + plus + d)
+    }
+}
+
 @MainActor
 final class AdDetailViewModel: ObservableObject {
     @Published var ad: AdDetail?
@@ -86,8 +110,11 @@ final class AdDetailViewModel: ObservableObject {
         }
     }
 
-    func report(_ id: Int, reason: String) async {
-        do { try await API.shared.adReport(id, reason: reason, comment: nil); toast = "Жалоба отправлена, спасибо" }
+    func report(_ id: Int, reason: String, comment: String = "") async {
+        // Комментарий к жалобе необязателен (сервер принимает до 500 знаков).
+        let c = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sent: String? = c.isEmpty ? nil : String(c.prefix(500))
+        do { try await API.shared.adReport(id, reason: reason, comment: sent); toast = "Жалоба отправлена, спасибо" }
         // Текст сервера («Вы уже жаловались…», лимит, сессия) вместо одного общего.
         catch { toast = (error as? LocalizedError)?.errorDescription ?? "Не удалось отправить жалобу" }
     }
@@ -99,6 +126,9 @@ struct AdDetailView: View {
     @State private var bigPhoto: String?
     @State private var showReport = false
     @State private var reason = adReportReasons[0].0
+    /// Выбранная причина жалобы ждёт необязательного комментария (alert с полем).
+    @State private var reportReason: String?
+    @State private var reportComment = ""
     @Environment(\.openURL) private var openURL
     /// Телефон, избранное и жалоба требуют входа (сервер отвечает 401). Гость
     /// раньше видел «Телефон недоступен» / «Не удалось…» и не знал, что надо войти.
@@ -149,10 +179,28 @@ struct AdDetailView: View {
         }
         .confirmationDialog("Пожаловаться", isPresented: $showReport, titleVisibility: .visible) {
             ForEach(adReportReasons, id: \.0) { value, label in
-                Button(label) { Task { await vm.report(adId, reason: value) } }
+                Button(label) { reportReason = value; reportComment = "" }
             }
             Button("Отмена", role: .cancel) {}
         }
+        .alert("Что не так?", isPresented: Binding(
+            get: { reportReason != nil }, set: { if !$0 { reportReason = nil } }
+        )) {
+            TextField("Комментарий (необязательно)", text: $reportComment)
+            // Причина захвачена при построении alert: SwiftUI обнуляет reportReason раньше действия кнопки.
+            if let r = reportReason {
+                Button("Отправить") { sendReport(r) }
+            }
+            Button("Отмена", role: .cancel) { reportReason = nil }
+        } message: {
+            Text("Коротко опишите причину жалобы — так модератор разберётся быстрее.")
+        }
+    }
+
+    private func sendReport(_ r: String) {
+        let c = reportComment
+        reportReason = nil
+        Task { await vm.report(adId, reason: r, comment: c) }
     }
 
     private func content(_ a: AdDetail) -> some View {
@@ -216,10 +264,9 @@ struct AdDetailView: View {
 
                 if let p = vm.phone {
                     Button {
-                        let digits = p.filter { $0.isNumber || $0 == "+" }
-                        if let u = URL(string: "tel://\(digits)") { openURL(u) }
+                        if let u = AdPhoneFmt.dialURL(p) { openURL(u) }
                     } label: {
-                        Label("Позвонить: \(p)", systemImage: "phone.fill")
+                        Label("Позвонить: \(AdPhoneFmt.pretty(p))", systemImage: "phone.fill")
                             .font(YMFont.headline).foregroundStyle(YMColor.onAccent)
                             .frame(maxWidth: .infinity).padding(.vertical, 14)
                             .background(YMColor.accent, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))

@@ -76,7 +76,7 @@ enum CityAPI {
         }
         if status == 401 { err.needsLogin = true; if err.code.isEmpty { err.code = "auth" } }
         if status >= 500 && err.message == APIError.httpText(status) {
-            err.message = "Сервер временно недоступен. Попробуйте позже"
+            err.message = "Сервер временно недоступен — попробуйте позже"
         }
         if err.isFeatureDisabled {
             if path.hasPrefix("api/v1/gifts") || path.contains("hanging") {

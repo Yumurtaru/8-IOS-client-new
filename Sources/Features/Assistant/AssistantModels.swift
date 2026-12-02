@@ -154,7 +154,7 @@ enum AssistantAPI {
         let msg = env?.error?.message
         throw AssistantFailure(status: code,
                                message: (200..<300).contains(status) && msg == nil
-                                   ? "Не удалось обработать ответ"
+                                   ? "Ошибка ответа сервера — обновите приложение"
                                    : AssistantText.askError(code, msg),
                                // convertFromSnakeCase переименовывает и ключи details: chat_id может прийти как chatId.
                                chatId: AssistantText.chatIdFrom502(code, env?.error?.details?["chat_id"] ?? env?.error?.details?["chatId"]))

@@ -211,7 +211,7 @@ private struct LevelRow: View {
                 .strokeBorder(isCurrent ? YMColor.accent : YMColor.hairline, lineWidth: isCurrent ? 1.5 : 1)
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), кэшбэк \(level.cashback ?? 0)%\(isCurrent ? ", текущий уровень" : "")")
+        .accessibilityLabel("\(name), кешбэк \(level.cashback ?? 0)%\(isCurrent ? ", текущий уровень" : "")")
     }
 
     private var minText: String {

@@ -674,7 +674,7 @@ struct CityMapView: View {
                         .shadow(color: Color.black.opacity(0.18), radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Где я")
+                .accessibilityLabel("Моё местоположение")
             }
             if let sel = selection {
                 card(sel)

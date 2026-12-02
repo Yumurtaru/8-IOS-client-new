@@ -67,6 +67,7 @@ final class MyAdsViewModel: ObservableObject {
         defer { paying = false }
         // Списание из кошелька — сначала Face ID / код-пароль; отмена — ничего не списываем.
         if (ad.renewPrice ?? 0) > 0, !(await PayConfirm.confirm(reason: "Подтвердите оплату объявления из кошелька")) { return }
+        let before = AdBefore(status: ad.status, expiresAt: ad.expiresAt)
         do {
             // Сумма с кнопки: цена рубрики поменялась, пока экран был открыт, —
             // сервер откажет 409 price_changed, ничего не списав.
@@ -78,7 +79,7 @@ final class MyAdsViewModel: ObservableObject {
             let msg = (error as? LocalizedError)?.errorDescription ?? "Не удалось опубликовать"
             // 409 «не хватает денег» сервер отдаёт с суммами, но до экрана
             // доходит текст — показываем его и предлагаем пополнить кошелёк.
-            if Self.isShortage(error, msg) { shortage = msg } else { await failNote(ad.stableId, error, msg) }
+            if Self.isShortage(error, msg) { shortage = msg } else { await failNote(ad.stableId, error, msg, renew: false, before: before) }
         }
     }
 
@@ -94,6 +95,7 @@ final class MyAdsViewModel: ObservableObject {
         paying = true
         defer { paying = false }
         if (ad.renewPrice ?? 0) > 0, !(await PayConfirm.confirm(reason: "Подтвердите продление объявления из кошелька")) { return }
+        let before = AdBefore(status: ad.status, expiresAt: ad.expiresAt)
         do {
             let r = try await API.shared.adRenew(ad.stableId, expectedPrice: ad.renewPrice)
             let charged = r.charged ?? 0
@@ -101,20 +103,36 @@ final class MyAdsViewModel: ObservableObject {
             await load()
         } catch {
             let msg = (error as? LocalizedError)?.errorDescription ?? "Не удалось продлить"
-            if Self.isShortage(error, msg) { shortage = msg } else { await failNote(ad.stableId, error, msg) }
+            if Self.isShortage(error, msg) { shortage = msg } else { await failNote(ad.stableId, error, msg, renew: true, before: before) }
         }
+    }
+
+    /// Статус и срок объявления до нажатия «Оплатить»/«Продлить» — чтобы после потерянного ответа понять, прошла ли оплата.
+    private struct AdBefore {
+        let status: String?
+        let expiresAt: String?
     }
 
     /// Отказ «Оплатить»/«Продлить»: сначала перечитываем список (409, неизвестный исход),
     /// потом текст. Цена изменилась — «нажмите ещё раз» только если кнопка осталась;
     /// исход неизвестен — совет проверить баланс перед повтором (как в форме и в Android).
-    private func failNote(_ id: Int, _ error: Error, _ msg: String) async {
+    private func failNote(_ id: Int, _ error: Error, _ msg: String, renew: Bool, before: AdBefore) async {
         await reloadOnConflict(error)
         if (error as? APIError)?.priceChangedTo != nil {
             let retry = items.first(where: { $0.stableId == id }).map { Self.hasPayButton($0) } ?? false
             toast = Self.priceChangedText(error, retry: retry) ?? msg
         } else if (error as? APIError)?.rejectStatus == nil {
-            toast = msg + ". Проверьте баланс кошелька перед повтором"
+            // Исход неизвестен: после перечитывания смотрим, что стало с объявлением (как в форме).
+            let now = items.first(where: { $0.stableId == id })
+            let done = renew
+                ? (now != nil && now?.expiresAt != before.expiresAt)
+                : (now?.status == "active" && before.status != "active")
+            if done {
+                toast = renew ? "Ответ сервера не дошёл, но объявление продлено — платить ещё раз не нужно"
+                              : "Ответ сервера не дошёл, но объявление опубликовано — платить ещё раз не нужно"
+            } else {
+                toast = msg + ". Проверьте баланс кошелька перед повтором"
+            }
         } else {
             toast = msg
         }
@@ -283,9 +301,12 @@ struct MyAdsView: View {
                     confirmDelete = nil
                 }
             }
-            Button("Удалить", role: .destructive) {
-                if let ad = confirmDelete { Task { await vm.remove(ad) } }
-                confirmDelete = nil
+            // Карточка захвачена при построении alert: binding может обнулить confirmDelete раньше действия.
+            if let ad = confirmDelete {
+                Button("Удалить", role: .destructive) {
+                    Task { await vm.remove(ad) }
+                    confirmDelete = nil
+                }
             }
             Button("Отмена", role: .cancel) { confirmDelete = nil }
         } message: {

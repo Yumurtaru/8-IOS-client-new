@@ -475,9 +475,9 @@ struct GroupCartView: View {
                 }.buttonStyle(YMGhostButtonStyle(color: YMColor.accent))
             }
             if g.isOpen, g.joined {
-                Button("Изменить мои позиции") { startReplaceMine(g) }
+                Button("Обновить мои позиции из корзины") { startReplaceMine(g) }
                     .buttonStyle(YMSecondaryButtonStyle()).disabled(vm.busy)
-                Text("Добавьте блюда в корзину этого заведения и нажмите «Изменить мои позиции» — они попадут в общий заказ.")
+                Text("Добавьте блюда в корзину этого заведения и нажмите «Обновить мои позиции из корзины» — они попадут в общий заказ.")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let slug = g.shop?.slug, !slug.isEmpty {
@@ -487,7 +487,7 @@ struct GroupCartView: View {
                 }
             }
             if g.isOwner, !g.isFinished {
-                Button(g.isLocked ? "Открыть" : "Закрыть для правок") {
+                Button(g.isLocked ? "Открыть для правок" : "Закрыть для правок") {
                     let unlock = g.isLocked
                     Task {
                         await vm.run {
@@ -496,7 +496,7 @@ struct GroupCartView: View {
                     }
                 }.buttonStyle(YMSecondaryButtonStyle()).disabled(vm.busy)
 
-                Button("Оформить") { startCheckout(g) }
+                Button("Оформить заказ · \(Money.format(checkoutSum(g)))") { startCheckout(g) }
                     .buttonStyle(YMPrimaryButtonStyle()).disabled(vm.busy || !canCheckout(g))
                 if g.memberList.flatMap({ $0.itemList }).contains(where: { !$0.isAvailable }) {
                     Text("Есть позиции, которых нет в наличии, — попросите участников их убрать.")
@@ -506,7 +506,7 @@ struct GroupCartView: View {
                 Button("Отменить общий заказ") { confirm = .cancelGroup }
                     .buttonStyle(YMGhostButtonStyle(color: YMColor.statusCancel)).disabled(vm.busy)
             } else if !g.isOwner, g.joined, !g.isFinished {
-                Button("Выйти") { confirm = .leave }
+                Button("Выйти из общего заказа") { confirm = .leave }
                     .buttonStyle(YMGhostButtonStyle(color: YMColor.statusCancel)).disabled(vm.busy)
             }
             if g.status == "ordered", g.isOwner, let oid = g.orderId, oid > 0 {
@@ -557,6 +557,11 @@ struct GroupCartView: View {
     }
 
     // MARK: Оформление (владелец)
+
+    /// Сумма на кнопке оформления — как в итоге экрана (общий итог или сумма позиций участников).
+    private func checkoutSum(_ g: GroupCart) -> Decimal {
+        g.total ?? g.memberList.reduce(Decimal(0)) { $0 + ($1.subtotal ?? 0) }
+    }
 
     private func startCheckout(_ g: GroupCart) {
         guard canCheckout(g) else { return }
@@ -673,7 +678,7 @@ struct GroupCartView: View {
     @ViewBuilder private func confirmButtons(_ g: GroupCart) -> some View {
         switch confirm {
         case .replaceMine:
-            Button("Изменить мои позиции") { sendMine(g) }
+            Button("Обновить мои позиции из корзины") { sendMine(g) }
         case .cancelGroup:
             Button("Отменить общий заказ", role: .destructive) {
                 Task { if await vm.run({ try await GroupCartAPI.leaveOrCancel(code) }) { onClose() } }

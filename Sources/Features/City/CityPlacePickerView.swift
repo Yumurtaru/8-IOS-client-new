@@ -76,7 +76,7 @@ struct CityPlacePickerView: View {
         if mapFailed { return "Карта не загрузилась — закройте её и откройте снова" }
         if !(userMoved || initial != nil) {
             return approxLocated ? "Место определено приблизительно — передвиньте карту к дому"
-                                 : "Передвиньте карту к дому или нажмите «Где я»"
+                                 : "Передвиньте карту к дому или нажмите «Моё местоположение»"
         }
         if curZoom < Self.minAddressZoom { return "Приблизьте карту, чтобы точнее указать дом" }
         return nil
@@ -201,7 +201,7 @@ struct CityPlacePickerView: View {
                         .shadow(color: Color.black.opacity(0.18), radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Где я")
+                .accessibilityLabel("Моё местоположение")
             }
             Button { done() } label: { Text(addressMode && outOfCity ? "Всё равно сохранить" : "Готово") }
                 .buttonStyle(YMPrimaryButtonStyle())

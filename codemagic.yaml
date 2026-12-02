@@ -150,8 +150,10 @@ workflows:
           # (иначе Apple: ITMS-90473 / отказ загрузки). Версию выше могли поднять автоматически.
           for EXT in Generated/YumurtaWidgets-Info.plist Generated/YumurtaNotificationService-Info.plist; do
             [ -f "$EXT" ] || continue
-            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$EXT" \n              || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$EXT"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $NUM" "$EXT" \n              || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $NUM" "$EXT"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$EXT" \
+              || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$EXT"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $NUM" "$EXT" \
+              || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $NUM" "$EXT"
             echo "  $EXT: версия $VERSION, сборка $NUM"
           done
 

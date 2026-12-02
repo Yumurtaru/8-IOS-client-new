@@ -521,6 +521,8 @@ struct SupportTicketView: View {
     @StateObject private var vm: SupportTicketVM
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
+    /// Ссылка своего сайта из сообщения поддержки — во встроенном Safari.
+    @State private var link: PayLink?
     private let nowYear = SupportTicketText.moscowYear()
 
     init(id: Int) {
@@ -551,6 +553,20 @@ struct SupportTicketView: View {
         .onChange(of: vm.sentCount) { _ in draft = "" }
         .onAppear { SupportTicketLive.openId = id }
         .onDisappear { if SupportTicketLive.openId == id { SupportTicketLive.openId = nil } }
+        // Ссылки в сообщениях: свой домен — во встроенном Safari, прочие https/http — в браузере.
+        .environment(\.openURL, OpenURLAction { url in openMessageLink(url) })
+        .sheet(item: $link) { l in SafariSheet(url: l.url).ignoresSafeArea() }
+    }
+
+    private func openMessageLink(_ url: URL) -> OpenURLAction.Result {
+        let s = (url.scheme ?? "").lowercased()
+        guard s == "https" || s == "http" else { return .discarded }
+        let host = (url.host ?? "").lowercased()
+        if s == "https" && (host == "yumurta.ru" || host == "www.yumurta.ru") {
+            link = PayLink(url: url)
+            return .handled
+        }
+        return .systemAction
     }
 
     @ViewBuilder private var content: some View {
@@ -616,7 +632,9 @@ struct SupportTicketView: View {
     private func scrollDown(_ proxy: ScrollViewProxy) {
         let n = messages.count
         guard n > 0 else { return }
-        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(n - 1, anchor: .bottom) }
+        // Длинный ответ поддержки открываем с начала (.top), своё сообщение — по низу.
+        let lastMine = messages[n - 1].mine == true
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(n - 1, anchor: lastMine ? .bottom : .top) }
     }
 
     private func bubble(_ m: SupportTicketMessage) -> some View {
@@ -628,8 +646,9 @@ struct SupportTicketView: View {
             if mine { Spacer(minLength: 40) }
             VStack(alignment: .leading, spacing: 2) {
                 if !mine { Text(who).font(YMFont.caption2).foregroundStyle(YMColor.accent) }
-                Text(text).font(YMFont.body).foregroundStyle(mine ? YMColor.onAccent : YMColor.text)
+                Text(Self.linkified(text)).font(YMFont.body).foregroundStyle(mine ? YMColor.onAccent : YMColor.text)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
                 if !time.isEmpty {
                     Text(time).font(YMFont.caption)
                         .foregroundStyle(mine ? YMColor.onAccent.opacity(0.75) : YMColor.muted)
@@ -646,6 +665,29 @@ struct SupportTicketView: View {
         // VoiceOver: «Поддержка, 6 октября, 23:00: текст» одним элементом.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(who + (time.isEmpty ? "" : ", \(time)") + ": " + text)
+    }
+
+    /// Текст сообщения со ссылками (http/https) — нажимаются, остальное как есть.
+    private static func linkified(_ text: String) -> AttributedString {
+        var attr = AttributedString(text)
+        guard let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return attr }
+        let full = NSRange(location: 0, length: (text as NSString).length)
+        for m in det.matches(in: text, options: [], range: full) {
+            guard let url = m.url, let sr = Range(m.range, in: text), let ar = Range(sr, in: attr) else { continue }
+            let sc = (url.scheme ?? "").lowercased()
+            guard sc == "https" || sc == "http" else { continue }
+            // «yumurta.ru» без схемы детектор превращает в http:// — свой домен повышаем до https.
+            var shown = url
+            let h = (url.host ?? "").lowercased()
+            if sc == "http", h == "yumurta.ru" || h == "www.yumurta.ru",
+               var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                comps.scheme = "https"
+                if let u = comps.url { shown = u }
+            }
+            attr[ar][AttributeScopes.FoundationAttributes.LinkAttribute.self] = shown
+            attr[ar][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
+        }
+        return attr
     }
 
     private func replyBar(_ t: SupportTicketDetail) -> some View {

@@ -76,7 +76,7 @@ struct ReturnReason: Identifiable, Hashable {
 private let returnReasons: [ReturnReason] = [
     .init(code: "bad_quality",   label: "Плохое качество"),
     .init(code: "wrong_item",    label: "Привезли не то"),
-    .init(code: "not_delivered", label: "Не доставлено"),
+    .init(code: "not_delivered", label: "Не доставили"),
     .init(code: "changed_mind",  label: "Передумал(а)"),
     .init(code: "other",         label: "Другое"),
 ]

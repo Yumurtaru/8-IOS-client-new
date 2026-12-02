@@ -250,7 +250,7 @@ struct PurchaseDetailView: View {
                 Spacer(minLength: 8)
                 Text("−" + Money.format(r.amount ?? 0)).font(YMFont.body).foregroundStyle(YMColor.statusCancel)
             }
-            if let s = r.status, !s.isEmpty {
+            if let s = PurchasesLogic.returnStatusLabel(status: r.status, title: r.statusTitle) {
                 Text(s).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
             }
             // Реквизиты чека возврата и «Скопировать» — как у покупки (паритет с Android).

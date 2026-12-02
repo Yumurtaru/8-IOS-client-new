@@ -118,7 +118,12 @@ final class AdFormViewModel: ObservableObject {
     /// выбрасывало набранные заголовок и описание.
     @Published private var savedText = ""
     private var textSnapshot: String {
-        [title, desc, price, phone, address].joined(separator: "\u{1}")
+        // Все поля формы: текст, рубрика, состояние, торг, скрытие телефона, город (как «Выйти без сохранения?» на Android).
+        let text: [String] = [title, desc, price, phone, address]
+        let catKey: String = String(chosen?.stableId ?? 0)
+        let flags: String = (negotiable ? "1" : "0") + (hidePhone ? "1" : "0")
+        let other: [String] = [catKey, String(condition), flags, String(cityId ?? 0)]
+        return (text + other).joined(separator: "\u{1}")
     }
     var hasUnsavedText: Bool { !loading && textSnapshot != savedText }
 
@@ -271,7 +276,7 @@ final class AdFormViewModel: ObservableObject {
         // раньше человек узнавал о них только после отправки, и то об одном поле.
         if let problem = fieldsProblem { toast = problem; return 0 }
         // Снимок до запроса: набранное, пока шёл ответ, сохранённым не считаем.
-        let snap = textSnapshot
+        var snap = textSnapshot
         do {
             if adId > 0 {
                 try await API.shared.adUpdate(adId, body(catId: catId, priceAllowed: priceAllowed))
@@ -297,6 +302,7 @@ final class AdFormViewModel: ObservableObject {
                     // уходит он, а не «очистка». Условие — повторно после запроса: пока он шёл,
                     // человек мог выбрать город сам.
                     cityId = c
+                    snap = textSnapshot
                 }
             }
             if !silent { toast = "Сохранено" }
@@ -472,6 +478,10 @@ struct AdFormView: View {
     let onPublished: (Int) -> Void
 
     @StateObject private var vm = AdFormViewModel()
+    /// «Закрыть» при несохранённом вводе — «Выйти без сохранения?».
+    @State private var confirmClose = false
+    /// Публикация прошла: форма держится до показа сообщения «Опубликовано, списано N ₽».
+    @State private var finishing = false
     @State private var picked: [PhotosPickerItem] = []
     /// Фото, на удаление которого ждём подтверждения («Удалить фото?»).
     @State private var photoToDelete: AdPhoto?
@@ -490,14 +500,20 @@ struct AdFormView: View {
             .navigationTitle(editAdId > 0 ? "Правка объявления" : "Новое объявление")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { Button("Закрыть") { dismiss() }.disabled(vm.busy) }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Закрыть") { closeTapped() }.disabled(vm.busy || finishing)
+                }
             }
             // Пока идёт оплата/публикация или загрузка фото, форма не закрывается
             // (ни «Закрыть», ни смахивание): раньше закрытая посреди оплаты форма
             // прятала итог — списано ли и опубликовано ли.
             // Набранный, но не сохранённый текст смахиванием тоже не теряем —
             // закрыть можно кнопкой «Закрыть».
-            .interactiveDismissDisabled(vm.busy || vm.hasUnsavedText)
+            .interactiveDismissDisabled(vm.busy || vm.hasUnsavedText || finishing)
+            .confirmationDialog("Выйти без сохранения?", isPresented: $confirmClose, titleVisibility: .visible) {
+                Button("Выйти", role: .destructive) { dismiss() }
+                Button("Остаться", role: .cancel) {}
+            }
             .task { await vm.start(editAdId: editAdId, categoryOff: categoryOff) }
             // Шторка — на всём экране формы, а не на строке Form: строку List может
             // пересоздать прокрутка, и шторка на ней закрывалась бы сама.
@@ -537,6 +553,20 @@ struct AdFormView: View {
                         }
                 }
             }
+        }
+    }
+
+    private func closeTapped() {
+        if vm.hasUnsavedText { confirmClose = true } else { dismiss() }
+    }
+
+    /// Публикация прошла: сообщение (тост модели) видно ~2 с, и только потом форма закрывается.
+    private func finishPublish(_ id: Int) {
+        finishing = true
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            onPublished(id)
+            dismiss()
         }
     }
 
@@ -631,6 +661,7 @@ struct AdFormView: View {
                                     // одно касание удаляло все фото. borderless —
                                     // каждая ✕ только своя (как в iOS-продавце).
                                     .buttonStyle(.borderless)
+                                    .disabled(finishing)
                                     .offset(x: 6, y: -6)
                                     .alert("Удалить фото?", isPresented: Binding(
                                         get: { photoToDelete?.stableId == p.stableId },
@@ -651,6 +682,7 @@ struct AdFormView: View {
                 PhotosPicker(selection: $picked, maxSelectionCount: vm.chosen?.photosLimit ?? 8, matching: .images) {
                     Label("Добавить фото", systemImage: "camera")
                 }
+                .disabled(finishing)
                 Text(Self.photosHint(vm.chosen?.photosLimit ?? 8))
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
@@ -733,11 +765,11 @@ struct AdFormView: View {
                 } label: {
                     HStack { Spacer(); Text("Сохранить"); Spacer() }
                 }
-                .disabled(vm.busy || (vm.chosen == nil && vm.offCatId == nil))
+                .disabled(vm.busy || finishing || (vm.chosen == nil && vm.offCatId == nil))
 
                 if vm.showPay {
                 Button {
-                    Task { await vm.publish { id in onPublished(id); dismiss() } }
+                    Task { await vm.publish { id in finishPublish(id) } }
                 } label: {
                     HStack {
                         Spacer()
@@ -748,7 +780,7 @@ struct AdFormView: View {
                         Spacer()
                     }
                 }
-                .disabled(vm.busy || vm.chosen == nil || (!vm.isDraft && !vm.canPublish))
+                .disabled(vm.busy || finishing || vm.chosen == nil || (!vm.isDraft && !vm.canPublish))
                 }
             } footer: {
                 Text("Объявление публикуется сразу после оплаты. За нарушение правил площадки объявление может быть заблокировано.")
