@@ -701,7 +701,7 @@ struct HomeView: View {
                                 title: item.name ?? "—",
                                 tag: item.category ?? item.shopName,
                                 rating: nil,
-                                photoURL: API.thumbURL(item.imageThumb, item.photo),
+                                photoURL: API.imageURL(item.photo),   // карточка 146 pt — card 600 px, не превью
                                 tone: idx,
                                 // Паритет с Android: цена в карточке подборки.
                                 priceText: Money.format(Money.dec(item.price)),
@@ -728,7 +728,7 @@ struct HomeView: View {
                                 title: item.name ?? "—",
                                 tag: item.category ?? item.shopName,
                                 rating: nil,
-                                photoURL: API.thumbURL(item.imageThumb, item.photo),
+                                photoURL: API.imageURL(item.photo),   // карточка 146 pt — card 600 px, не превью
                                 tone: idx,
                                 // Паритет с Android: цена в карточке подборки.
                                 priceText: Money.format(Money.dec(item.price)),
@@ -964,6 +964,7 @@ struct HomeView: View {
                 do {
                     if on { try await API.shared.postVoid("api/v1/favorites/\(id)") }
                     else  { try await API.shared.deleteVoid("api/v1/favorites/\(id)") }
+                    await MainActor.run { OrgFavIds.shared.mark(id, on: on) }
                 } catch {
                     await MainActor.run {
                         if on { favShops.remove(id) } else { favShops.insert(id) }
@@ -1002,6 +1003,8 @@ struct HomeView: View {
         guard session.isLoggedIn else { favShops = []; favPopular = []; return }
         // Для id с запросом «в пути» оставляем локальную отметку — ответ
         // сервера мог быть снят до этого нажатия.
+        // Версия набора избранных заведений — до запроса (перф №7).
+        let favVer = await MainActor.run { OrgFavIds.shared.version }
         // Два независимых запроса — параллельно (раньше шли друг за другом).
         async let idsReq: [Int]? = try? await API.shared.list("api/v1/product-favorites/ids")
         async let favsReq: [Shop]? = try? await API.shared.list("api/v1/favorites")
@@ -1012,6 +1015,12 @@ struct HomeView: View {
             favPopular = next
         }
         if let favs = favsRes {
+            // Перф №7: набор id для карточки заведения — пока нет нажатий «в пути»
+            // и не было тапов по ♥ с момента запроса.
+            if favBusyShops.isEmpty {
+                let serverIds = favs.map { $0.id }
+                await MainActor.run { OrgFavIds.shared.replace(with: serverIds, ifVersion: favVer) }
+            }
             var next = Set(favs.map { $0.id })
             for b in favBusyShops { if favShops.contains(b) { next.insert(b) } else { next.remove(b) } }
             favShops = next

@@ -235,7 +235,7 @@ private struct ApplyOrgFormView: View {
         if orgName.trimmingCharacters(in: .whitespaces).count < 2 { return "Укажите название организации" }
         if fullName.trimmingCharacters(in: .whitespaces).count < 2 { return "Укажите ФИО" }
         if !phoneOk { return "Номер в формате +7 900 000-00-00" }
-        if !trimmedEmail.isEmpty && !trimmedEmail.contains("@") { return "Проверьте email" }
+        if !trimmedEmail.isEmpty && !trimmedEmail.contains("@") { return "Проверьте адрес почты" }
         if needCode && emailCode.trimmingCharacters(in: .whitespaces).isEmpty { return "Введите код из письма" }
         if !PdConsent.allowed(pdChecked) { return PdConsent.error }
         return nil
@@ -291,7 +291,7 @@ private struct ApplyOrgFormView: View {
                 }
                 // П-23.5: почта и код подтверждения для нового владельца.
                 Section {
-                    TextField("Email", text: $email)
+                    TextField("Почта", text: $email)
                         .textContentType(.emailAddress)
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)

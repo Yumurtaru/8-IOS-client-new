@@ -619,7 +619,7 @@ private struct SearchSection: View {
     private func productResultCard(_ p: Product, tone: Int) -> some View {
         Button { rememberQuery(); go(.product(p.id)) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                PhotoPlaceholder(url: API.thumbURL(p.imageThumb, p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 16, tone: tone, fit: true, maxPixel: 600, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 150, height: 96)
                     .overlay(alignment: .bottomLeading) {
                         if (p.isPromoted ?? 0) == 1 {
@@ -952,6 +952,7 @@ private struct SearchSection: View {
     private func loadFavIds() async {
         // Гость: сердечки прошлого аккаунта не показываем.
         guard session.isLoggedIn else { favProducts = []; favShops = []; return }
+        let favVer = await MainActor.run { OrgFavIds.shared.version }   // перф №7: до запроса
         // Два независимых запроса — параллельно.
         async let idsReq: [Int]? = try? await API.shared.list("api/v1/product-favorites/ids")
         async let favsReq: [Shop]? = try? await API.shared.list("api/v1/favorites")
@@ -961,6 +962,8 @@ private struct SearchSection: View {
         }
         if let favs = favsRes {
             favShops = Set(favs.map { $0.id })
+            let serverIds = favs.map { $0.id }
+            await MainActor.run { OrgFavIds.shared.replace(with: serverIds, ifVersion: favVer) }   // перф №7
         }
     }
 
@@ -1427,13 +1430,17 @@ private struct FavoritesSection: View {
         // Отмена (ушли на карточку, «Повторить» во время загрузки) — не ошибка:
         // раньше список стирался и показывалось английское
         // «The operation couldn't be completed (Swift.CancellationError…)».
+        let favVer = await MainActor.run { OrgFavIds.shared.version }   // перф №7: до запроса
         async let sReq: Result<[Shop], Error> = Self.favResult { try await API.shared.list("api/v1/favorites") }
         async let pReq: Result<[Product], Error> = Self.favResult { try await API.shared.list("api/v1/product-favorites") }
         let (rs, rp) = await (sReq, pReq)
         if case .failure(let e) = rs, e is CancellationError { return }   // следующий запуск .task загрузит заново
         if case .failure(let e) = rp, e is CancellationError { return }
         switch rs {
-        case .success(let v): shops = v; errShops = nil
+        case .success(let v):
+            shops = v; errShops = nil
+            let serverIds = v.map { $0.id }
+            await MainActor.run { OrgFavIds.shared.replace(with: serverIds, ifVersion: favVer) }   // перф №7
         case .failure(let e): shops = []; errShops = "Не удалось загрузить избранные заведения: \(e.localizedDescription)"
         }
         switch rp {
@@ -1465,6 +1472,7 @@ private struct FavoritesSection: View {
         do {
             if on { try await API.shared.postVoid("api/v1/favorites/\(id)") }
             else  { try await API.shared.deleteVoid("api/v1/favorites/\(id)") }
+            await MainActor.run { OrgFavIds.shared.mark(id, on: on) }
         } catch {
             await MainActor.run {
                 if on { favShops.remove(id) } else { favShops.insert(id) }
@@ -1582,7 +1590,7 @@ private struct FavProductCard: View {
     var body: some View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
-                PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo), label: "ФОТО", radius: 0, tone: tone, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО", radius: 0, tone: tone, fit: true, maxPixel: 600, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(height: 120).frame(maxWidth: .infinity).clipped()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(product.name ?? "—")

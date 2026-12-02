@@ -386,7 +386,7 @@ struct GroupCartView: View {
             Text(g.shop?.name ?? "Заведение").font(YMFont.title3).foregroundStyle(YMColor.text)
             Text(statusText(g)).font(YMFont.callout).foregroundStyle(YMColor.accent)
             if let o = g.owner?.name, !o.isEmpty {
-                Text(g.isOwner ? "Владелец: вы" : "Владелец: \(o)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text(g.isOwner ? "Организатор: вы" : "Организатор: \(o)").font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
             if let d = g.deadlineAt, !d.isEmpty, !g.isFinished {
                 Text("Действует до \(DateFmt.short(d))").font(YMFont.caption).foregroundStyle(YMColor.muted)
@@ -571,7 +571,7 @@ struct GroupCartView: View {
             // nil — ошибка; закрытый набор prepareCheckout уже открыл обратно сам.
             guard let g = await vm.prepareCheckout() else { return }
             guard g.isOwner, !g.isFinished else {
-                vm.actionError = g.isFinished ? "Общий заказ уже оформлен или отменён" : "Это действие доступно только владельцу"
+                vm.actionError = g.isFinished ? "Общий заказ уже оформлен или отменён" : "Это может сделать только организатор"
                 await vm.releaseCheckoutLock()
                 return
             }

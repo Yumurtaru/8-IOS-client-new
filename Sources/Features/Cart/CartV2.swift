@@ -386,6 +386,7 @@ private struct CartV2SuggestTile: View {
                     .foregroundStyle(YMColor.onAccent)
                     .frame(width: 32, height: 32)
                     .background(YMUi.accentFill, in: Circle())
+                    .contentShape(Circle().inset(by: -6))   // зона нажатия 44 pt
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Добавить в корзину, \(product.name ?? "товар")")

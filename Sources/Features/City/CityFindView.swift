@@ -1197,7 +1197,7 @@ struct CityMyReservationsView: View {
         }
         .background(YMColor.bg.ignoresSafeArea())
         .navigationBarHidden(false)
-        .navigationTitle("Мои брони")
+        .navigationTitle("Мои брони товаров")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: session.isLoggedIn) { await load() }
         .refreshable { await load(gesture: true) }

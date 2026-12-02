@@ -946,7 +946,7 @@ struct ProductView: View {
                     .aspectRatio(1, contentMode: .fit)
                     .background(YMUi.photoBg)
                     .overlay {
-                        PhotoPlaceholder(url: API.thumbURL(p.imageThumb, p.photo), label: "ФОТО", radius: 0, tone: tone, fit: false, emptyNote: PhotoPlaceholder.noProductPhoto)
+                        PhotoPlaceholder(url: API.imageURL(p.photo), label: "ФОТО", radius: 0, tone: tone, fit: false, maxPixel: 600, emptyNote: PhotoPlaceholder.noProductPhoto)
                     }
                     .clipped()
                 Text(p.name ?? "—")
@@ -1130,6 +1130,7 @@ struct ProductView: View {
                 .strokeBorder(active ? Color.clear : YMColor.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func slotCell(_ slot: Slot) -> some View {
@@ -1153,6 +1154,7 @@ struct ProductView: View {
         }
         .buttonStyle(.plain)
         .disabled(taken)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: Top controls

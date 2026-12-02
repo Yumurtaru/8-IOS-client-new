@@ -1237,7 +1237,7 @@ struct OrderDetailView: View {
                 HStack {
                     if vm.actionBusy { ProgressView().tint(YMColor.onAccent) }
                     else if vm.checkingPayment { Text("Проверяем оплату…") }
-                    else { Label("Оплатить картой", systemImage: "creditcard.fill") }
+                    else { Label("Оплатить онлайн", systemImage: "creditcard.fill") }
                 }
             }
             .buttonStyle(YMPrimaryButtonStyle())
@@ -1265,7 +1265,7 @@ struct OrderDetailView: View {
                     ForEach(1...5, id: \.self) { i in
                         Image(systemName: i <= reviewRating ? "star.fill" : "star")
                             .font(.system(size: 28))
-                            .foregroundStyle(i <= reviewRating ? YMColor.accent : YMColor.hairline)
+                            .foregroundStyle(i <= reviewRating ? YMColor.accent : YMColor.muted)
                             .onTapGesture { Haptics.light(); reviewRating = i }
                             .accessibilityLabel("Общая оценка: \(i) из 5")
                             .accessibilityAddTraits(.isButton)
@@ -1533,6 +1533,7 @@ private struct TimelineRow: View {
                         .frame(width: 2, height: 34)
                 }
             }
+            .accessibilityHidden(true)   // кружок/галочка — состояние говорит accessibilityValue
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.custom(YMFont.golosName(state == .todo ? .regular : .semibold), fixedSize: 15))
@@ -1544,9 +1545,21 @@ private struct TimelineRow: View {
             .padding(.top, 3)
             Spacer(minLength: 0)
         }
+        // VoiceOver: шаг одной строкой + состояние («выполнено» / «сейчас» / «ещё впереди») —
+        // иначе пройденный и текущий шаг отличаются только цветом кружка.
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(stateSpoken)
         .onAppear {
             guard state == .active, !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+
+    private var stateSpoken: String {
+        switch state {
+        case .done: return "выполнено"
+        case .active: return "сейчас"
+        case .todo: return "ещё впереди"
         }
     }
 

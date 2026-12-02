@@ -314,7 +314,7 @@ struct ChatRoomView: View {
                 }
             }
             if model.offline {
-                Text("Нет связи, обновляю…").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text("Нет связи, обновляем…").font(YMFont.caption).foregroundStyle(YMColor.muted)
             } else {
                 Text("сейчас в чате: \(model.online)").font(YMFont.caption).foregroundStyle(YMColor.muted)
             }

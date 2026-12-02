@@ -251,6 +251,7 @@ struct CartView: View {
                     .frame(width: 38, height: 38)
                     .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(YMColor.hairline, lineWidth: 1))
+                    .contentShape(Rectangle().inset(by: -3))   // зона нажатия 44 pt
             }
             .buttonStyle(.plain)
             Text("Корзина")
@@ -840,5 +841,8 @@ struct SectionKicker: View {
             .tracking(0.5)
             .foregroundStyle(YMColor.muted)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Без uppercased: VoiceOver иначе может читать по буквам.
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 }

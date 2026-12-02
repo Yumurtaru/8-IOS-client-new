@@ -96,10 +96,18 @@ struct StatusPill: View {
         }
     }
 
+    /// Текст на сплошной заливке. Тёмная тема: заливки светлые (мятный, коралловый,
+    /// голубой) — белый не читается (1,9:1), берём onAccent. Светлая: заливки тёмные —
+    /// белый (≈4,2:1 против ≈4,4:1 у тёмного, но привычнее). Золото («В пути») — onAccent всегда.
+    private var solidText: Color {
+        if kind == .enRoute { return YMColor.onAccent }
+        return Color(light: .white, dark: YMColor.onAccent)
+    }
+
     var body: some View {
         Text(text)
             .ymFont(11.5, weight: .bold)
-            .foregroundStyle(solid ? .white : color)
+            .foregroundStyle(solid ? solidText : color)
             .padding(.horizontal, 11).padding(.vertical, 5)
             .background(solid ? color : color.opacity(0.15), in: Capsule())
             .lineLimit(1)

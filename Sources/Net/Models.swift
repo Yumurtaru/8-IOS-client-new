@@ -599,6 +599,9 @@ struct Order: Codable, Identifiable {
     let preorderAt: String?
     /// П-84: канал заказа "store" (касса) | "online"; старый сервер — nil.
     var channel: String? = nil
+    /// Заведение заказа (`shop_id` в /api/v1/orders): «Написать заведению» на
+    /// карточке заведения открывает чат последнего заказа в нём. Нет поля — nil.
+    @LenientInt var shopId: Int? = nil
 }
 
 /// Запись клиента на услугу — GET api/v1/appointments (экран «Мои записи»).

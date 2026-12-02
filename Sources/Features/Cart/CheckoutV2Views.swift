@@ -24,6 +24,7 @@ struct CheckoutV2Card<Content: View>: View {
         VStack(alignment: .leading, spacing: YMForm.cardGap) {
             if let t = title {
                 Text(t).ymText(YMText.sectionTitle).foregroundStyle(YMUi.text)
+                    .accessibilityAddTraits(.isHeader)
             }
             content
         }

@@ -349,7 +349,7 @@ final class AdFormViewModel: ObservableObject {
         var unreadable = 0
         var stopped = false
         for item in items {
-            if photos.count >= limit { toast = "Больше \(limit) фотографий нельзя"; stopped = true; break }
+            if photos.count >= limit { toast = "Больше \(limit) \(Money.ruPlural(limit, "фотографии", "фотографий", "фотографий")) нельзя"; stopped = true; break }
             guard let raw = try? await item.loadTransferable(type: Data.self) else { unreadable += 1; continue }
             // Камера iPhone снимает в HEIC — сервер его не принимает; шлём JPEG.
             // Перекодирование 48-Мп снимка — не на главном потоке: экран замирал на секунды.
@@ -651,7 +651,7 @@ struct AdFormView: View {
                 PhotosPicker(selection: $picked, maxSelectionCount: vm.chosen?.photosLimit ?? 8, matching: .images) {
                     Label("Добавить фото", systemImage: "camera")
                 }
-                Text("До \(vm.chosen?.photosLimit ?? 8) фотографий. Первая станет главной.")
+                Text(Self.photosHint(vm.chosen?.photosLimit ?? 8))
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
 
@@ -759,6 +759,11 @@ struct AdFormView: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
         .background(YMColor.bg.ignoresSafeArea())
+    }
+
+    /// «До 1 фотографии / до 8 фотографий» — лимит приходит с сервера (категория).
+    private static func photosHint(_ n: Int) -> String {
+        "До \(n) \(Money.ruPlural(n, "фотографии", "фотографий", "фотографий")). Первая станет главной."
     }
 
     /// « до 09.11.2026» (DateFmt.day) к «Объявление опубликовано», « 09.11.2026» к

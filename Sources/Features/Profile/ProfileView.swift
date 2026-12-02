@@ -581,7 +581,7 @@ struct ProfileView: View {
                 if features.current.cityFeed { divider }
                 menuRow(icon: "mappin.and.ellipse", label: "Найти товар в городе") { path.append(ProfileRoute.cityFind) }
                 divider
-                menuRow(icon: "bag", label: "Мои брони") { path.append(ProfileRoute.cityReservations) }
+                menuRow(icon: "bag", label: "Мои брони товаров") { path.append(ProfileRoute.cityReservations) }
             }
         }
     }

@@ -339,7 +339,7 @@ enum CityMapPinStyle {
         v.isAccessibilityElement = true
         v.accessibilityTraits = .button
         if point.clusterCount > 1 {
-            v.accessibilityLabel = "\(point.clusterCount) мест рядом"
+            v.accessibilityLabel = "\(point.clusterCount) \(Money.ruPlural(point.clusterCount, "место", "места", "мест")) рядом"
         } else {
             v.accessibilityLabel = point.pin?.accessibilityName ?? ""
         }

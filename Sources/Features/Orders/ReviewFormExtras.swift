@@ -40,7 +40,7 @@ struct ReviewStarsRow: View {
                 } label: {
                     Image(systemName: i <= value ? "star.fill" : "star")
                         .font(.system(size: size))
-                        .foregroundStyle(i <= value ? YMColor.accent : YMColor.hairline)
+                        .foregroundStyle(i <= value ? YMColor.accent : YMColor.muted)
                 }
                 .buttonStyle(.plain)
                 .disabled(disabled)

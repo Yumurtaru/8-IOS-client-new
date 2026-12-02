@@ -30,6 +30,8 @@ struct ReferralView: View {
     // Применение чужого кода.
     @State private var friendCode = ""
     @State private var didPrefill = false
+    /// Код из ссылки ждёт ответа «Применить» / «Не сейчас».
+    @State private var linkPrompt: String?
     @State private var applying = false
     @State private var applyMsg: String?
     @State private var applyOk = false
@@ -103,18 +105,41 @@ struct ReferralView: View {
             // Ссылку-приглашение /r/КОД чаще всего открывает тот, кто ещё не
             // вошёл. Раньше гость получал «Сессия истекла» с вечным «Повторить»,
             // и код друга пропадал. Теперь — вход; после него (.task срабатывает
-            // снова при возврате на экран) код применяется.
+            // снова при возврате на экран) код подставляется, и мы спрашиваем.
             guard session.isLoggedIn else { loading = false; return }
             await load()
-            // Код из ссылки применяем один раз. После «Код принят» поле очищается,
-            // и при возврате на экран (.task снова) код уходил повторно — ответ
-            // «код уже применён» затирал сообщение об успехе.
+            // Код из ссылки (в том числе из чата заказа и ответа «Помощника») только
+            // подставляем в поле и спрашиваем «Применить код друга …?». Сервер
+            // принимает код один раз — молча применённый чужой код отнимал бонус
+            // у друга. Спрашиваем один раз: при возврате на экран (.task снова) не повторяем.
             if !didPrefill, let p = prefillCode?.trimmingCharacters(in: .whitespaces), !p.isEmpty, friendCode.isEmpty {
                 didPrefill = true
                 friendCode = p.uppercased()
-                await apply()
+                // Экран не загрузился (ошибка, программа выключена) — поле с кодом
+                // останется, «Применить» под ним после «Повторить».
+                if info != nil { linkPrompt = p.uppercased() }
             }
         }
+        .alert(linkPromptTitle, isPresented: linkPromptShown, presenting: linkPrompt) { p in
+            Button("Не сейчас", role: .cancel) { linkPrompt = nil }
+            Button("Применить") { applyFromLink(p) }
+        } message: { _ in
+            Text("Код можно ввести только один раз")
+        }
+    }
+
+    /// Заголовок вопроса по коду из ссылки.
+    private var linkPromptTitle: String { "Применить код друга \(linkPrompt ?? "")?" }
+
+    private var linkPromptShown: Binding<Bool> {
+        Binding(get: { linkPrompt != nil }, set: { if !$0 { linkPrompt = nil } })
+    }
+
+    /// «Применить» в вопросе: код из ссылки уходит на сервер только по этой кнопке.
+    private func applyFromLink(_ p: String) {
+        linkPrompt = nil
+        friendCode = p
+        Task { @MainActor in await apply() }
     }
 
     @ViewBuilder
@@ -151,7 +176,7 @@ struct ReferralView: View {
             Text("🎁").ymFont(34)
             Text(p.isEmpty
                  ? "Войдите или зарегистрируйтесь — здесь появится ваш код-приглашение."
-                 : "Код друга \(p) применится после входа или регистрации.")
+                 : "После входа или регистрации код друга \(p) подставится — останется нажать «Применить».")
                 .font(YMFont.body).foregroundStyle(YMColor.text)
             NavigationLink { AuthView() } label: { Text("Войти") }
                 .buttonStyle(YMPrimaryButtonStyle())

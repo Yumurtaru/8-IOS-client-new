@@ -1633,7 +1633,7 @@ final class ChatRoomModel: ObservableObject {
         // П-90: больше reactions_per_user_max своих реакций на сообщение сервер не примет — не гоняем запрос.
         let cap = limits.reactionsPerUserMax
         if on, cap > 0, before.filter({ $0.mine }).count >= cap {
-            toast = "Можно поставить не больше \(cap) реакций"
+            toast = "Можно поставить не больше \(cap) \(Money.ruPlural(cap, "реакции", "реакций", "реакций"))"
             return
         }
         reactionBusy.insert(key)

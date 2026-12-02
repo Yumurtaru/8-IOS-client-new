@@ -210,7 +210,7 @@ struct BuyAgainShelf: View {
             Haptics.light(); onOpen(pid)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                PhotoPlaceholder(url: API.thumbURL(item.imageThumb, item.photo), label: "ФОТО", radius: YMForm.cardRadius, tone: pid, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                PhotoPlaceholder(url: API.imageURL(item.photo), label: "ФОТО", radius: YMForm.cardRadius, tone: pid, fit: true, maxPixel: 600, emptyNote: PhotoPlaceholder.noProductPhoto)
                     .frame(width: 146, height: 104)
                     .overlay(alignment: .bottomTrailing) {
                         Button {

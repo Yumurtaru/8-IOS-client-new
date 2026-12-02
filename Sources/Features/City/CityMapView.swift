@@ -538,7 +538,7 @@ struct CityMapView: View {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = Calendar.current.isDateInToday(at) ? "HH:mm" : "d MMM, HH:mm"
-        return "Не удалось обновить карту · данные от \(f.string(from: at))"
+        return "Не удалось обновить карту · данные на \(f.string(from: at))"
     }
 
     private var mapFailedBanner: some View {

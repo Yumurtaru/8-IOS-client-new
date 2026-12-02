@@ -77,68 +77,76 @@ struct SuccessView: View {
         ZStack {
             YMColor.bg.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                Spacer()
+            // Крупный шрифт (AX3–AX5) + плашка «уже оформлен»: столбец выше экрана —
+            // прокрутка, чтобы «Следить за заказом» и «На главную» оставались доступны.
+            // Влезает — minHeight = высота экрана, Spacer'ы центрируют как раньше.
+            GeometryReader { geo in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: YMSpace.xl)
 
-                // Золотой круг 110×110: поп, галочка линией, ударная волна, свечение, взрыв конфетти.
-                YMSuccessBadge()
+                        // Золотой круг 110×110: поп, галочка линией, ударная волна, свечение, взрыв конфетти.
+                        YMSuccessBadge()
 
-                Text("Заказ оформлен!")
-                    .ymFont(26, weight: .heavy)
-                    .foregroundStyle(YMColor.text)
-                    .padding(.top, YMSpace.xxl)
+                        Text("Заказ оформлен!")
+                            .ymFont(26, weight: .heavy)
+                            .foregroundStyle(YMColor.text)
+                            .padding(.top, YMSpace.xxl)
 
-                // Заказ только что создан: заведение его ещё не приняло, а у
-                // самовывоза и заказа за столиком курьера нет вовсе. Раньше здесь
-                // было «уже приняло… курьер будет в пути» и выдуманная плашка
-                // «Ожидаемая доставка · 25–35 мин» (сервер срок не присылает) —
-                // человек ждал курьера к самовывозу. Точный статус — в «Следить за заказом».
-                // Номера в ответе нет (старый сервер) — без «№0».
-                Text((orderNumber > 0 ? "Заказ №\(orderNumber)" : "Заказ") + " передан в заведение.\nМы сообщим, когда его примут.")
-                    .font(YMFont.body)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(YMColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, YMSpace.sm)
-                    .padding(.horizontal, YMSpace.xxl)
+                        // Заказ только что создан: заведение его ещё не приняло, а у
+                        // самовывоза и заказа за столиком курьера нет вовсе. Раньше здесь
+                        // было «уже приняло… курьер будет в пути» и выдуманная плашка
+                        // «Ожидаемая доставка · 25–35 мин» (сервер срок не присылает) —
+                        // человек ждал курьера к самовывозу. Точный статус — в «Следить за заказом».
+                        // Номера в ответе нет (старый сервер) — без «№0».
+                        Text((orderNumber > 0 ? "Заказ №\(orderNumber)" : "Заказ") + " передан в заведение.\nМы сообщим, когда его примут.")
+                            .font(YMFont.body)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(YMColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, YMSpace.sm)
+                            .padding(.horizontal, YMSpace.xxl)
 
-                // AT-3: повтор вернул заказ, созданный по прошлому нажатию (duplicate):
-                // правки формы после обрыва связи в него не попали — говорим прямо.
-                if order.duplicate == true {
-                    Text("Этот заказ уже был оформлен по прошлому нажатию — второй не создан. Проверьте в нём адрес, оплату и время.")
-                        .font(YMFont.callout)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(YMColor.statusCancel)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, YMSpace.md)
-                        .padding(.horizontal, YMSpace.xxl)
-                }
+                        // AT-3: повтор вернул заказ, созданный по прошлому нажатию (duplicate):
+                        // правки формы после обрыва связи в него не попали — говорим прямо.
+                        if order.duplicate == true {
+                            Text("Этот заказ уже был оформлен по прошлому нажатию — второй не создан. Проверьте в нём адрес, оплату и время.")
+                                .font(YMFont.callout)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(YMColor.statusCancel)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, YMSpace.md)
+                                .padding(.horizontal, YMSpace.xxl)
+                        }
 
-                // П-22.2: срок/время предзаказа — только если сервер их прислал.
-                if let eta = etaLine {
-                    Text(eta)
-                        .font(YMFont.headline)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(YMColor.text)
-                        .padding(.top, YMSpace.md)
-                        .padding(.horizontal, YMSpace.xxl)
-                }
+                        // П-22.2: срок/время предзаказа — только если сервер их прислал.
+                        if let eta = etaLine {
+                            Text(eta)
+                                .font(YMFont.headline)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(YMColor.text)
+                                .padding(.top, YMSpace.md)
+                                .padding(.horizontal, YMSpace.xxl)
+                        }
 
-                Spacer()
+                        Spacer(minLength: YMSpace.xl)
 
-                VStack(spacing: YMSpace.md) {
-                    Button(action: { Haptics.light(); onTrack() }) {
-                        Text("Следить за заказом")
+                        VStack(spacing: YMSpace.md) {
+                            Button(action: { Haptics.light(); onTrack() }) {
+                                Text("Следить за заказом")
+                            }
+                            .buttonStyle(YMPrimaryButtonStyle())
+
+                            Button(action: { Haptics.light(); onHome() }) {
+                                Text("На главную")
+                            }
+                            .buttonStyle(YMGhostButtonStyle())
+                        }
+                        .padding(.horizontal, YMSpace.xl)
+                        .padding(.bottom, YMSpace.xxl)
                     }
-                    .buttonStyle(YMPrimaryButtonStyle())
-
-                    Button(action: { Haptics.light(); onHome() }) {
-                        Text("На главную")
-                    }
-                    .buttonStyle(YMGhostButtonStyle())
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
-                .padding(.horizontal, YMSpace.xl)
-                .padding(.bottom, YMSpace.xxl)
             }
         }
         .navigationBarHidden(true)

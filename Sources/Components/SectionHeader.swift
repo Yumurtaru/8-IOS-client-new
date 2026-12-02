@@ -11,6 +11,8 @@ struct SectionHeader: View {
             Text(title)
                 .font(YMFont.title3)
                 .foregroundStyle(YMColor.text)
+                // VoiceOver: переход по разделам жестом «следующий заголовок».
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             if let actionTitle, let action {
                 Button(actionTitle, action: action)

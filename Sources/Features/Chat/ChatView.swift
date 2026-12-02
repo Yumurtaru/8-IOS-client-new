@@ -242,7 +242,7 @@ private struct ChatListRow: View {
                             .ymFont(11, weight: .heavy).foregroundStyle(YMColor.onAccent)
                             .frame(minWidth: 20, minHeight: 20).padding(.horizontal, 5)
                             .background(YMColor.accent, in: Capsule())
-                            .accessibilityLabel("\(unread) непрочитанных")
+                            .accessibilityLabel("\(unread) \(Money.ruPlural(unread, "непрочитанное сообщение", "непрочитанных сообщения", "непрочитанных сообщений"))")
                     }
                 }
             }

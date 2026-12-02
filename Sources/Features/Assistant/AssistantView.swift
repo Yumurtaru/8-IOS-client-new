@@ -143,7 +143,7 @@ final class AssistantVM: ObservableObject {
         guard !text.isEmpty, !busy, !loading, Session.shared.isLoggedIn else { return false }
         let max = (status?.maxLength ?? 0) > 0 ? (status?.maxLength ?? 2000) : 2000
         if AssistantText.length(text) > max {
-            err("Слишком длинный вопрос — сократите до \(max) символов.")
+            err("Слишком длинный вопрос — сократите до \(max) \(Money.ruPlural(max, "символа", "символов", "символов")).")
             return false
         }
         busy = true

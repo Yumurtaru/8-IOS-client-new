@@ -206,10 +206,10 @@ struct EditProfileView: View {
                             .padding(.top, -8).padding(.leading, 4)
                     }
 
-                    field(title: "Email", placeholder: "email@example.com", text: $email,
+                    field(title: "Почта", placeholder: "email@example.com", text: $email,
                           contentType: .emailAddress, keyboard: .emailAddress, autocap: .never, focus: .email, next: .phone)
                     if !emailValid {
-                        Text("Проверьте адрес электронной почты")
+                        Text("Проверьте адрес почты")
                             .font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                             .padding(.top, -8).padding(.leading, 4)
                     } else if let m = emailError {

@@ -111,7 +111,8 @@ private struct StoryCircle: View {
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 66, height: 66)
                     Circle().fill(YMColor.bg).frame(width: 60, height: 60)
-                    PhotoPlaceholder(url: API.imageURL(banner.image), label: "", radius: 27, tone: tone)
+                    // Кружок 56 pt: полный кадр (1200 px) нужен только в просмотре — тут раскодируем до 200 px.
+                    PhotoPlaceholder(url: API.imageURL(banner.image), label: "", radius: 27, tone: tone, maxPixel: 200)
                         .frame(width: 56, height: 56)
                         .clipShape(Circle())
                 }

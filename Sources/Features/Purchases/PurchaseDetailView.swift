@@ -141,7 +141,7 @@ struct PurchaseDetailView: View {
                 amountRow((d.name ?? "").isEmpty ? "Скидка" : (d.name ?? ""),
                           "−" + Money.format(d.amount ?? 0), color: YMColor.statusDone)
             }
-            if let dt = p.discountTotal, dt > 0 { amountRow("Скидки всего", "−" + Money.format(dt), color: YMColor.statusDone) }
+            if let dt = p.discountTotal, dt > 0 { amountRow("Всего скидок","−" + Money.format(dt), color: YMColor.statusDone) }
             bonusRows(p)
             ForEach(Array((p.payments ?? []).enumerated()), id: \.offset) { _, pay in
                 amountRow((pay.title ?? "").isEmpty ? "Оплата" : (pay.title ?? ""),

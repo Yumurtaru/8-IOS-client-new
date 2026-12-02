@@ -624,8 +624,10 @@ struct OrgListRow: View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomLeading) {
+                    // Слот 76 pt (228 px на @3x): баннер приходит вариантом 1200 px —
+                    // раскодируем не больше 240 px, чтобы не держать в памяти полный кадр.
                     PhotoPlaceholder(url: API.imageURL(shop.cover ?? shop.banner ?? shop.logo),
-                                     label: "ФОТО", radius: YMRadius.control, tone: shop.id)
+                                     label: "ФОТО", radius: YMRadius.control, tone: shop.id, maxPixel: 240)
                         .frame(width: 76, height: 76)
                     // Паритет с Android: delivery_time сервер не отдаёт, время
                     // приготовления приходит в avg_cook_time — бейдж «N мин».
@@ -709,8 +711,9 @@ struct ProductGridCard: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .topLeading) {
-                    PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo),
-                                     label: "ФОТО", radius: YMRadius.card, tone: product.id, fit: true, emptyNote: PhotoPlaceholder.noProductPhoto)
+                    // Плитка шире 70 pt: превью 200 px мылит — card 600 px.
+                    PhotoPlaceholder(url: API.imageURL(product.photo),
+                                     label: "ФОТО", radius: YMRadius.card, tone: product.id, fit: true, maxPixel: 600, emptyNote: PhotoPlaceholder.noProductPhoto)
                         .frame(height: 120)
                         .frame(maxWidth: .infinity)
                     if product.isHalal == true {

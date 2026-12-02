@@ -19,6 +19,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 // MARK: - DTO (полезная нагрузка `data` конверта v1)
 
@@ -186,7 +187,7 @@ struct AuthView: View {
         guard started else { return nil }
         if name.trimmingCharacters(in: .whitespaces).count < 2 { return "Укажите имя — минимум 2 буквы" }
         if !phoneValid { return "Номер в формате +7 900 000-00-00" }
-        if !emailValid { return "Проверьте email — на него придёт код" }
+        if !emailValid { return "Проверьте адрес почты — на него придёт код" }
         return "Пароль — минимум 6 символов"
     }
 
@@ -226,6 +227,10 @@ struct AuthView: View {
                             .font(YMFont.subhead)
                             .foregroundStyle(YMColor.statusCancel)
                             .padding(.top, YMSpace.sm)
+                            // VoiceOver: фокус остаётся на «Войти» — ошибку произносим сами (как ErrorToast).
+                            .task(id: error) {
+                                UIAccessibility.post(notification: .announcement, argument: error)
+                            }
                     } else if let notice, !notice.isEmpty {
                         Text(notice)
                             .font(YMFont.subhead)
@@ -443,7 +448,7 @@ struct AuthView: View {
 
     private var subtitleText: String {
         switch step {
-        case .password:     return "Введите email или телефон и пароль"
+        case .password:     return "Введите почту или телефон и пароль"
         case .register:     return "Заполните данные — на почту придёт код подтверждения"
         case .registerCode: return "Мы отправили 6-значный код на \(sentMask ?? regEmail.trimmingCharacters(in: .whitespaces))"
         }
@@ -456,7 +461,7 @@ struct AuthView: View {
         switch step {
         case .password:
             VStack(alignment: .leading, spacing: YMSpace.md) {
-                AuthField(placeholder: "Телефон или email", text: $loginField.phoneInput)
+                AuthField(placeholder: "Телефон или почта",text: $loginField.phoneInput)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -486,7 +491,7 @@ struct AuthView: View {
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                     .focused($focused, equals: .phone)
-                AuthField(placeholder: "Email", text: $regEmail)
+                AuthField(placeholder: "Почта", text: $regEmail)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

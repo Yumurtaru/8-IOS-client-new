@@ -167,8 +167,21 @@ final class OrgViewModel: ObservableObject {
     /// GET api/v1/favorites -> [Shop], isFav = содержит ли этот shop.id.
     func loadFavState() async {
         guard let shopId = detail?.id else { return }
+        // Гость: избранного нет, весь список не качаем (сервер ответил бы 401).
+        guard Session.shared.isLoggedIn else { return }
+        // Перф №7: свежий набор id в памяти — без полного /favorites при каждом открытии.
+        if let ids = OrgFavIds.shared.fresh() {
+            guard !favBusy else { return }
+            favSyncing = true
+            isFav = ids.contains(shopId)
+            DispatchQueue.main.async { self.favSyncing = false }
+            return
+        }
         let tapsBefore = favTaps
+        let favVer = OrgFavIds.shared.version
         if let favs: [Shop] = try? await API.shared.list("api/v1/favorites") {
+            // Тапы по ♥ на других экранах во время запроса — набор не затираем (ответ старее).
+            OrgFavIds.shared.replace(with: favs.map { $0.id }, ifVersion: favVer)
             // Пока шёл запрос, сердечко нажали (или нажатие ещё в пути) — ответ старее.
             guard favTaps == tapsBefore, !favBusy else { return }
             let fav = favs.contains { $0.id == shopId }
@@ -191,6 +204,7 @@ final class OrgViewModel: ObservableObject {
         do {
             if on { try await API.shared.postVoid("api/v1/favorites/\(shopId)") }
             else  { try await API.shared.deleteVoid("api/v1/favorites/\(shopId)") }
+            OrgFavIds.shared.mark(shopId, on: on)
         } catch {
             // Откат — программной установкой: иначе onChange(of: vm.isFav) снова
             // вызывал toggleFav, и у гостя/без сети запросы шли по кругу.
@@ -334,6 +348,8 @@ struct OrgView: View {
     @Environment(\.ymNestedPresentation) private var nested
     @State private var localCart = false
     @State private var localChat = false
+    /// Чат какого заказа открыть в шторке (nil — общий список чатов).
+    @State private var localChatOrder: Int?
     /// Кнопка «Наверх»: прокручено дальше экрана / счётчик нажатий.
     @State private var showTop = false
     @State private var topTick = 0
@@ -349,8 +365,10 @@ struct OrgView: View {
     @State private var menuJumpTick = 0
 
     private let heroHeight: CGFloat = 308
-    /// «Дыхание» обложки (этап 12): включается один раз, анимация автоповтором.
+    /// «Дыхание» обложки (этап 12): анимация автоповтором — только пока обложка на экране (перф №8).
     @State private var coverBreath = false
+    /// Обложка хоть краем видна. Меняется только при пересечении границы, не на каждый кадр.
+    @State private var heroVisible = true
 
     init(shop: Shop) { _vm = StateObject(wrappedValue: OrgViewModel(shop: shop)) }
     init(shopSlug: String) { _vm = StateObject(wrappedValue: OrgViewModel(shopSlug: shopSlug)) }
@@ -377,10 +395,7 @@ struct OrgView: View {
             topControls
         }
         .navigationBarHidden(true)
-        .onAppear {
-            guard !reduceMotion, !coverBreath else { return }
-            withAnimation(.easeInOut(duration: 12).repeatForever(autoreverses: true)) { coverBreath = true }
-        }
+        // «Дыхание» обложки включает/гасит сама обложка (onAppear/onDisappear у hero) и прокрутка (heroVisible).
         // Причина отказа ♥ — над липкой корзиной.
         .errorToast($vm.favError, bottom: 96)
         .cartConflictDialog(
@@ -468,12 +483,25 @@ struct OrgView: View {
                 }
                 .frame(height: heroHeight)
                 .id("orgTop")
+                // Перф №8: «дыхание» — пока экран заведения показан (возврат с товара — снова включится).
+                .onAppear { setBreath(heroVisible) }
+                .onDisappear { setBreath(false) }
 
                 sheet
                     .padding(.top, -34)   // sheet поднимается на hero (нахлёст r28)
             }
             .ymTrackScrollFar(space: "scroll", isFar: $showTop)
+            .background(
+                GeometryReader { g in
+                    Color.clear.preference(key: OrgHeroYKey.self, value: g.frame(in: .named("scroll")).minY)
+                }
+            )
+            .onPreferenceChange(OrgHeroYKey.self) { y in
+                let vis = y > -heroHeight
+                if vis != heroVisible { heroVisible = vis }
+            }
         }
+        .onChange(of: heroVisible) { vis in setBreath(vis) }
         .coordinateSpace(name: "scroll")
         .ignoresSafeArea(edges: .top)
         .onChange(of: topTick) { _ in
@@ -629,11 +657,19 @@ struct OrgView: View {
                 addressCard
                     .padding(.top, 16)
 
+                // Полный график по дням (OrgContact.swift); нет часов — карточки нет.
+                OrgWeekHoursCard(hours: vm.detail?.hours ?? [],
+                                 allDay: (vm.detail?.is24H ?? vm.detail?.is24h) == true,
+                                 tz: ShopTime.zone(vm.detail?.timezone))
+
                 // Лицензия — для медцентров, стоматологий, аптек, ветклиник, автошкол.
                 licenseCard
 
                 // Зона доставки и бронь столика (OrgPlace.swift): пункта нет, если зон нет и это не ресторан.
                 OrgPlaceBlock(detail: vm.detail)
+
+                // «Вакансии (N)» (GET shops/{slug}/jobs); пусто — строки нет.
+                OrgJobsCard(slug: vm.slug)
             }
 
             // Услуга (запись) или меню. У ресторана и магазина — И меню, И блок
@@ -891,8 +927,12 @@ struct OrgView: View {
                 if activeCat != 0, !subs.isEmpty {
                     // Товары категории, затем подкатегории подзаголовками (А1326).
                     productGrid(ownProducts)
+                    // Перф №6: подзаголовок и ряды подкатегории — отдельные ленивые элементы.
+                    // Раньше подкатегория была одним VStack: при появлении создавались все её
+                    // плитки и стартовали все загрузки фото сразу (150 позиций — 150 фото).
                     ForEach(subs) { sub in
-                        subSection(sub)
+                        subHeader(sub)
+                        productGrid(productsOf(sub.id))
                     }
                 } else {
                     productGrid(shown)
@@ -958,26 +998,24 @@ struct OrgView: View {
         }
     }
 
-    /// Подкатегория: подзаголовок (меньше заголовка раздела) и её товары.
-    private func subSection(_ sub: Category) -> some View {
-        VStack(spacing: YMForm.cardGap) {
-            Text(sub.name ?? "—")
-                .ymText(YMTextStyle(fontName: "GolosText-SemiBold", size: 15, relativeTo: .subheadline))
-                .foregroundStyle(YMUi.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, YMForm.screenPadding - YMSpace.xl)
-                .padding(.top, 14)
-                .background(
-                    GeometryReader { g in
-                        Color.clear.preference(key: SubHeadOffsetKey.self,
-                                               value: [sub.id: g.frame(in: .named("scroll")).minY])
-                    }
-                )
-            productGrid(productsOf(sub.id))
-        }
-        // id — на элементе ленивого стека (не на вложенном тексте): иначе scrollTo
-        // не находит ещё не созданную подкатегорию ниже экрана.
-        .id("sub-\(sub.id)")
+    /// Подзаголовок подкатегории (меньше заголовка раздела); её ряды идут следом
+    /// отдельными элементами ленивого стека (перф №6).
+    private func subHeader(_ sub: Category) -> some View {
+        Text(sub.name ?? "—")
+            .ymText(YMTextStyle(fontName: "GolosText-SemiBold", size: 15, relativeTo: .subheadline))
+            .foregroundStyle(YMUi.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, YMForm.screenPadding - YMSpace.xl)
+            .padding(.top, 14)
+            .background(
+                GeometryReader { g in
+                    Color.clear.preference(key: SubHeadOffsetKey.self,
+                                           value: [sub.id: g.frame(in: .named("scroll")).minY])
+                }
+            )
+            .accessibilityAddTraits(.isHeader)
+            // id — на самом элементе ленивого стека: scrollTo находит и ещё не созданный заголовок ниже экрана.
+            .id("sub-\(sub.id)")
     }
 
     /// Ряд чипов «Все · подкатегория · …» под лентой вкладок.
@@ -1028,8 +1066,17 @@ struct OrgView: View {
     /// Активный чип по положению подзаголовков: последний, дошедший до верха экрана.
     private func syncActiveSub(_ offs: [Int: CGFloat]) {
         guard activeCat != 0 else { return }
-        let passed = offs.filter { $0.value <= 220 }
-        let id = passed.max { $0.value < $1.value }?.key ?? 0
+        let id: Int
+        if let hit = offs.filter({ $0.value <= 220 }).max(by: { $0.value < $1.value }) {
+            id = hit.key
+        } else {
+            // Перф №6: заголовок — отдельный ленивый элемент и выгружается, уйдя далеко вверх,
+            // хотя ряды его подкатегории ещё на экране. Тогда активна подкатегория перед
+            // первым живым заголовком; живых нет вовсе (середина длинной подкатегории) — не меняем.
+            let subs = activeSubcategories
+            guard let first = subs.firstIndex(where: { offs[$0.id] != nil }) else { return }
+            id = first > 0 ? subs[first - 1].id : 0
+        }
         if id != activeSub { activeSub = id }
     }
 
@@ -1189,6 +1236,7 @@ struct OrgView: View {
                         .frame(width: 38, height: 38)
                         .background(Color.black.opacity(0.4), in: Circle())
                         .background(.ultraThinMaterial, in: Circle())
+                        .contentShape(Circle().inset(by: -3))   // зона нажатия 44 pt
                 }
                 circleControl("square.and.arrow.up", label: "Поделиться") { share() }
                 // Избранное организации — красное сердечко (heart.fill, YMColor.statusCancel).
@@ -1215,6 +1263,7 @@ struct OrgView: View {
                 .frame(width: 38, height: 38)
                 .background(Color.black.opacity(0.4), in: Circle())
                 .background(.ultraThinMaterial, in: Circle())
+                .contentShape(Circle().inset(by: -3))   // зона нажатия 44 pt
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -1235,20 +1284,21 @@ struct OrgView: View {
             // Чат-FAB над корзиной.
             HStack {
                 Spacer()
-                Button {
-                    Haptics.light()
-                    // Чат в этом API привязан к заказу — из карточки организации
-                    // открываем общий список чатов (диалоги по заказам заведения).
-                    if nested { localChat = true } else { coord.openChatList() }
-                } label: {
-                    Text("💬")
-                        .ymFont(22)
-                        .frame(width: 52, height: 52)
-                        .background(YMColor.surface, in: Circle())
-                        .overlay(Circle().strokeBorder(YMColor.hairline, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-                }
-                .buttonStyle(.plain)
+                // Чат в этом API привязан к заказу: открываем чат последнего заказа
+                // в ЭТОМ заведении, нет заказа — подсказка и «Позвонить» (OrgContact.swift).
+                OrgChatFab(
+                    shopId: vm.detail?.id,
+                    phone: vm.detail?.phone,
+                    telURL: shopTelURL,
+                    onOpenOrder: { id in
+                        if nested { localChatOrder = id; localChat = true } else { coord.openChat(orderId: id) }
+                    },
+                    onOpenList: {
+                        if nested { localChatOrder = nil; localChat = true } else { coord.openChatList() }
+                    },
+                    // Гостю — «Войти» в окне (та же шторка входа, что у записи на услугу).
+                    onLogin: { showAuth = true }
+                )
             }
             .padding(.horizontal, YMSpace.xl)
 
@@ -1300,7 +1350,9 @@ struct OrgView: View {
         }
         .sheet(isPresented: $localChat) {
             NavigationStack {
-                ChatView.list
+                Group {
+                    if let id = localChatOrder { ChatView(orderId: id).id(id) } else { ChatView.list }
+                }
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Закрыть") { localChat = false }
@@ -1419,6 +1471,24 @@ struct OrgView: View {
         static var defaultValue: CGFloat = .infinity
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
     }
+    /// Верх обложки (по прокрутке) — для включения «дыхания» только на экране (перф №8).
+    private struct OrgHeroYKey: PreferenceKey {
+        static var defaultValue: CGFloat = .infinity
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
+    }
+    /// Перф №8: повторяющаяся анимация считается покадрово на главном потоке — раньше шла,
+    /// даже когда человек минутами листал меню далеко внизу. Гасим без анимации.
+    private func setBreath(_ on: Bool) {
+        if on {
+            guard !reduceMotion, !coverBreath else { return }
+            withAnimation(.easeInOut(duration: 12).repeatForever(autoreverses: true)) { coverBreath = true }
+        } else {
+            guard coverBreath else { return }
+            var t = Transaction(animation: nil)
+            t.disablesAnimations = true
+            withTransaction(t) { coverBreath = false }
+        }
+    }
     private struct MenuRow: Identifiable { let id: Int; let items: [Product] }
     private func menuRows(_ list: [Product]) -> [MenuRow] {
         stride(from: 0, to: list.count, by: 2).map { i in
@@ -1522,8 +1592,9 @@ struct ProductTile: View {
                         .aspectRatio(1, contentMode: .fit)
                         .background(YMUi.photoBg)
                         .overlay {
-                            PhotoPlaceholder(url: API.thumbURL(product.imageThumb, product.photo), label: "ФОТО",
-                                             radius: 0, tone: product.id, fit: false, emptyNote: PhotoPlaceholder.noProductPhoto)
+                            // Плитка ≈170 pt (≈510 px на @3x): превью 200 px было бы мыльным — берём card 600 px.
+                            PhotoPlaceholder(url: API.imageURL(product.photo), label: "ФОТО",
+                                             radius: 0, tone: product.id, fit: false, maxPixel: 600, emptyNote: PhotoPlaceholder.noProductPhoto)
                             // Фото до краёв карточки и заполняет квадрат: без серой плитки и белой рамки вокруг.
                         }
                         .overlay(alignment: .bottomLeading) {
@@ -1720,7 +1791,7 @@ struct ClosedBanner: View {
             // уходит с preorder_at ко времени работы. Раньше баннер говорил
             // «можно будет, когда откроется» — человек уходил, хотя мог заказать.
             // У услуг записи по свободным окнам — про предзаказ не пишем.
-            Text(preorder ? "Можно оформить предзаказ — время выберете при оформлении."
+            Text(preorder ? "Можно оформить предзаказ — день и время выберете при оформлении."
                           : "Записаться можно на свободное время.")
                 .ymFont(12.5)
                 .foregroundStyle(YMColor.muted)

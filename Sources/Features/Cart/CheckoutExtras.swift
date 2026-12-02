@@ -209,7 +209,7 @@ struct TipPickerBlock: View {
             choice = key
         } label: {
             Text(title).font(YMFont.callout)
-                .foregroundStyle(on ? Color.white : YMColor.text)
+                .foregroundStyle(on ? YMColor.onAccent : YMColor.text)
                 .frame(maxWidth: .infinity).padding(.vertical, 10)
                 .background(on ? YMColor.accent : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(on ? YMColor.accent : YMColor.hairline, lineWidth: 1))

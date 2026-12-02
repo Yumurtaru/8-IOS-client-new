@@ -318,7 +318,7 @@ struct BonusCodeButton<Label: View>: View {
         .buttonStyle(.plain)
         .disabled(loading)
         .alert("Не удалось получить код", isPresented: $failed) {
-            Button("OK", role: .cancel) {}
+            Button("Понятно", role: .cancel) {}
         } message: {
             Text("Проверьте соединение и попробуйте ещё раз.")
         }

@@ -118,11 +118,11 @@ enum GroupCartText {
             // Сервер (GroupCart::putItems) отдаёт wrong_shop и для товара из стоп-листа.
             case "wrong_shop": return "Товар закончился или он из другого заведения — уберите его из корзины"
             case "empty":      return "В общем заказе пока нет позиций"
-            case "not_owner":  return "Это действие доступно только владельцу"
+            case "not_owner":  return "Это может сделать только организатор"
             case "not_member": return "Вы не участвуете в этом общем заказе"
-            case "not_found":  return "Общий заказ не найден или уже удалён"
+            case "not_found":  return "Общий заказ не найден или уже закрыт"
             case "too_many_items": return "Слишком много позиций в общем заказе"
-            case "bad_modifier":   return "Одна из добавок недоступна — обновите корзину"
+            case "bad_modifier":   return "Одна из добавок недоступна — обновите позиции"
             default: break
             }
         }

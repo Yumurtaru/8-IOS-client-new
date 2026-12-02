@@ -1327,6 +1327,7 @@ private struct ServiceRow: View {
                 .strokeBorder(selected ? YMColor.accent.opacity(0.6) : YMColor.hairline, lineWidth: 1))
         }
         .buttonStyle(CardPressStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -1377,6 +1378,7 @@ private struct DaySelector: View {
                             .strokeBorder(active ? YMColor.accent : YMColor.hairline, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
         }
