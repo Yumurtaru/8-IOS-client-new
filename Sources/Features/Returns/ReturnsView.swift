@@ -265,9 +265,17 @@ private struct ReturnCard: View {
 
     /// Заявку закрыл сервер (возврат уже оформлен на кассе или в ЮKassa): статус rejected, а в причине «…деньги уже…».
     private var autoClosed: Bool {
-        // Отказ продавца всегда пишет ответ магазина (причина обязательна) — его формулировкой автозакрытие не изобразить.
-        guard item.status == "rejected", let d = detail, shopReply(d) == nil else { return false }
-        return (closeReason(d) ?? "").lowercased().contains("деньги уже")
+        // Признак — точный шаблон сервера (returnCloseStaleRequest): «Возврат по заказу … — деньги уже …»
+        // или «Возврат по заказу уже оформлен». С П-94 №4 сервер пишет его и в moderator_note, раньше — только
+        // в журнал. Свободный текст продавца («Деньги уже вернули…») под шаблон не попадает — спор не спрятать.
+        guard item.status == "rejected", let d = detail else { return false }
+        return Self.isServerAutoCloseText(d.moderatorNote) || Self.isServerAutoCloseText(closeReason(d))
+    }
+
+    static func isServerAutoCloseText(_ raw: String?) -> Bool {
+        let t = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard t.hasPrefix("возврат по заказу") else { return false }
+        return t.contains("деньги уже") || t.contains("уже оформлен")
     }
 
     /// Ответ магазина: комментарий модератора, кроме служебных записей «ЮKassa…».
