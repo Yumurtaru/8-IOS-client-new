@@ -326,6 +326,7 @@ struct ProfileView: View {
         // FavoritesScreen(…) без аргументов: у типа их нет вовсе
         // (DiscoverView.swift), переходы он делает сам.
         case .favorites:    FavoritesScreen()
+        case .about:        AboutView()
         case .myAds:        MyAdsView()
         case .bonuses:      BonusesView()
         case .referral:     ReferralView()
@@ -586,6 +587,8 @@ struct ProfileView: View {
                 divider
                 menuRow(icon: "lifepreserver", label: "Поддержка") { path.append(ProfileRoute.support) }
                 divider
+                menuRow(icon: "info.circle", label: "О Yumurta") { path.append(ProfileRoute.about) }
+                divider
                 menuRow(icon: "rectangle.portrait.and.arrow.right", label: "Выйти", danger: true, chevron: false) { showLogoutConfirm = true }
             }
         }
@@ -738,6 +741,8 @@ struct ProfileView: View {
             menuRow(icon: "gearshape", label: "Настройки") { path.append(ProfileRoute.settings) }
             divider
             menuRow(icon: "lifepreserver", label: "Поддержка") { path.append(ProfileRoute.support) }
+            divider
+            menuRow(icon: "info.circle", label: "О Yumurta") { path.append(ProfileRoute.about) }
         }
     }
 
@@ -1144,6 +1149,7 @@ private enum ProfileRoute: Hashable {
     case adThreads        // Круг И: «Сообщения по объявлениям»
     case adThread(Int)    // Круг И: переписка (push ad_message)
     case giveaways        // Круг И: «Розыгрыши»
+    case about            // kM_ios_promos: «О Yumurta»
 }
 
 /// Опция темы ↔ значение @AppStorage(AppStorageKey.theme) ("system"|"light"|"dark").

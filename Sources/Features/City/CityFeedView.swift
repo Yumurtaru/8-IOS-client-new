@@ -57,6 +57,7 @@ struct CityFeedView: View {
     private func feedScroll(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: YMSpace.md) {
+                if !mineOnly { CityFeedTiles() }
                 if disabled {
                     unavailable
                 } else {
@@ -313,7 +314,8 @@ struct CityFeedView: View {
     private var unavailable: some View {
         VStack(spacing: YMSpace.md) {
             Text("🏙️").ymFont(44)
-            Text("Раздел временно недоступен")
+            // Круг М: над лентой теперь плитки «Найти товар / Карта / Чат» — недоступна только сама лента.
+            Text("Новости города временно недоступны")
                 .font(YMFont.headline).foregroundStyle(YMColor.text)
         }
         .frame(maxWidth: .infinity)

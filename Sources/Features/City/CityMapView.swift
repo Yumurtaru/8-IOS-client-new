@@ -96,6 +96,13 @@ struct CityMapView: View {
     /// Пост, с которого открыли карту: если он есть среди точек ленты — его карточка открывается сама.
     var postId: Int? = nil
 
+    /// kM_ios_promos: «Все» из блока «Акции в городе» — карта сразу с включённым «Только акции».
+    init(focus: FeedPlace? = nil, postId: Int? = nil, promoOnly: Bool = false) {
+        self.focus = focus
+        self.postId = postId
+        _onlyPromo = State(initialValue: promoOnly)
+    }
+
     @ObservedObject private var features = FeaturesStore.shared
     @ObservedObject private var session = Session.shared
     /// onChange по сети, а не onReceive: тот срабатывает при появлении и при каждом пересчёте body.

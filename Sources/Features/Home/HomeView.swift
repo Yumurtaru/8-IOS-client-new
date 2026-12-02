@@ -385,7 +385,7 @@ struct HomeView: View {
                     StoriesView(cityId: session.cityId)
 
                     // А5453/А5454: «Мой город» и «Найти товар в городе» — только при features.city_feed / city_find.
-                    CityHomeCards(onFeed: { go(.cityFeed) }, onFind: { go(.cityFind) }, onMap: { go(.cityMap) }, onChat: { go(.cityChat) })
+                    CityHomeCards(onFeed: { go(.cityFeed) })
                     // А5456: «Подвешено в городе» — только при features.gifts и city_total_qty > 0.
                     HangingHomeBlock(cityId: session.cityId, onOpen: { go(.hanging) })
 
@@ -425,8 +425,9 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity, maxHeight: 0, alignment: .leading)
                         .clipped()
 
-                    PromoBanner(action: { go(.about) })
-                        .padding(.top, 12)
+                    // kM_ios_promos: вместо баннера «О Yumurta» — акции заведений города
+                    // («О Yumurta» теперь в Профиле).
+                    CityPromosBlock(cityId: session.cityId, onOpenShop: { go(.orgSlug($0)) })
 
                     if vm.loading {
                         loadingSkeleton

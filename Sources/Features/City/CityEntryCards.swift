@@ -1,90 +1,21 @@
 import SwiftUI
 
-// Входы в «Мой город» и «Найти в городе» на Главной и во вкладке «Поиск».
+// Входы в «Мой город» на Главной, плитки «Найти товар / Карта / Чат» на экране «Мой город», строка «Найти в городе» во вкладке «Поиск».
 // Видны только при features.city_feed / features.city_find == true (нет ключа или false — ничего не рисуем).
 
-/// Карточки на Главной (под поиском): «Мой город» и «Найти товар в городе».
+/// Карточка на Главной (под поиском): «Мой город». Поиск по городу, карта и чат — плитки вверху экрана
+/// «Мой город» (CityFeedTiles); карточка видна, пока включён хоть один из четырёх разделов.
 struct CityHomeCards: View {
     @ObservedObject private var features = FeaturesStore.shared
     let onFeed: () -> Void
-    let onFind: () -> Void
-    /// А5457: «Карта города» (только при features.city_map).
-    var onMap: (() -> Void)? = nil
-    /// А5459: «Чат города» (только при features.city_chat).
-    var onChat: (() -> Void)? = nil
 
     var body: some View {
         if features.current.cityFeed || features.current.cityFind || features.current.cityMap || features.current.cityChat {
-            VStack(spacing: YMForm.cardGap) {
-                if features.current.cityFeed {
-                    Button { Haptics.light(); onFeed() } label: { feedCard }
-                        .buttonStyle(.plain)
-                }
-                if features.current.cityFind {
-                    CityFindRow(onTap: onFind)
-                }
-                if features.current.cityMap, let open = onMap {
-                    mapRow(open)
-                }
-                if features.current.cityChat, let open = onChat {
-                    chatRow(open)
-                }
-            }
-            .padding(.horizontal, YMSpace.xl)
-            .padding(.top, 14)
+            Button { Haptics.light(); onFeed() } label: { feedCard }
+                .buttonStyle(.plain)
+                .padding(.horizontal, YMSpace.xl)
+                .padding(.top, 14)
         }
-    }
-
-    private func chatRow(_ open: @escaping () -> Void) -> some View {
-        Button { Haptics.light(); open() } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(YMColor.accent)
-                    .frame(width: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Чат города").font(YMFont.subhead).foregroundStyle(YMColor.text)
-                    Text("Общение с соседями: объявления, вопросы, новости")
-                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(YMColor.muted)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .ymCard(radius: 16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func mapRow(_ open: @escaping () -> Void) -> some View {
-        Button { Haptics.light(); open() } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "map.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(YMColor.accent)
-                    .frame(width: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Карта города").font(YMFont.subhead).foregroundStyle(YMColor.text)
-                    Text("Заведения, акции, очереди и события рядом")
-                        .font(YMFont.caption).foregroundStyle(YMColor.muted)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(YMColor.muted)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .ymCard(radius: 16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private var feedCard: some View {
@@ -98,7 +29,7 @@ struct CityHomeCards: View {
             .frame(width: 46, height: 46)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Мой город").font(YMFont.headline).foregroundStyle(YMColor.text)
-                Text("Новости, вопросы и опросы жителей")
+                Text("Новости, карта, чат и поиск по городу")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
                     .multilineTextAlignment(.leading)
             }
@@ -156,5 +87,47 @@ struct CityFindRowIfEnabled: View {
                 .padding(.horizontal, YMSpace.xl)
                 .padding(.bottom, YMSpace.sm)
         }
+    }
+}
+
+/// Ряд плиток вверху экрана «Мой город»: «Найти товар», «Карта», «Чат». Каждая видна по своему флагу
+/// features (city_find / city_map / city_chat); все выключены — ряд не рисуется.
+struct CityFeedTiles: View {
+    @ObservedObject private var features = FeaturesStore.shared
+
+    var body: some View {
+        if features.current.cityFind || features.current.cityMap || features.current.cityChat {
+            HStack(spacing: 10) {
+                if features.current.cityFind {
+                    NavigationLink { CityFindView() } label: { tile(icon: "mappin.and.ellipse", title: "Найти товар") }
+                        .buttonStyle(.plain)
+                }
+                if features.current.cityMap {
+                    NavigationLink { CityMapView() } label: { tile(icon: "map.fill", title: "Карта") }
+                        .buttonStyle(.plain)
+                }
+                if features.current.cityChat {
+                    NavigationLink { ChatRoomsView() } label: { tile(icon: "bubble.left.and.bubble.right.fill", title: "Чат") }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func tile(icon: String, title: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(YMColor.accent)
+            Text(title)
+                .font(YMFont.subhead).foregroundStyle(YMColor.text)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 6).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 72)
+        .ymCard(radius: 16)
+        .contentShape(Rectangle())
     }
 }

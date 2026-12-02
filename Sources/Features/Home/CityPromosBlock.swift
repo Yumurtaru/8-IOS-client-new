@@ -1,0 +1,143 @@
+//
+//  CityPromosBlock.swift — «Акции в городе» на Главной (kM_ios_promos).
+//  GET /api/v1/city-map?city_id=&layers=promos (CityMapAPI.fetch, тот же ETag-кэш, ключ с городом).
+//  Заведения с акцией: открытые первыми, затем по дате окончания; не больше 12.
+//  Нет акций / ошибка / старый сервер / карта выключена — блок не рисуется.
+//
+
+import SwiftUI
+
+struct CityPromosBlock: View {
+    let cityId: Int?
+    let onOpenShop: (String) -> Void
+
+    @ObservedObject private var features = FeaturesStore.shared
+    @State private var items: [CityMapShop] = []
+
+    private var taskKey: String { "\(cityId ?? 0)" }
+
+    var body: some View {
+        Group {
+            if items.isEmpty {
+                // Не пусто: на «ничего» .task не срабатывает — блок так и не грузился бы.
+                Color.clear.frame(height: 0)
+            } else {
+                content
+            }
+        }
+        .task(id: taskKey) { await load() }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Акции в городе").font(YMFont.headline).foregroundStyle(YMColor.text)
+                Spacer(minLength: 0)
+                if features.current.cityMap {
+                    NavigationLink { CityMapView(promoOnly: true) } label: {
+                        Text("Все").font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, YMSpace.xl)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 10) {
+                    ForEach(items) { s in
+                        card(s)
+                    }
+                }
+                .padding(.horizontal, YMSpace.xl)
+            }
+        }
+        .padding(.top, 12)
+    }
+
+    private func card(_ s: CityMapShop) -> some View {
+        Button { Haptics.light(); open(s) } label: { cardBody(s) }
+            .buttonStyle(.plain)
+    }
+
+    private func open(_ s: CityMapShop) {
+        if !s.slug.isEmpty { onOpenShop(s.slug) }
+    }
+
+    private func cardBody(_ s: CityMapShop) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                logo(s)
+                Text(s.name)
+                    .font(YMFont.subhead).foregroundStyle(YMColor.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            Text(s.promo?.title ?? "")
+                .font(YMFont.caption).foregroundStyle(YMColor.text)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            let until = untilText(s.promo?.until)
+            if !until.isEmpty {
+                Text(until).font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(width: 220, alignment: .topLeading)
+        .frame(minHeight: 120, alignment: .topLeading)
+        .ymCard(radius: 16)
+        .contentShape(Rectangle())
+    }
+
+    private func logo(_ s: CityMapShop) -> some View {
+        ZStack {
+            Circle().fill(YMUi.accentFill)
+            Text(String(s.name.prefix(1)).uppercased())
+                .font(.system(size: 14, weight: .heavy)).foregroundStyle(YMPalette.goldInk)
+            if let url = API.imageURL(s.logoForPin) {
+                CachedAsyncImage(url: url, maxPixel: 200) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        Color.clear
+                    }
+                }
+                .clipShape(Circle())
+            }
+        }
+        .frame(width: 36, height: 36)
+    }
+
+    /// «до 12 дек»; нет даты или не разобралась — пусто.
+    private func untilText(_ iso: String?) -> String {
+        guard let d = CityJSON.date(iso) else { return "" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMM"
+        return "до \(f.string(from: d))"
+    }
+
+    private func load() async {
+        let cid = cityId
+        do {
+            let d = try await CityMapAPI.fetch(cityId: cid, layers: "promos")
+            if Task.isCancelled { return }
+            items = Self.pick(d.shops)
+        } catch {
+            if Task.isCancelled { return }
+            items = []
+        }
+    }
+
+    /// Только с акцией; открытые сейчас первыми, затем у кого акция кончается раньше; до 12.
+    private static func pick(_ shops: [CityMapShop]) -> [CityMapShop] {
+        let withPromo = shops.filter { $0.promo != nil && !$0.slug.isEmpty }
+        let sorted = withPromo.sorted { a, b in
+            if a.openNow != b.openNow { return a.openNow && !b.openNow }
+            let da = CityJSON.date(a.promo?.until) ?? Date.distantFuture
+            let db = CityJSON.date(b.promo?.until) ?? Date.distantFuture
+            return da < db
+        }
+        return Array(sorted.prefix(12))
+    }
+}
