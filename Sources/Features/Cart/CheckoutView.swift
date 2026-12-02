@@ -980,7 +980,7 @@ struct CheckoutView: View {
                             DishCommentField(text: Binding(
                                 get: { dishComments[line.key] ?? "" },
                                 set: { dishComments[line.key] = $0 }
-                            ), lineKey: line.key, focus: $field)
+                            ), lineKey: line.key, focus: $field, shopMode: shop?.mode, itemType: line.itemType)
                             if shop?.mode != "service" {
                                 ItemSubstitutionMenu(value: Binding(
                                     get: { itemSubst[line.key] },
@@ -1819,7 +1819,7 @@ struct CheckoutView: View {
                             DishCommentField(text: Binding(
                                 get: { dishComments[line.key] ?? "" },
                                 set: { dishComments[line.key] = $0 }
-                            ), lineKey: line.key, focus: $field)
+                            ), lineKey: line.key, focus: $field, shopMode: shop?.mode, itemType: line.itemType)
                             if shop?.mode != "service" {
                                 ItemSubstitutionMenu(value: Binding(
                                     get: { itemSubst[line.key] },

@@ -41,7 +41,6 @@ struct ShopChatContactRow: View {
                 .buttonStyle(.plain)
                 .disabled(busy)
                 .accessibilityLabel("Написать в заведение")
-            if let tel = telURL { callButton(tel) }
         }
         .padding(14)
         .navigationDestination(isPresented: $showRoom) {
@@ -72,22 +71,6 @@ struct ShopChatContactRow: View {
         .frame(minHeight: 44)
         .background(YMColor.accent, in: Capsule())
         .contentShape(Capsule())
-    }
-
-    private func callButton(_ tel: URL) -> some View {
-        Button {
-            Haptics.light()
-            UIApplication.shared.open(tel, options: [:], completionHandler: nil)
-        } label: {
-            Image(systemName: "phone.fill")
-                .ymIcon(16, weight: .semibold)
-                .foregroundStyle(YMColor.accent)
-                .frame(width: 44, height: 44)
-                .background(YMColor.surface2, in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Позвонить в заведение \(phoneShown ?? "")")
     }
 
     /// Гость — вход, после входа сразу в переписку (afterAuth: вход только что состоялся).

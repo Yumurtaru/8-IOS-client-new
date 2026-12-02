@@ -632,6 +632,8 @@ struct ProductDetail: Codable, Identifiable {
     @LenientBool var shopPaused: Bool?
     /// П-94: заведение открыто по часам города (паузу не учитывает). Нет поля — nil = не знаем, не пугаем.
     @LenientBool var shopIsOpen: Bool?
+    /// products.type: product | dish | ingredient (карточка отдаёт p.*; в меню поля нет). Нет поля — nil.
+    @LenientText var type: String?
 }
 struct ModifierGroup: Codable, Identifiable {
     let id: Int; let name: String?; let type: String?; @LenientBool var isRequired: Bool?

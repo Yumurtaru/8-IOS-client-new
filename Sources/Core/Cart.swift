@@ -30,6 +30,8 @@ struct CartLine: Codable, Identifiable {
     var retailBase: Decimal? = nil
     var retailUnit: Decimal? = nil
     var serverWholesale: Bool? = nil
+    /// products.type на момент добавления (dish → «блюдо», иначе «товар»). nil у старых строк и не из карточки.
+    var itemType: String? = nil
     var id: String { key }
 
     var presets: [Double] {
@@ -64,7 +66,7 @@ struct CartLine: Codable, Identifiable {
 extension CartLine {
     enum CodingKeys: String, CodingKey {
         case key, productId, name, unitPrice, qty, modifierIds, modsLabel, photo, photoThumb, unit,
-             qtyFractional, qtyPresets, qtyStep, priceTiers, retailBase, retailUnit, serverWholesale
+             qtyFractional, qtyPresets, qtyStep, priceTiers, retailBase, retailUnit, serverWholesale, itemType
     }
 
     init(from decoder: Decoder) throws {
@@ -95,6 +97,7 @@ extension CartLine {
         self.retailBase = money(.retailBase)
         self.retailUnit = money(.retailUnit)
         self.serverWholesale = try? c.decodeIfPresent(Bool.self, forKey: .serverWholesale)
+        self.itemType = try? c.decodeIfPresent(String.self, forKey: .itemType)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -116,6 +119,7 @@ extension CartLine {
         if let v = retailBase { try c.encode(LenientDecimal(wrappedValue: v), forKey: .retailBase) }
         if let v = retailUnit { try c.encode(LenientDecimal(wrappedValue: v), forKey: .retailUnit) }
         try c.encodeIfPresent(serverWholesale, forKey: .serverWholesale)
+        try c.encodeIfPresent(itemType, forKey: .itemType)
     }
 }
 
@@ -437,6 +441,7 @@ final class Cart: ObservableObject {
             line.priceTiers = product.priceTiers
             line.retailBase = product.price
             line.retailUnit = freshPrice
+            if let t = product.type, !t.isEmpty { line.itemType = t }
             lines[idx] = line
         } else {
             lines.append(CartLine(key: key, productId: product.id, name: product.name ?? "",
@@ -446,7 +451,8 @@ final class Cart: ObservableObject {
                 unit: product.unit, qtyFractional: (product.qtyFractional ?? 0) == 1, qtyPresets: product.qtyPresets,
                 qtyStep: product.qtyStep,
                 priceTiers: product.priceTiers, retailBase: product.price,
-                retailUnit: (product.price ?? 0) + modPrice))
+                retailUnit: (product.price ?? 0) + modPrice,
+                itemType: (product.type?.isEmpty ?? true) ? nil : product.type))
         }
         // Аналитика (AppMetrica) — не расчёт денег: Double допустим только здесь.
         Track.addToCart(id: product.id, name: product.name, price: Money.toDouble(product.price), qty: 1)

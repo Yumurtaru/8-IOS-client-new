@@ -81,12 +81,29 @@ struct DishCommentField: View {
     /// stab №6: ключ строки корзины — поле в общем фокусе экрана (панель сжимается до «Готово»).
     let lineKey: String
     var focus: FocusState<CheckoutView.Field?>.Binding
+    /// Тип заведения (ShopDetail.mode): ресторан/кафе/еда — «блюду», иначе «товару». nil — «товару».
+    var shopMode: String? = nil
+    /// products.type позиции (CartLine.itemType): dish — «блюду», другое — «товару»; nil — по типу заведения.
+    var itemType: String? = nil
+    private var caption: String { DishCommentField.caption(shopMode: shopMode, itemType: itemType) }
+
+    static func caption(shopMode: String?, itemType: String? = nil) -> String {
+        let it = (itemType ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        // dish — всегда «блюду». products.type по умолчанию 'product' (продавцы кафе его часто не меняют),
+        // поэтому 'product' и пусто решаем по типу заведения: в кафе — блюдо, в магазине — товар.
+        if it == "dish" { return "Комментарий к блюду" }
+        if it == "service" { return "Комментарий к товару" }
+        switch (shopMode ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "restaurant", "cafe", "food": return "Комментарий к блюду"
+        default: return "Комментарий к товару"
+        }
+    }
     @State private var open = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: YMSpace.xs) {
             if open || !text.isEmpty {
-                TextField("Комментарий к блюду", text: $text)
+                TextField(caption, text: $text)
                     .focused(focus, equals: .dish(lineKey))
                     .font(YMFont.callout)
                     .padding(.horizontal, YMSpace.md).padding(.vertical, 8)
@@ -95,7 +112,7 @@ struct DishCommentField: View {
                         if v.count > Self.maxLength { text = String(v.prefix(Self.maxLength)) }
                     }
             } else {
-                Button("Комментарий к блюду") { open = true }
+                Button(caption) { open = true }
                     .font(YMFont.caption).foregroundStyle(YMColor.accent)
             }
         }

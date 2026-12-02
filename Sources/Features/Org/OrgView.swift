@@ -479,6 +479,14 @@ struct OrgView: View {
     /// Обложка хоть краем видна. Меняется только при пересечении границы, не на каждый кадр.
     @State private var heroVisible = true
 
+    /// Первая плавная прокрутка к меню (один раз на заведение). Ссылка / push выключают её (orgNoAutoScroll).
+    var allowAutoScroll = true
+    @State private var autoScrollDone = false
+    @State private var userTouched = false
+
+    /// Версия без авто-прокрутки: вход по deeplink / push.
+    func orgNoAutoScroll() -> OrgView { var c = self; c.allowAutoScroll = false; return c }
+
     init(shop: Shop) { _vm = StateObject(wrappedValue: OrgViewModel(shop: shop)) }
     init(shopSlug: String) { _vm = StateObject(wrappedValue: OrgViewModel(shopSlug: shopSlug)) }
 
@@ -622,6 +630,30 @@ struct OrgView: View {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { proxy.scrollTo("orgTop", anchor: .top) }
         }
         .onChange(of: menuJumpTick) { _ in jumpToMenu(proxy) }
+        .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in
+            if !userTouched { userTouched = true }
+        })
+        .task(id: autoScrollReady) { await runAutoScroll(proxy) }
+        }
+    }
+
+    /// Меню загружено и без ошибок / паузы: можно один раз показать, что товары ниже.
+    private var autoScrollReady: Bool {
+        allowAutoScroll && vm.detail != nil && vm.error == nil && vm.productsError == nil
+            && !vm.isService && !vm.products.isEmpty && !isPaused
+    }
+
+    @MainActor private func runAutoScroll(_ proxy: ScrollViewProxy) async {
+        guard autoScrollReady, !autoScrollDone, !userTouched, !reduceMotion,
+              let sid = vm.detail?.id, !OrgAutoScroll.seen(sid) else { return }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        guard !Task.isCancelled, autoScrollReady, !autoScrollDone, !userTouched else { return }
+        autoScrollDone = true
+        OrgAutoScroll.mark(sid)
+        let h = max(1, UIScreen.main.bounds.height)
+        let y = min(0.6, max(0, (pinSlotBottom + 6) / h))
+        withAnimation(.easeInOut(duration: 0.8)) {
+            proxy.scrollTo("menuJump", anchor: UnitPoint(x: 0.5, y: y))
         }
     }
 
@@ -2040,5 +2072,20 @@ extension Money {
         guard let v = value else { return 0 }
         // "%g" не годится для больших сумм; печатаем полное десятичное, без экспоненты.
         return Decimal(string: String(format: "%.2f", v)) ?? 0
+    }
+}
+
+/// Заведения, где первая авто-прокрутка к меню уже была (UserDefaults, массив Int, не больше 500).
+enum OrgAutoScroll {
+    private static let key = "org_autoscroll_seen"
+    static func seen(_ id: Int) -> Bool {
+        (UserDefaults.standard.array(forKey: key) as? [Int] ?? []).contains(id)
+    }
+    static func mark(_ id: Int) {
+        var a = UserDefaults.standard.array(forKey: key) as? [Int] ?? []
+        if a.contains(id) { return }
+        a.append(id)
+        if a.count > 500 { a = Array(a.suffix(500)) }
+        UserDefaults.standard.set(a, forKey: key)
     }
 }
