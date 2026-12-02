@@ -12,6 +12,7 @@
      init нет (свойство с дефолтом есть — memberwise при явном init не создаётся).
   9. СТРОКА: «\\(» вне строкового литерала — интерполяция после закрытой кавычки.
  11. ИМПОРТ: NSLock/Date/URL… без import Foundation (Network/Combine его не дают в Xcode 26).
+ 13. ЛИТЕРАЛ: незакрытая строка "…" на строке (настоящий перевод строки внутри литерала).
  12. АТРИБУТ: attr[r].underlineStyle = … — неоднозначно (SwiftUI/UIKit); писать AttributeScopes.SwiftUIAttributes.….self.
 Запуск: из папки проекта `T=Sources py -3 tools/check_ios_build.py`
 (админке и курьеру — тот же файл из 8 IOS-client-new/tools).
@@ -369,6 +370,51 @@ for f, text in src.items():
         m = ATTR_SHORT.search(s)
         if m:
             add('АТРИБУТ', f, i, f'.{m.group(1)} у AttributedString по короткому имени — указать AttributeScopes.SwiftUIAttributes.…Attribute.self')
+
+# 13) ЛИТЕРАЛ: обычная строка "…" не закрыта до конца строки (настоящий перевод строки внутри
+#     литерала вместо \n) — «unterminated string literal». Агенты трижды записали так за 02.12.2026.
+#     Многострочные """…""" и #"…"# пропускаем.
+def _unterminated(line):
+    i, n = 0, len(line)
+    stack = []           # 'S' — внутри строки, ('I', depth) — внутри \( … )
+    while i < n:
+        c = line[i]
+        top = stack[-1] if stack else None
+        if top == 'S':
+            if c == '\\':
+                if i + 1 < n and line[i + 1] == '(':
+                    stack.append(['I', 1]); i += 2; continue
+                i += 2; continue
+            if c == '"':
+                stack.pop()
+            i += 1; continue
+        # вне строки (или внутри интерполяции)
+        if c == '/' and i + 1 < n and line[i + 1] == '/':
+            break
+        if c == '"':
+            if line.startswith('"""', i):
+                return False
+            stack.append('S'); i += 1; continue
+        if isinstance(top, list):
+            if c == '(':
+                top[1] += 1
+            elif c == ')':
+                top[1] -= 1
+                if top[1] == 0:
+                    stack.pop()
+        i += 1
+    return bool(stack) and stack[-1] == 'S'
+
+for f, text in src.items():
+    in_multi = False
+    for i, ln in enumerate(text.split('\n'), 1):
+        if ln.count('"""') % 2 == 1:
+            in_multi = not in_multi
+            continue
+        if in_multi or '#"' in ln or '"#' in ln:
+            continue
+        if _unterminated(ln.rstrip('\r')):
+            add('ЛИТЕРАЛ', f, i, 'строка "…" не закрыта — перевод строки внутри литерала? писать \\n')
 
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:
