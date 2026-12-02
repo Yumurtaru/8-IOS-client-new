@@ -81,13 +81,17 @@ private struct SearchSmartResult: Decodable {
     let products: [Product]?
     /// Фасеты (запрос с facets=1, сайт Т22). Старый сервер поля не шлёт — nil, ряда чипов нет.
     let facets: SearchFacets?
-    enum CodingKeys: String, CodingKey { case shops, products, facets }
+    /// П-94: каким исправлением нашлось (раскладка / опечатка); nil — запрос как есть или старый сервер.
+    let corrected: String?
+    enum CodingKeys: String, CodingKey { case shops, products, facets, corrected }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         shops = try c.decodeIfPresent([Shop].self, forKey: .shops)
         products = try c.decodeIfPresent([Product].self, forKey: .products)
         // Битые фасеты не должны ронять сам поиск.
         facets = (try? c.decodeIfPresent(SearchFacets.self, forKey: .facets)) ?? nil
+        let corr = (try? c.decodeIfPresent(String.self, forKey: .corrected)) ?? nil
+        corrected = (corr ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : corr
     }
 }
 
@@ -243,6 +247,7 @@ private struct SearchSection: View {
     /// Фасеты поиска (сайт Т22): категории выдачи. Держим фасеты ЗАПРОСА БЕЗ фильтра
     /// категории — при выбранной категории ряд чипов не исчезает и можно переключиться.
     @State private var facets: SearchFacets?
+    @State private var correctedQuery: String?
     /// Выбранная категория (category_id); nil — «Все».
     @State private var categoryId: Int?
     // Пустые на старте — заполняет .onAppear ниже. Начальное значение @State
@@ -601,6 +606,11 @@ private struct SearchSection: View {
     // ── Результаты: Товары (горизонтально) + Организации (строки со ★) ──
     private var resultsBlock: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let corr = correctedQuery, !corr.isEmpty, !(products.isEmpty && shops.isEmpty) {
+                Text("Показаны результаты по запросу «\(corr)»")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    .padding(.horizontal, YMSpace.xl).padding(.top, YMSpace.sm)
+            }
             if !products.isEmpty {
                 sectionKicker("Результаты · Товары")
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -899,6 +909,7 @@ private struct SearchSection: View {
             // ложились под новый текст. Новый поиск сам выставит свои.
             if Task.isCancelled || query != trimmed || cat != categoryId { return }
             shops = r.shops ?? []; products = r.products ?? []
+            correctedQuery = r.corrected
             // Фасеты берём только из ответа БЕЗ категории: с категорией сервер вернул бы
             // чипы одной выбранной категории, и переключиться было бы некуда.
             // Нет поля (старый сервер) — ряда нет.
@@ -910,7 +921,7 @@ private struct SearchSection: View {
             if Task.isCancelled || error is CancellationError { if mySeq == searchSeq { loading = false }; return }
             // Сбой запроса, который уже сменили, не рисуем поверх нового (он сам покажет итог).
             if query != trimmed || cat != categoryId { return }
-            shops = []; products = []; searchFailed = true
+            shops = []; products = []; correctedQuery = nil; searchFailed = true
         }
         loading = false
     }

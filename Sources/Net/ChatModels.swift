@@ -126,6 +126,8 @@ struct CityChatMessage: Identifiable, Hashable {
     var editUntil: String?
     /// П-90: текст своего скрытого / отклонённого сообщения — «Изменить и отправить снова».
     var draftText: String?
+    /// П-92: подсказка автору, почему не прошло проверку («Перепишите мягче…»); nil — нет поля.
+    var statusHint: String?
     /// Подпись серой плашки своего скрытого: текст сервера, а если его нет (фоновая проверка ИИ
     /// прислала только hidden + draft_text) — «Не прошло проверку».
     var rejectedLabel: String {
@@ -159,6 +161,7 @@ struct CityChatMessage: Identifiable, Hashable {
         mentionsMe = CityJSON.bool(d["mentions_me"])
         editUntil = CityJSON.optStr(d["edit_until"])
         if let t = CityJSON.optStr(d["draft_text"]), !t.isEmpty { draftText = t }
+        if let h = CityJSON.optStr(d["status_hint"]), !h.isEmpty { statusHint = h }
         timeLabel = ChatTime.stamp(createdAt)
         dayKey = ChatTime.dayKey(createdAt)
     }

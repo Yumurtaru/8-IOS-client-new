@@ -32,6 +32,8 @@ struct ReferralView: View {
     @State private var didPrefill = false
     /// Код из ссылки ждёт ответа «Применить» / «Не сейчас».
     @State private var linkPrompt: String?
+    /// П-95: имя друга по коду (GET referral/code/{code}); пусто — нет ответа / «Друг» — в вопросе только код.
+    @State private var friendName = ""
     @State private var applying = false
     @State private var applyMsg: String?
     @State private var applyOk = false
@@ -117,7 +119,10 @@ struct ReferralView: View {
                 friendCode = p.uppercased()
                 // Экран не загрузился (ошибка, программа выключена) — поле с кодом
                 // останется, «Применить» под ним после «Повторить».
-                if info != nil { linkPrompt = p.uppercased() }
+                if info != nil {
+                    friendName = await Self.fetchFriendName(p.uppercased())
+                    linkPrompt = p.uppercased()
+                }
             }
         }
         .alert(linkPromptTitle, isPresented: linkPromptShown, presenting: linkPrompt) { p in
@@ -129,7 +134,18 @@ struct ReferralView: View {
     }
 
     /// Заголовок вопроса по коду из ссылки.
-    private var linkPromptTitle: String { "Применить код друга \(linkPrompt ?? "")?" }
+    private var linkPromptTitle: String {
+        let who = friendName.isEmpty ? (linkPrompt ?? "") : friendName
+        return "Применить код друга \(who)?"
+    }
+
+    /// Имя друга по коду для вопроса; любая ошибка / «Друг» / пустое — "" (покажем сам код).
+    private static func fetchFriendName(_ code: String) async -> String {
+        guard let enc = code.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return "" }
+        let r: ReferralFriendInfo? = try? await API.shared.get("api/v1/referral/code/\(enc)")
+        let n = (r?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n == "Друг" ? "" : n
+    }
 
     private var linkPromptShown: Binding<Bool> {
         Binding(get: { linkPrompt != nil }, set: { if !$0 { linkPrompt = nil } })
@@ -478,4 +494,9 @@ private struct ReferralApplyResp: Decodable {
     let applied: Bool?
     let message: String?
     @LenientInt var reward: Int?
+}
+
+/// GET referral/code/{code} → {name}. Имя не строка — nil.
+struct ReferralFriendInfo: Decodable {
+    @LenientText var name: String?
 }

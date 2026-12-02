@@ -89,6 +89,8 @@ struct ReservationDeposit: Decodable {
     @LenientBool var required: Bool?
     @LenientDecimal var amount: Decimal?
     let url: String?
+    /// П-94: pending | paid | applied …; nil — нет поля (ответ создания брони его не шлёт).
+    let status: String?
 }
 struct ReservationResp: Decodable {
     @LenientInt var id: Int?
@@ -593,7 +595,7 @@ private struct ReserveTableView: View {
         if let dep = ok.deposit, dep.required == true {
             Text("Для брони нужен депозит" + (dep.amount.map { ": " + Money.format($0) } ?? "") + ".")
                 .ymFont(14, weight: .semibold).foregroundStyle(YMColor.text)
-            if let u = dep.url, u.hasPrefix("http"), let url = URL(string: u) {
+            if let u = dep.url, let url = API.imageURL(u) {
                 Button { openURL(url) } label: { Text("Оплатить депозит") }
                     .buttonStyle(YMPrimaryButtonStyle())
             }

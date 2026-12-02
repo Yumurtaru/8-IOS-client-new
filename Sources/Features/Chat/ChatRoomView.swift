@@ -802,6 +802,10 @@ private struct CityChatRejectedBubble: View {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 4) {
                 grayBubble
+                if let hint = message.statusHint, !hint.isEmpty {
+                    Text(hint).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                }
                 if hasDraft { reuseButton }
             }
         }
@@ -821,7 +825,7 @@ private struct CityChatRejectedBubble: View {
         .background(YMColor.muted.opacity(0.15), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu {
             if hasDraft {
-                Button { onReuse(message) } label: { Label("Изменить и отправить снова", systemImage: "pencil") }
+                Button { onReuse(message) } label: { Label("Исправить и отправить", systemImage: "pencil") }
             }
             Button(role: .destructive) { model.dropLocal(message) } label: {
                 Label("Удалить у себя", systemImage: "trash")
@@ -831,7 +835,7 @@ private struct CityChatRejectedBubble: View {
 
     private var reuseButton: some View {
         Button { onReuse(message) } label: {
-            Text("Изменить и отправить снова")
+            Text("Исправить и отправить")
                 .font(YMFont.caption).foregroundStyle(YMColor.accent)
                 .frame(minHeight: 32)
         }

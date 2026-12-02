@@ -198,6 +198,8 @@ struct ListPayload<T: Decodable>: Decodable {
 struct City: Codable, Identifiable, Hashable { let id: Int; let name: String?; let region: String? }
 struct Banner: Codable, Identifiable {
     let id: Int; let imageWebp: String?; let title: String?; let link: String?
+    /// П-95: превью 200 px; nil — нет поля / превью нет, берём image_webp.
+    var imageThumb: String? = nil
     var image: String? { imageWebp }
 }
 struct Category: Codable, Identifiable, Hashable {
@@ -216,6 +218,8 @@ struct Category: Codable, Identifiable, Hashable {
 
 struct Shop: Codable, Identifiable, Hashable {
     let id: Int; let slug: String?; let name: String?; let logo: String?; var logoThumb: String?; let cover: String?; let banner: String?
+    /// П-95: превью баннера 600 px (banner_thumb); nil — нет поля, берём banner.
+    var bannerThumb: String? = nil
     @LenientDouble var rating: Double?; let category: String?; let deliveryTime: String?; @LenientBool var isOpen: Bool?; let shopMode: String?; let address: String?
     /// Сервер в /shops, /organizations, /favorites отдаёт тип как `mode`, а не `shop_mode` (аддитивно).
     let mode: String?
@@ -791,6 +795,10 @@ struct OrderDetail: Codable, Identifiable {
     @LenientText var recipientName: String?
     @LenientText var recipientPhone: String?
     @LenientText var deliveryPhotoUrl: String?
+    /// П-94: «Будет готов к ЧЧ:ММ» (ready_at, ISO со смещением города). nil — нет поля / время не задано.
+    @LenientText var readyAt: String?
+    /// П-92: заказ оформлен с «Не звонить» (no_call). nil — старый сервер.
+    @LenientBool var noCall: Bool?
 }
 /// `stay` карточки заказа: {date_from, date_to, nights, adults, children, unit,
 /// check_in_from, check_out_until, status}. status — статус самой брони:

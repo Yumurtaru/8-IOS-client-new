@@ -21,7 +21,7 @@ struct OrgCard: View {
     @Environment(\.colorScheme) private var scheme
 
     // Фото: cover → banner → logo (как в старом клиенте).
-    private var photoURL: URL? { API.imageURL(shop.cover ?? shop.banner ?? shop.logo) }
+    private var photoURL: URL? { API.imageURL(shop.cover ?? shop.bannerThumb ?? shop.banner ?? shop.logo) }
 
     private var isOpen: Bool { shop.isOpen ?? true }
 

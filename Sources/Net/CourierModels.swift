@@ -89,6 +89,10 @@ struct AppFeatures: Equatable {
     /// Нет поля / пусто / мусор — "": карточку «Позвонить» не показываем, почта — запасная support@yumurta.ru.
     var supportPhone: String = ""
     var supportEmail: String = ""
+    /// П-94: ссылки «Стать продавцом» (seller_app {ios, android, web}); нет ключа — nil.
+    var sellerApp: CourierAppLinks?
+    /// П-95: вход по коду из SMS (features.otp_login). Нет ключа / false — прежний вход.
+    var otpLogin: Bool = false
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -116,7 +120,16 @@ struct AppFeatures: Equatable {
                            cityMapStyleDark: CityJSON.optStr(d["city_map_style_dark"]),
                            cityChat: JSONLenient.bool(d["city_chat"]) ?? false,
                            supportPhone: supportPhoneOf((d["support"] as? [String: Any])?["phone"]),
-                           supportEmail: supportEmailOf((d["support"] as? [String: Any])?["email"]))
+                           supportEmail: supportEmailOf((d["support"] as? [String: Any])?["email"]),
+                           sellerApp: sellerLinks(d["seller_app"]),
+                           otpLogin: JSONLenient.bool(d["otp_login"]) ?? false)
+    }
+
+    /// seller_app {ios, android, web}; не объект — nil.
+    static func sellerLinks(_ v: Any?) -> CourierAppLinks? {
+        guard let a = v as? [String: Any] else { return nil }
+        return CourierAppLinks(ios: JSONLenient.url(a["ios"]), android: JSONLenient.url(a["android"]),
+                               web: JSONLenient.url(a["web"]))
     }
 
     /// Телефон поддержки как его написал администратор (для подписи); 10–15 цифр и только «цифры + ( ) - пробел», иначе пусто.

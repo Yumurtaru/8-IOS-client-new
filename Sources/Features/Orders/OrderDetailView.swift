@@ -969,6 +969,15 @@ struct OrderDetailView: View {
         return base
     }
 
+    /// П-94: подпись «Будет готов к ЧЧ:ММ». Пусто — нет ready_at, предзаказ, отмена или заказ уже готов.
+    private func readyAtLabel(_ o: OrderDetail) -> String? {
+        if OrderFlow.isCancelled(shownStatus(o)) || DateFmt.preorder(o.preorderAt) != nil { return nil }
+        let idx = OrderFlow.stepIndex(shownStatus(o))
+        guard idx >= 0, idx < 3 else { return nil }
+        let t = DateFmt.time(o.readyAt)
+        return t.isEmpty ? nil : "Будет готов к \(t)"
+    }
+
     // MARK: Таймлайн статусов
 
     private func timelineCard(_ o: OrderDetail) -> some View {
@@ -987,6 +996,15 @@ struct OrderDetailView: View {
             // такого заказа сервер не считает — показываем это время.
             if !OrderFlow.isCancelled(o.status), let pre = DateFmt.preorder(o.preorderAt) {
                 Label("Ко времени: \(pre)", systemImage: "clock.fill")
+                    .font(YMFont.headline)
+                    .foregroundStyle(YMColor.accent)
+                    .labelStyle(.titleAndIcon)
+                    .padding(.bottom, YMSpace.md)
+            }
+
+            // П-94: «Будет готов к 14:30» — пока заказ не готов; у предзаказа показано «Ко времени».
+            if let ready = readyAtLabel(o) {
+                Label(ready, systemImage: "clock")
                     .font(YMFont.headline)
                     .foregroundStyle(YMColor.accent)
                     .labelStyle(.titleAndIcon)

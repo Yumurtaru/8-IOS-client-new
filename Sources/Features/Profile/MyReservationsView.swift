@@ -28,6 +28,8 @@ struct MyReservation: Decodable {
     var zone: String?
     var comment: String?
     @LenientBool var canCancel: Bool?
+    /// П-94: депозит брони {required, amount, status, url}; nil — старый сервер.
+    var deposit: ReservationDeposit?
 
     var rowId: Int { id ?? 0 }
 }
@@ -79,6 +81,19 @@ enum MyReservationsLogic {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// Депозит ждёт оплаты и есть ссылка (url сервер даёт только при pending).
+    static func depositToPay(_ d: ReservationDeposit?) -> Bool {
+        guard let d, d.required == true else { return false }
+        let st = (d.status ?? "pending").lowercased()
+        return st == "pending" && !(d.url ?? "").isEmpty
+    }
+    /// Депозит уже внесён: при отмене предупреждаем, что он может не вернуться.
+    static func depositPaid(_ d: ReservationDeposit?) -> Bool {
+        guard let d, d.required == true else { return false }
+        let st = (d.status ?? "").lowercased()
+        return st == "paid" || st == "applied"
+    }
+
     static func isCancelled(_ s: String?) -> Bool { s == "cancelled" || s == "rejected" || s == "no_show" }
     static func isGood(_ s: String?) -> Bool { s == "confirmed" || s == "seated" }
 }
@@ -99,6 +114,7 @@ struct MyReservationsView: View {
     @State private var askCancel: MyReservation?
     @State private var cancelBusy = false
     @State private var toast: String?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         ScrollView {
@@ -128,8 +144,7 @@ struct MyReservationsView: View {
             Button("Не отменять", role: .cancel) {}
         } message: {
             if let r = askCancel {
-                Text([r.shop?.name ?? "", MyReservationsLogic.whenLabel(r.date, r.time)]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(cancelMessage(r))
             }
         }
     }
@@ -184,6 +199,7 @@ struct MyReservationsView: View {
                 }
             }
             details(r)
+            depositBlock(r)
             if r.canCancel == true {
                 Button { Haptics.light(); askCancel = r } label: { Text("Отменить бронь") }
                     .buttonStyle(YMSecondaryButtonStyle())
@@ -194,6 +210,33 @@ struct MyReservationsView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .ymCard(radius: 20)
+    }
+
+    private func cancelMessage(_ r: MyReservation) -> String {
+        let base = [r.shop?.name ?? "", MyReservationsLogic.whenLabel(r.date, r.time)]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        if MyReservationsLogic.depositPaid(r.deposit) {
+            return base + "\nВнесённый депозит может не вернуться — условия уточните у заведения."
+        }
+        return base
+    }
+
+    /// П-94: «Депозит 500 ₽ — ждёт оплаты» и кнопка «Оплатить депозит».
+    @ViewBuilder private func depositBlock(_ r: MyReservation) -> some View {
+        if let d = r.deposit, d.required == true, !MyReservationsLogic.isCancelled(r.status) {
+            let amount: String = d.amount.map { " " + Money.format($0) } ?? ""
+            if MyReservationsLogic.depositToPay(d) {
+                Text("Депозит\(amount) — ждёт оплаты")
+                    .font(YMFont.callout).foregroundStyle(YMColor.text)
+                if let url = API.imageURL(d.url) {
+                    Button { openURL(url) } label: { Text("Оплатить депозит") }
+                        .buttonStyle(YMPrimaryButtonStyle())
+                }
+            } else if MyReservationsLogic.depositPaid(d) {
+                Text("Депозит\(amount) — оплачен")
+                    .font(YMFont.callout).foregroundStyle(YMColor.muted)
+            }
+        }
     }
 
     @ViewBuilder private func shopTitle(_ r: MyReservation) -> some View {
