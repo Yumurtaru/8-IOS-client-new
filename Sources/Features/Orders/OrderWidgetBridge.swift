@@ -134,10 +134,13 @@ enum OrderWidgetBridge {
     }
 
     /// Выход из аккаунта: виджеты и экран блокировки очищаем.
-    static func clear() {
+    /// endLiveActivities: false — выход по 401 / смена входа: Live Activity заказа в пути оставляем
+    /// (тот же человек войдёт снова). Завершают её явный выход (Session.signOut) и вход
+    /// другого человека (AuthLastUser.switchTo).
+    static func clear(endLiveActivities: Bool = true) {
         lastBonusFetch = nil
         lastActiveSync = nil
         YumurtaWidgetStore.clear()
-        OrderLiveActivity.endAll()
+        if endLiveActivities { OrderLiveActivity.endAll() }
     }
 }

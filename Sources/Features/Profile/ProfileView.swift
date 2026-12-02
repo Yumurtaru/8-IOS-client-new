@@ -848,7 +848,7 @@ struct ProfileView: View {
                 // А108: сервер удалил установки человека — дальше новый id установки.
                 InstallInfo.renewDeviceId()
                 await MainActor.run {
-                    deleting = false; session.signOut(clearLocalData: true); AuthLastUser.forget(); profile = nil
+                    deleting = false; session.signOut(clearLocalData: true, accountDeleted: true); AuthLastUser.forget(); profile = nil
                     // wallet_left (А719): остаток не пропал — вернут по заявке; говорим об этом после выхода.
                     if let note = AccountDelete.walletLeftNote(res.walletLeft) { deleteDoneNote = note }
                 }

@@ -57,10 +57,33 @@ final class Session: ObservableObject {
                     self?.restoreIfLocked()
                     // Отвязка push после явного выхода без сети — досылаем (только пока никто не вошёл).
                     Push.shared.retryPendingUnbind()
+                    if name == UIApplication.didBecomeActiveNotification { self?.seedLastUserIfNeeded() }
                 })
         }
     }
     private var unlockObservers: [NSObjectProtocol] = []
+
+    /// Вход сделан в старой версии и профиль с тех пор не открывали: id вошедшего (AuthLastUser)
+    /// неизвестен. Тогда после выхода по 401 вход другого человека не узнавал смену и оставлял ему
+    /// корзину и черновики прежнего. Один запрос профиля (тот же GET api/v1/profile, что во вкладке
+    /// «Профиль») — только если вход есть, а id не записан; id известен — запросов нет.
+    private var lastUserSeeding = false
+    private var lastUserSeedDone = false
+    private func seedLastUserIfNeeded() {
+        guard token != nil, !lastUserSeeding, !lastUserSeedDone,
+              UserDefaults.standard.integer(forKey: AuthLastUser.key) == 0 else { return }
+        lastUserSeeding = true
+        let epoch = accountEpoch
+        Task { @MainActor [weak self] in
+            let p: Profile? = try? await API.shared.get("api/v1/profile")
+            guard let self else { return }
+            self.lastUserSeeding = false
+            // Пока шёл запрос, человек мог выйти или войти другим (accountEpoch растёт) — чужой id не пишем.
+            guard let p, self.token != nil, self.accountEpoch == epoch else { return }
+            self.lastUserSeedDone = true   // ответ получен: в этом запуске больше не спрашиваем
+            AuthLastUser.seed(p.id)        // пишет, только если id всё ещё не записан
+        }
+    }
 
     /// Только «пустое» состояние: явный выход стирает и Keychain, поэтому
     /// вышедший аккаунт отсюда не вернётся.
@@ -95,7 +118,9 @@ final class Session: ObservableObject {
     /// Номер неподтверждённой оплаты Plus убирается при любом выходе: он
     /// привязан к человеку (подписку после оплаты всё равно включит сервер
     /// по уведомлению ЮKassa).
-    func signOut(clearLocalData: Bool = false) {
+    /// accountDeleted — удаление аккаунта: ещё и записи этого человека, которые явный выход
+    /// оставляет на телефоне по uid (беззвучные комнаты «Чата города»).
+    func signOut(clearLocalData: Bool = false, accountDeleted: Bool = false) {
         signedOutExplicitly = true
         let wasLoggedIn = token != nil
         if clearLocalData { PendingOrderPush.clear() }
@@ -119,25 +144,42 @@ final class Session: ObservableObject {
             // Spotlight: заказы, заведения и товары прежнего человека не должны остаться в поиске iPhone.
             SpotlightIndex.clearAll()
             ReviewPrompt.clearAccountData()
-            // «Чат города»: кэш комнат и черновики в UserDefaults. Подписка кэша на выход
-            // появляется только при первом открытии чата — без него черновики достались бы следующему.
-            CityChatCache.shared.clear()
+            // «Чат города»: сообщения в памяти кэша забывает его подписка на выход. Черновики и
+            // неотправленное на диске при 401 остаются (тот же человек войдёт и продолжит):
+            // стираются явным выходом ниже, а входом ДРУГОГО — в AuthLastUser.switchTo.
             CityChatMuteStore.shared.resetMemory()   // П-93: беззвучные комнаты — только память; диск по uid (401 → вход того же человека)
-            CityComposeDraftStore.clear()   // черновик записи «Мой город» — свой файл, не в кэше: стираем явно
+            // Черновик записи «Мой город» помечен uid: при 401 остаётся тому же человеку; стирают явный
+            // выход (ниже) и вход другого (AuthLastUser.switchTo).
             // Выбранный в этом запуске адрес оформления — только память; последний использованный
             // на диске привязан к uid (401 → вход того же человека получит его снова).
             AddressCheckoutMemo.clearMemory()
             // Виджеты и Live Activity заказа прежнего аккаунта: раньше чистились только
             // вкладкой «Заказы» (создаётся лениво) — без её открытия оставались на экране блокировки.
-            Task { @MainActor in OrderWidgetBridge.clear() }
+            // Live Activity заказа в пути при 401 не завершаем: после входа того же человека
+            // она бы уже не вернулась. Завершает её явный выход (ниже), а вход другого — AuthLastUser.switchTo.
+            if !clearLocalData { Task { @MainActor in OrderWidgetBridge.clear(endLiveActivities: false) } }
             // Уведомления и значок прежнего аккаунта («заказ готов», текст переписки) — при ЛЮБОМ
             // выходе вошедшего, в том числе по 401: иначе следующий вошедший читал бы их на экране
             // блокировки. Гостевой 401 сюда не попадает (wasLoggedIn = false).
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             Task { @MainActor in AppDelegate.clearBadge() }
         }
-        if wasLoggedIn && clearLocalData {
-            CityChatMuteStore.clearAll()   // П-93: явный выход / удаление аккаунта — беззвучные комнаты и с диска
+        // Явный выход / удаление — даже если токена уже нет: пока «Выйти» ждал ответ auth/logout
+        // (до 3 с), мог прийти 401 и onUnauthorized уже вызвал signOut() без очистки. Тогда при
+        // условии wasLoggedIn здесь ничего не стиралось, а forget() обнулял id — и вход другого
+        // человека (prev == 0) тоже не чистил. Зовут только «Выйти» и «Удалить аккаунт».
+        if clearLocalData {
+            // Виджеты и Live Activity заказа — с экрана блокировки.
+            Task { @MainActor in OrderWidgetBridge.clear() }
+            // «Чат города»: черновики, ответы и «Не отправлено» с диска — только явным выходом.
+            CityChatCache.shared.clear()
+            CityComposeDraftStore.clear()   // черновик записи «Мой город» — свой файл, не в кэше
+            // П-93: беззвучные комнаты лежат на диске по uid — другой вошедший их не видит. Явный выход
+            // их не стирает: иначе пропал бы прежний уровень, и на старом сервере комната осталась бы
+            // «Ничего» навсегда. Стираем только при удалении аккаунта (uid ещё записан: forget — после).
+            if accountDeleted {
+                CityChatMuteStore.clear(uid: UserDefaults.standard.integer(forKey: AuthLastUser.key))
+            }
             AddressCheckoutMemo.clear()    // явный выход / удаление аккаунта — последний адрес и с диска
             GroupCartMemory.forget()       // последний общий заказ (по uid; 401 того же человека его не стирает)
             Task { @MainActor in

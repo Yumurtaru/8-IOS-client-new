@@ -283,8 +283,10 @@ final class OrdersViewModel: ObservableObject {
     func reset() {
         gen += 1
         orders = []; page = 1; hasMore = false; moreFailed = false; loadingMore = false
-        // Выход / вход другого человека: виджеты и экран блокировки прежнего аккаунта чистим.
-        OrderWidgetBridge.clear()
+        // Выход / вход другого человека: виджеты прежнего аккаунта чистим. Live Activity здесь не
+        // завершаем (сюда попадают и 401, и повторный вход того же человека) — это делают
+        // явный выход (Session.signOut) и вход другого (AuthLastUser.switchTo).
+        OrderWidgetBridge.clear(endLiveActivities: false)
     }
 
     /// Следующая страница. Зовёт подвал «Истории», когда он виден.

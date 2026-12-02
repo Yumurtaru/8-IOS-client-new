@@ -38,11 +38,13 @@ final class CityChatCache: @unchecked Sendable {
     private var bag = Set<AnyCancellable>()
 
     private init() {
-        // Вышли из аккаунта (token стал nil) — всё забыть.
+        // Вышли из аккаунта (token стал nil, в том числе по 401) — забыть сообщения в памяти.
+        // Черновики и «Не отправлено» на диске стирают явный выход (Session.signOut) и вход
+        // другого человека (AuthLastUser.switchTo): после 401 тот же человек войдёт и продолжит.
         Session.shared.$token
             .dropFirst()
             .sink { [weak self] t in
-                if t == nil { self?.clear() }
+                if t == nil { self?.clearMemory() }
             }
             .store(in: &bag)
     }
@@ -106,13 +108,18 @@ final class CityChatCache: @unchecked Sendable {
         }
     }
 
-    /// Выход из аккаунта: кэш и черновики прежнего человека не должны достаться следующему.
-    func clear() {
+    /// Любой выход: сообщения и обзоры в памяти (диск не трогаем).
+    func clearMemory() {
         lock.lock()
         rooms = [:]
         overviews = [:]
         lastOverview = nil
         lock.unlock()
+    }
+
+    /// Явный выход / вход другого человека: кэш и черновики прежнего не должны достаться следующему.
+    func clear() {
+        clearMemory()
         let ud = UserDefaults.standard
         for k in ud.dictionaryRepresentation().keys
         where k.hasPrefix(CityChatCache.draftPrefix) || k.hasPrefix(CityChatCache.replyPrefix)

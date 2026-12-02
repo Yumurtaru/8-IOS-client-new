@@ -139,7 +139,7 @@ enum CityChatMuteLogic {
 
 /// Беззвучные комнаты на этом телефоне: записи запасного пути и снимок серверного состояния из обзора
 /// (willPresent решает без сети и не с главного потока — поэтому под замком). Ключ — по вошедшему пользователю;
-/// любой выход забывает память (resetMemory), явный выход / удаление аккаунта стирает и диск (clearAll).
+/// любой выход (и явный) забывает только память (resetMemory), удаление аккаунта стирает и его записи на диске (clear(uid:)).
 final class CityChatMuteStore: @unchecked Sendable {
     static let shared = CityChatMuteStore()
     static let keyPrefix = "ym.chat.mute."
@@ -162,16 +162,15 @@ final class CityChatMuteStore: @unchecked Sendable {
         let uid = UserDefaults.standard.integer(forKey: AuthLastUser.key)
         guard uid != owner else { return }
         let ud = UserDefaults.standard
-        // Сразу после входа id ещё не записан (0), а потом стал известен: записи того же человека переносим.
-        if owner == 0, uid > 0, ud.data(forKey: CityChatMuteStore.storeKey(uid)) == nil,
-           !(snap.local.isEmpty && snap.server.isEmpty) {
-            owner = uid
-            persist()
+        owner = uid
+        snap = Snapshot()
+        // Владелец неизвестен (0: гость, сразу после явного выхода) — только память, диск не читаем и не пишем.
+        // Раньше записи «без владельца» (ключ …0, например обзор, пришедший после выхода) переносились
+        // к следующему вошедшему — им мог оказаться другой человек. Ключ …0 прежних версий убираем.
+        guard uid > 0 else {
             ud.removeObject(forKey: CityChatMuteStore.storeKey(0))
             return
         }
-        owner = uid
-        snap = Snapshot()
         if let data = ud.data(forKey: CityChatMuteStore.storeKey(uid)),
            let s = try? JSONDecoder().decode(Snapshot.self, from: data) {
             snap = s
@@ -180,7 +179,7 @@ final class CityChatMuteStore: @unchecked Sendable {
 
     /// Под замком.
     private func persist() {
-        guard let data = try? JSONEncoder().encode(snap) else { return }
+        guard owner > 0, let data = try? JSONEncoder().encode(snap) else { return }
         UserDefaults.standard.set(data, forKey: CityChatMuteStore.storeKey(owner))
     }
 
@@ -290,7 +289,15 @@ final class CityChatMuteStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Явный выход / удаление аккаунта (clearLocalData): записи всех пользователей с телефона и из памяти.
+    /// Удаление аккаунта: записи этого человека с телефона и из памяти; записи других аккаунтов телефона остаются.
+    /// uid неизвестен (0) — чьи записи, не понять: стираем все.
+    static func clear(uid: Int) {
+        guard uid > 0 else { clearAll(); return }
+        UserDefaults.standard.removeObject(forKey: storeKey(uid))
+        shared.resetMemory()
+    }
+
+    /// Записи всех пользователей с телефона и из памяти.
     static func clearAll() {
         let ud = UserDefaults.standard
         for k in ud.dictionaryRepresentation().keys where k.hasPrefix(keyPrefix) {
