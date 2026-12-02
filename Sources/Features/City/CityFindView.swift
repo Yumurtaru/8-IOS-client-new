@@ -18,6 +18,19 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var deniedStamp = 0
     /// Растёт при каждой ошибке определения места (нет сигнала и т.п.).
     @Published var failStamp = 0
+    /// Круг Е (geo №5): точность последней точки в метрах (нет — nil) и «Точная геопозиция» выключена.
+    @Published var accuracy: Double?
+    @Published var reducedAccuracy = false
+    /// Последняя определённая точка грубая — для карточек, где нет доступа к самому locator.
+    static var lastApproximate = false
+    /// Точка приблизительная: выключена «Точная геопозиция» или ошибка больше 500 м.
+    var isApproximate: Bool { reducedAccuracy || (accuracy ?? 0) > 500 }
+
+    private func noteAccuracy(_ loc: CLLocation) {
+        accuracy = loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil
+        reducedAccuracy = manager.accuracyAuthorization == .reducedAccuracy
+        CityLocator.lastApproximate = isApproximate
+    }
     /// Человек нажал, ждём ответа на системный запрос разрешения.
     private var pending = false
     private let manager = CLLocationManager()
@@ -80,6 +93,7 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let c = locations.last?.coordinate, CLLocationCoordinate2DIsValid(c) else { return }
+        if let l = locations.last { noteAccuracy(l) }
         lat = c.latitude
         lng = c.longitude
         fixedAt = Date()
@@ -96,6 +110,7 @@ final class CityLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if allowed, let loc = manager.location,
            Date().timeIntervalSince(loc.timestamp) < 120,
            CLLocationCoordinate2DIsValid(loc.coordinate) {
+            noteAccuracy(loc)
             lat = loc.coordinate.latitude
             lng = loc.coordinate.longitude
             fixedAt = loc.timestamp
@@ -158,6 +173,8 @@ enum CityFindText {
 
     static func distance(_ m: Int?) -> String? {
         guard let d = m, d >= 0 else { return nil }
+        // Приблизительная геопозиция: «~1 км» вместо «≈ 350 м» (как на Android).
+        if CityLocator.lastApproximate { return "~\(max(1, Int((Double(d) / 1000).rounded()))) км" }
         if d < 1000 {
             let r = max(10, (d + 5) / 10 * 10)
             return "≈ \(r) м"
@@ -437,6 +454,8 @@ struct CityFindView: View {
         if wantNear {
             wantNear = false
             sort = "near"
+            // Приблизительная геопозиция: предупреждаем, расстояния ниже будут грубыми («~1 км»).
+            if locator.isApproximate { toast = "Место определено приблизительно. Расстояния показаны грубо" }
             force = true
         }
         if sort == "near" || !searchUsedGeo { force = true }

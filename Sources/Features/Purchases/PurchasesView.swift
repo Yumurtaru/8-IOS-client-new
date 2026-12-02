@@ -85,7 +85,7 @@ struct PurchasesView: View {
         .alert("Сканер недоступен", isPresented: $scannerMissing) {
             Button("Понятно", role: .cancel) {}
         } message: {
-            Text("Разрешите доступ к камере в настройках iPhone, чтобы добавить чек по QR-коду.")
+            Text("Этот iPhone не умеет сканировать QR-коды")
         }
     }
 

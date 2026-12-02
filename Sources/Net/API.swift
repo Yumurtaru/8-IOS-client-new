@@ -245,6 +245,17 @@ final class API {
         return imageURL(full)
     }
 
+    /// Круг Е (updates №6): версия и тип приложения в каждом запросе (сервер игнорирует неизвестные заголовки).
+    static func stampClient(_ req: inout URLRequest) {
+        let info = Bundle.main.infoDictionary
+        let ver = (info?["CFBundleShortVersionString"] as? String) ?? ""
+        let build = (info?["CFBundleVersion"] as? String) ?? ""
+        let value = build.isEmpty ? ver : "\(ver) (\(build))"
+        if !value.isEmpty { req.setValue(value, forHTTPHeaderField: "X-App-Version") }
+        req.setValue("buyer", forHTTPHeaderField: "X-Client")
+        req.setValue("ios", forHTTPHeaderField: "X-Platform")
+    }
+
     private func makeRequest(_ method: String, _ path: String, query: [String: String] = [:], body: Encodable? = nil) throws -> URLRequest {
         // Без «!»: путь может содержать данные извне (слаг из ссылки), и кривой
         // адрес должен давать ошибку запроса, а не падение приложения.
@@ -304,6 +315,7 @@ final class API {
                 // Служебная пометка «без кэша» (X-YM-Fresh) на сервер не уходит.
                 var wire = req
                 wire.setValue(nil, forHTTPHeaderField: OfflineCache.freshHeader)
+                API.stampClient(&wire)
                 let got: (Data, URLResponse)
                 if let f = fromFile {
                     // Тело из файла (видео): не держим его в памяти.
@@ -945,8 +957,10 @@ extension API {
         // Нет сети: не ждём связь до 40 с (waitsForConnectivity) - сразу «не отправлено».
         if await API.offlineNow() { throw APIError.notConnected }
         let data: Data; let resp: URLResponse
+        var wire = req
+        API.stampClient(&wire)
         do {
-            (data, resp) = try await (upload ? uploadSession : (long ? longSession : session)).data(for: req)
+            (data, resp) = try await (upload ? uploadSession : (long ? longSession : session)).data(for: wire)
         } catch let urlError as URLError {
             if urlError.code == .cancelled { throw CancellationError() }
             if urlError.code == .timedOut {

@@ -451,7 +451,8 @@ struct CityMapView: View {
         if let u = userCoord {
             let m = CLLocation(latitude: u.latitude, longitude: u.longitude)
                 .distance(from: CLLocation(latitude: s.lat, longitude: s.lng))
-            meta = "\(meta) · \(CityMapText.distance(m))"
+            // Приблизительная геопозиция: грубо («~1 км»), точные метры от неточной точки не показываем.
+            meta = "\(meta) · \(locator.isApproximate ? CityMapText.approxDistance(m) : CityMapText.distance(m))"
         }
         return HStack(spacing: 10) {
             Image(systemName: CityMapPinStyle.symbol(kind))
@@ -755,6 +756,8 @@ struct CityMapView: View {
         guard let u = userCoord else { return nil }
         let m = CLLocation(latitude: u.latitude, longitude: u.longitude)
             .distance(from: CLLocation(latitude: lat, longitude: lng))
+        // Приблизительная геопозиция: «~N км» и без «пешком ≈ N мин» от неточной точки.
+        if locator.isApproximate { return CityMapText.approxDistance(m) }
         let d = CityMapText.distance(m)
         if m > 5000 { return d }
         return "\(d) · пешком ≈ \(CityMapText.walkMinutes(m)) мин"
@@ -930,7 +933,15 @@ struct CityMapView: View {
         userCoord = CLLocationCoordinate2D(latitude: la, longitude: lo)
         if explicitLocate {
             explicitLocate = false
+            // Круг Е (geo №10): человек не в этом городе — точку «я» показываем, а камеру из города не уводим.
+            if let sLa = startLat, let sLo = startLng, !isInCity(lat: la, lng: lo, centerLat: sLa, centerLng: sLo) {
+                showToast("Вы находитесь за пределами этого города. Карта осталась на городе")
+                return
+            }
             moveTo(lat: la, lng: lo, zoom: 15)
+            if locator.isApproximate {
+                showToast("Место определено приблизительно. Включите «Точная геопозиция» в Настройках")
+            }
             return
         }
         if focus != nil || userTouched || autoCentered { return }

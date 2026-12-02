@@ -112,6 +112,8 @@ struct AddressFormView: View {
     @State private var noPointAfterSave = false
     @State private var locating = false
     @State private var geoNote: String?
+    /// Круг Е (permissions №6): к заметке про геопозицию добавить «Открыть настройки» (отказ или только приблизительно).
+    @State private var geoNeedsSettings = false
     @State private var mapPreparing = false
     @State private var showMap = false
     @State private var mapStart: FeedPlace?
@@ -220,7 +222,8 @@ struct AddressFormView: View {
                 }
             }
             .navigationDestination(isPresented: $showMap) {
-                CityPlacePickerView(initial: mapStart, onDone: { la, lo in setMapPoint(la, lo) })
+                CityPlacePickerView(initial: mapStart, onDone: { la, lo in setMapPoint(la, lo) },
+                                    addressMode: true, addressCityId: geoCityId, addressQuery: mapAddressQuery)
             }
             .confirmationDialog("Выйти без сохранения?", isPresented: $askDiscard, titleVisibility: .visible) {
                 Button("Не сохранять", role: .destructive) { discardNow = true }
@@ -241,6 +244,7 @@ struct AddressFormView: View {
         .onChange(of: locator.stamp) { _ in onLocated() }
         .onChange(of: locator.deniedStamp) { _ in
             locating = false
+            geoNeedsSettings = true
             geoNote = "Нет доступа к геолокации — введите адрес вручную или разрешите доступ в Настройках"
         }
         .onChange(of: locator.failStamp) { _ in
@@ -325,6 +329,10 @@ struct AddressFormView: View {
             if let n = geoNote {
                 Text(n).font(YMFont.caption).foregroundStyle(YMColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
+                if geoNeedsSettings {
+                    Button("Открыть настройки") { BarcodeScanner.openSettings() }
+                        .font(YMFont.caption)
+                }
             }
         } header: {
             Text("Точка для курьера")
@@ -458,6 +466,7 @@ struct AddressFormView: View {
     private func useMyLocation() {
         Haptics.light()
         geoNote = nil
+        geoNeedsSettings = false
         locating = true
         locator.request()
     }
@@ -471,6 +480,7 @@ struct AddressFormView: View {
         // NSLocationTemporaryUsageDescriptionDictionary, новых ключей не добавляем.
         if acc > AddressLocator.fillAccuracy {
             locating = false
+            geoNeedsSettings = true
             let meters = acc < 100_000 ? " (±\(Int(acc.rounded())) м)" : ""
             geoNote = "Место определено неточно\(meters) — включите «Точная геопозиция» для приложения в Настройках или введите адрес вручную"
             return
@@ -520,6 +530,11 @@ struct AddressFormView: View {
             }
             Haptics.success()
         }
+    }
+
+    /// «Город, улица, дом» — центр карты, когда город адреса не совпадает с городом шапки.
+    private var mapAddressQuery: String {
+        [displayCity, Self.trim(f.street), Self.trim(f.house)].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func openMap() {

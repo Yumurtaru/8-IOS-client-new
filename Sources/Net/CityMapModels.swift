@@ -306,6 +306,7 @@ enum CityMapAPI {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let t = TokenStore.access, !t.isEmpty { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         if let e = etag, !e.isEmpty { req.setValue(e, forHTTPHeaderField: "If-None-Match") }
+        API.stampClient(&req)
         do {
             let (data, resp) = try await etagSession.data(for: req)
             guard let h = resp as? HTTPURLResponse else { return nil }
@@ -385,6 +386,22 @@ enum CityMapAPI {
         if !CityJSON.bool(r.data["found"]) { return nil }
         let l = CityJSON.str(r.data["label"]).trimmingCharacters(in: .whitespacesAndNewlines)
         return l.isEmpty ? nil : l
+    }
+
+    /// Круг Е (geo №1): адрес под меткой и признак «точка вне города» (422 place_out_of_city).
+    /// label nil — не нашли / сервис недоступен; outOfCity — сервер сказал, что точка вне города.
+    static func reverseChecked(lat: Double, lng: Double, cityId: Int) async -> (label: String?, outOfCity: Bool) {
+        let q = ["lat": String(format: "%.6f", lat), "lng": String(format: "%.6f", lng), "city_id": String(cityId)]
+        do {
+            let r = try await CityAPI.call("GET", "api/v1/geo/reverse", query: q)
+            if !CityJSON.bool(r.data["found"]) { return (nil, false) }
+            let l = CityJSON.str(r.data["label"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (l.isEmpty ? nil : l, false)
+        } catch let e as CityError {
+            return (nil, e.code == "place_out_of_city")
+        } catch {
+            return (nil, false)
+        }
     }
 
     /// П-91: поиск адреса (GET /geo/search). Ошибки превращаем в reason, исключений не бросаем.
@@ -577,10 +594,18 @@ extension CityMapText {
 
     /// «350 м» / «1,2 км».
     static func distance(_ meters: Double) -> String {
-        if meters < 1000 { return "\(Int((meters / 10).rounded()) * 10) м" }
+        // Круг Е (geo №11): сначала округляем до 10 м, и 995–999 м это уже «1 км», а не «1000 м».
+        let rounded = (meters / 10).rounded() * 10
+        if rounded < 1000 { return "\(Int(rounded)) м" }
         let km = (meters / 100).rounded() / 10
-        let s = String(format: "%.1f", km).replacingOccurrences(of: ".", with: ",")
+        var s = String(format: "%.1f", km).replacingOccurrences(of: ".", with: ",")
+        if s.hasSuffix(",0") { s = String(s.dropLast(2)) }   // «1 км», а не «1,0 км»
         return "\(s) км"
+    }
+
+    /// Приблизительная геопозиция: расстояние грубо («~1 км»), без «пешком».
+    static func approxDistance(_ meters: Double) -> String {
+        "~\(max(1, Int((meters / 1000).rounded()))) км"
     }
 
     /// Пешком ≈ 80 м/мин.

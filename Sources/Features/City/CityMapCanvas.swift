@@ -460,6 +460,8 @@ struct CityMapCanvas: UIViewRepresentable {
     var onUserGesture: (Bool) -> Void = { _ in }
     /// Стиль так и не загрузился (ни серверный, ни запасной).
     var onLoadFailed: () -> Void = {}
+    /// Масштаб после каждого движения камеры (выбор точки адреса требует приближения).
+    var onZoomChange: (Double) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -894,8 +896,11 @@ struct CityMapCanvas: UIViewRepresentable {
             let c = mapView.centerCoordinate
             let cb = parent.onCenterChange
             let gesture = parent.onUserGesture
+            let zoomCb = parent.onZoomChange
+            let zoomNow = mapView.zoomLevel
             Task { @MainActor in
                 cb(c)
+                zoomCb(zoomNow)
                 gesture(false)
             }
         }

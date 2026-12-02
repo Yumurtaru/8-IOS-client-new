@@ -316,6 +316,9 @@ private struct CourierApplyForm: View {
     @State private var showCities = false
     @State private var cameraReq: CourierPhotoRequest?
     @State private var cameraDenied = false
+    /// Круг Е (permissions №4): черновик анкеты на диске — переживает перезапуск после смены доступа к камере.
+    @State private var draftReady = false
+    @State private var draftOff = false
 
     init(me: CourierMe, rule: CourierRule?, storeURL: String, webURL: String,
          onSent: @escaping (CourierMe) -> Void, onDisabled: @escaping () -> Void,
@@ -454,7 +457,11 @@ private struct CourierApplyForm: View {
             .padding(.top, YMSpace.sm)
         }
         .scrollDismissesKeyboard(.interactively)
-        .task { await prefillName() }
+        .task {
+            restoreDraft()
+            await prefillName()
+        }
+        .onChange(of: draftSnapshot) { _ in saveDraft() }
         .sheet(isPresented: $showCities) {
             CourierCityPicker { city in
                 cityId = city.id
@@ -475,7 +482,9 @@ private struct CourierApplyForm: View {
         .onChange(of: licenseItem) { item in loadPicked(item, kind: "license") }
         .alert("Нет доступа к камере", isPresented: $cameraDenied) {
             Button("Открыть настройки") {
-                if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                if let u = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(u, options: [:], completionHandler: nil)
+                }
             }
             Button("Отмена", role: .cancel) {}
         } message: {
@@ -613,6 +622,68 @@ private struct CourierApplyForm: View {
 
     // MARK: Действия
 
+    private var draftSnapshot: CourierSignupDraftData {
+        var d = CourierSignupDraftData()
+        d.fullName = fullName
+        d.cityId = cityId
+        d.cityName = cityName
+        d.carModel = carModel
+        d.carColor = carColor
+        d.carPlate = carPlate
+        d.selfEmployed = selfEmployed
+        d.consentPd = consentPd
+        d.consentRules = consentRules
+        d.noPassengers = noPassengers
+        return d
+    }
+
+    private func saveDraft() {
+        // До восстановления форма с данными сервера — ею сохранённый черновик не затираем.
+        guard draftReady, !draftOff else { return }
+        CourierSignupDraft.save(draftSnapshot, userId: CourierSignupDraft.currentUserId)
+    }
+
+    /// Черновик (не старше суток) поверх данных сервера: это более поздние правки самого человека.
+    private func restoreDraft() {
+        let uid = CourierSignupDraft.currentUserId
+        guard uid > 0 else { draftReady = true; return }
+        if let d = CourierSignupDraft.load(userId: uid) {
+            fullName = d.fullName
+            cityId = d.cityId
+            cityName = d.cityName
+            carModel = d.carModel
+            carColor = d.carColor
+            carPlate = d.carPlate
+            selfEmployed = d.selfEmployed
+            consentPd = d.consentPd
+            consentRules = d.consentRules
+            noPassengers = d.noPassengers
+        }
+        draftReady = true
+        restoreDraftPhotos(userId: uid)
+    }
+
+    private func restoreDraftPhotos(userId uid: Int) {
+        Task { @MainActor in
+            let (p, pSmall, l, lSmall) = await Task.detached(priority: .userInitiated) { () -> (Data?, Data?, Data?, Data?) in
+                let pd = CourierSignupDraft.loadPhoto(kind: "photo", userId: uid)
+                let ld = CourierSignupDraft.loadPhoto(kind: "license", userId: uid)
+                let ps = pd.flatMap { ImageUpload.jpeg(from: $0, maxSide: 300, quality: 0.8) }
+                let ls = ld.flatMap { ImageUpload.jpeg(from: $0, maxSide: 300, quality: 0.8) }
+                return (pd, ps, ld, ls)
+            }.value
+            // Пока читали файлы, человек мог переснять — новый снимок не заменяем.
+            if photo == nil, let p = p {
+                photo = p
+                photoThumb = pSmall.flatMap { UIImage(data: $0) }
+            }
+            if license == nil, let l = l {
+                license = l
+                licenseThumb = lSmall.flatMap { UIImage(data: $0) }
+            }
+        }
+    }
+
     /// Первая заявка — имя из профиля (если поле пустое).
     private func prefillName() async {
         guard fullName.isEmpty else { return }
@@ -665,10 +736,13 @@ private struct CourierApplyForm: View {
 
     private func process(_ kind: String, source: @escaping @Sendable () -> Data?) {
         processing = kind
+        // Готовый JPEG — ещё и в черновик (файл в Caches), чтобы снимок пережил перезапуск.
+        let draftUid = draftOff ? 0 : CourierSignupDraft.currentUserId
         Task { @MainActor in
             let (out, small) = await Task.detached(priority: .userInitiated) { () -> (Data?, Data?) in
                 guard let raw = source() else { return (nil, nil) }
                 let o = CourierSignupText.jpeg(raw)
+                if let d = o, draftUid > 0 { CourierSignupDraft.savePhoto(d, kind: kind, userId: draftUid) }
                 let t = o.flatMap { ImageUpload.jpeg(from: $0, maxSide: 300, quality: 0.8) }
                 return (o, t)
             }.value
@@ -707,6 +781,9 @@ private struct CourierApplyForm: View {
                                                    photo: photo, license: license)
                 sending = false
                 fields = [:]
+                // Заявка отправлена — черновик на диске больше не нужен.
+                draftOff = true
+                CourierSignupDraft.clear(userId: CourierSignupDraft.currentUserId)
                 // Снимки лица и прав в памяти не держим.
                 photo = nil; license = nil
                 onSent(m)

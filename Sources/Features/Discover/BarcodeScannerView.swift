@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import Vision
 import VisionKit
 
@@ -7,12 +8,26 @@ enum BarcodeScanner {
     /// Телефон умеет сканировать, камера разрешена и не запрещена родительским контролем.
     /// @MainActor: DataScannerViewController.isSupported/isAvailable изолированы главным потоком (Swift 6 / Xcode 26 —
     /// ошибка сборки из неизолированного контекста). Вызывается из body экрана — он и так на главном потоке.
+    /// Круг Е (permissions №1): значок сканера зависит только от поддержки устройства. Отказ в камере
+    /// не прячет значок молча, а показывает на экране сканера «Нет доступа к камере · Открыть настройки».
     @MainActor static var isAvailable: Bool {
         if #available(iOS 16.0, *) {
-            return DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+            return DataScannerViewController.isSupported
         }
         return false
     }
+
+    /// Открыть системные настройки приложения (без одиночного open(url) в async-контексте).
+    @MainActor static func openSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+}
+
+/// Доступ к камере для экрана сканера.
+enum BarcodeCameraAccess {
+    case granted
+    case denied
 }
 
 /// Экран сканера: камера + подсказка + «Закрыть». Найденный код возвращается через onCode, экран закрывается.
@@ -22,10 +37,30 @@ struct BarcodeScannerScreen: View {
     var symbologies: [VNBarcodeSymbology]? = nil
     var hint: String = "Наведите камеру на штрихкод товара"
     @Environment(\.dismiss) private var dismiss
+    @State private var access: BarcodeCameraAccess? = BarcodeScannerScreen.currentAccess()
+
+    /// nil — ещё не спрашивали (запрос сделает .task до показа камеры).
+    nonisolated private static func currentAccess() -> BarcodeCameraAccess? {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return .granted
+        case .notDetermined: return nil
+        default: return .denied
+        }
+    }
+
+    private func requestAccessIfNeeded() async {
+        guard access == nil else { return }
+        let ok = await AVCaptureDevice.requestAccess(for: .video)
+        access = ok ? .granted : .denied
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            if #available(iOS 16.0, *) {
+            if access == .denied {
+                deniedView
+            } else if access == nil {
+                Color.black.ignoresSafeArea()
+            } else if #available(iOS 16.0, *) {
                 BarcodeScannerRepresentable(symbologies: symbologies, onCode: { code in
                     onCode(code)
                     dismiss()
@@ -35,12 +70,14 @@ struct BarcodeScannerScreen: View {
                 Color.black.ignoresSafeArea()
             }
             VStack(spacing: 12) {
-                Text(hint)
-                    .font(YMFont.callout)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.6), in: Capsule())
+                if access != .denied {
+                    Text(hint)
+                        .font(YMFont.callout)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.6), in: Capsule())
+                }
                 Button("Закрыть") { dismiss() }
                     .font(.custom(YMFont.golosName(.bold), fixedSize: 16))
                     .foregroundStyle(.white)
@@ -51,6 +88,32 @@ struct BarcodeScannerScreen: View {
             .padding(.bottom, 36)
         }
         .background(Color.black.ignoresSafeArea())
+        .task { await requestAccessIfNeeded() }
+    }
+
+    /// Камера запрещена: объяснение и путь в настройки (как у сканера продавца).
+    private var deniedView: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(.white.opacity(0.8))
+                .accessibilityHidden(true)
+            Text("Нет доступа к камере")
+                .font(YMFont.headline)
+                .foregroundStyle(.white)
+            Text("Разрешите камеру в настройках iPhone, чтобы сканировать коды.")
+                .font(YMFont.callout)
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+            Button("Открыть настройки") { BarcodeScanner.openSettings() }
+                .font(.custom(YMFont.golosName(.bold), fixedSize: 16))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(Color.white, in: Capsule())
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

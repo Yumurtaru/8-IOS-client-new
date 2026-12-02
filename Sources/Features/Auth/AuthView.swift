@@ -92,6 +92,7 @@ enum AuthLastUser {
         if prev != uid {
             CityChatCache.shared.clear()
             CityComposeDraftStore.clear()
+            CourierSignupDraft.clearAll()
             OrderLiveActivity.endAll()
         }
         UserDefaults.standard.set(uid, forKey: key)
