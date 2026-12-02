@@ -2216,6 +2216,14 @@ struct CheckoutView: View {
         return retry
     }
 
+    /// Live Activity на ответ: новый заказ — всегда; duplicate — только при свежей записи (до 15 мин) этого ключа.
+    private func shouldStartLiveActivity(result: OrderCreateResult, key: String) -> Bool {
+        guard result.duplicate == true else { return true }
+        guard let po = cart.pendingOrder, po.key == key else { return false }
+        let age = Date().timeIntervalSince1970 - po.at
+        return age >= 0 && age <= 15 * 60
+    }
+
     /// Отправка заказа. Task не привязан к экрану: ответ доходит и после ухода.
     private func send(_ body: OrderBody, retry: Bool) {
         placing = true; errorText = nil
@@ -2240,8 +2248,12 @@ struct CheckoutView: View {
                     // Первый оформленный заказ: самое понятное место спросить про уведомления (.denied не переспрашиваем).
                     Push.shared.requestAuthorization()
                     // Статус заказа на экране блокировки (Live Activity); без расширения — пустой ход.
-                    OrderLiveActivity.startAfterCheckout(result: r, shopName: cart.shopName,
-                                                         deliveryType: body.deliveryType, isService: isServiceOrder)
+                    // Повтор («уже оформлен») — только если запись неотвеченного заказа свежая (до 15 мин): иначе заказ
+                    // могли уже доставить или отменить, и активность «Оформлен» повисла бы без обновлений.
+                    if shouldStartLiveActivity(result: r, key: key) {
+                        OrderLiveActivity.startAfterCheckout(result: r, shopName: cart.shopName,
+                                                             deliveryType: body.deliveryType, isService: isServiceOrder)
+                    }
                     // Корзину чистим, только если это ответ на СВОЮ запись (ключ совпал).
                     if cart.pendingOrder?.key == key {
                         CheckoutDraft.clear()
