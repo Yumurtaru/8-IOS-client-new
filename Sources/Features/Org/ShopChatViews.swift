@@ -655,7 +655,7 @@ struct ShopChatRoomView: View {
 
     private var menu: some View {
         Menu {
-            if let t = vm.thread {
+            if let t = vm.thread, !t.closed {
                 if t.blockedByMe {
                     Button { Task { await vm.toggleBlock() } } label: { Label("Разблокировать", systemImage: "hand.raised.slash") }
                 } else {

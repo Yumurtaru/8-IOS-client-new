@@ -1429,7 +1429,8 @@ struct OrgView: View {
                         if nested { localChatOrder = nil; localChat = true } else { coord.openChatList() }
                     },
                     // Гостю — «Войти» в окне (та же шторка входа, что у записи на услугу).
-                    onLogin: { showAuth = true }
+                    onLogin: { showAuth = true },
+                    chatEnabled: vm.detail?.chatEnabled == true
                 )
             }
             .padding(.horizontal, YMSpace.xl)

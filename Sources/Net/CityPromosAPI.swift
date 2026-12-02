@@ -46,6 +46,11 @@ private actor CityPromosETagStore {
     static let shared = CityPromosETagStore()
     private var map: [String: (etag: String, items: [CityPromoItem])] = [:]
 
+    /// Старый сервер (404 / не JSON): до перезапуска приложения ручку больше не спрашиваем.
+    private(set) var missing = false
+
+    func markMissing() { missing = true }
+
     func get(_ k: String) -> (etag: String, items: [CityPromoItem])? { map[k] }
 
     func set(_ k: String, etag: String?, items: [CityPromoItem]) {
@@ -71,6 +76,7 @@ enum CityPromosAPI {
     /// Список акций в порядке сервера. nil — ручки нет / ответ не тот / сбой (идти запасным путём).
     /// Пустой список — сервер ответил, что акций нет.
     static func fetch(cityId: Int?, limit: Int = 12) async -> [CityPromoItem]? {
+        if await CityPromosETagStore.shared.missing { return nil }
         var q: [String: String] = ["limit": String(limit)]
         if let c = cityId, c > 0 { q["city_id"] = String(c) }
         guard var comps = URLComponents(string: API.base + "/api/v1/city-promos") else { return nil }
@@ -97,9 +103,13 @@ enum CityPromosAPI {
             return nil
         }
         if http.statusCode == 304 { return prior?.items }
+        if http.statusCode == 404 { await CityPromosETagStore.shared.markMissing(); return nil }
         guard http.statusCode == 200 else { return nil }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let d = CityJSON.dict(root["data"]), d["items"] is [Any] else { return nil }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            await CityPromosETagStore.shared.markMissing()   // 200, но не JSON (HTML старого сервера)
+            return nil
+        }
+        guard let d = CityJSON.dict(root["data"]), d["items"] is [Any] else { return nil }
         if let s = root["success"], JSONLenient.bool(s) == false { return nil }
         let items = CityJSON.array(d["items"]).compactMap { CityPromoItem(json: $0) }
         await CityPromosETagStore.shared.set(key, etag: http.value(forHTTPHeaderField: "ETag"), items: items)

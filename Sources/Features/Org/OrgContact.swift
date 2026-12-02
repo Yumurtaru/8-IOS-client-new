@@ -55,8 +55,14 @@ struct OrgChatFab: View {
     let onOpenList: () -> Void
     /// Гостю в окне — «Войти»: после входа 💬 откроет чат заказа, если он был (паритет с Android).
     var onLogin: (() -> Void)? = nil
+    /// chat_enabled заведения: без заказа открываем переписку с заведением (POST shops/{id}/threads), а не подсказку.
+    var chatEnabled: Bool = false
 
     @State private var busy = false
+    @State private var showAuth = false
+    @State private var showRoom = false
+    @State private var roomThread: ShopThread?
+    @State private var errorText: String?
     @State private var showHint = false
     /// Окно показано гостю (кнопка «Войти»).
     @State private var guestHint = false
@@ -91,6 +97,18 @@ struct OrgChatFab: View {
         } message: {
             Text(hintText)
         }
+        .navigationDestination(isPresented: $showRoom) {
+            if let t = roomThread { ShopChatRoomView(threadId: t.id, initial: t) }
+        }
+        .sheet(isPresented: $showAuth) {
+            AuthView { showAuth = false; start() }
+                .environmentObject(Session.shared)
+        }
+        .alert("Написать", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
+        }
         .onDisappear { task?.cancel(); task = nil; busy = false }
     }
 
@@ -105,21 +123,46 @@ struct OrgChatFab: View {
         guard !busy else { return }
         Haptics.light()
         // Карточка ещё не пришла — как раньше, общий список чатов.
-        guard let sid = shopId else { onOpenList(); return }
-        // Гость: заказов нет — сразу подсказка (вход — при оформлении).
-        guard Session.shared.isLoggedIn else { guestHint = true; showHint = true; return }
+        guard shopId != nil else { onOpenList(); return }
+        // Гость: при chat_enabled — вход и переписка; иначе подсказка (вход — при оформлении).
+        guard Session.shared.isLoggedIn else {
+            if chatEnabled { showAuth = true; return }
+            guestHint = true; showHint = true; return
+        }
+        start()
+    }
+
+    /// Вошедший покупатель: есть заказ — чат заказа; нет — переписка с заведением (chat_enabled) или подсказка.
+    private func start() {
+        guard !busy, let sid = shopId else { return }
         guestHint = false
         busy = true
         task = Task { @MainActor in
             let r = await OrgChatLookup.lastOrder(shopId: sid)
-            busy = false
-            if Task.isCancelled { return }
+            if Task.isCancelled { busy = false; return }
             switch r {
-            case .order(let id): onOpenOrder(id)
-            case .noOrder:       showHint = true
+            case .order(let id): busy = false; onOpenOrder(id)
+            case .noOrder:
+                if chatEnabled { await openShopThread(sid) } else { busy = false; showHint = true }
             // Нет связи — общий список: у него свой экран «Не удалось загрузить».
-            case .failed:        onOpenList()
+            case .failed:
+                busy = false
+                if chatEnabled { await openShopThread(sid) } else { onOpenList() }
             }
+        }
+    }
+
+    @MainActor
+    private func openShopThread(_ sid: Int) async {
+        defer { busy = false }
+        do {
+            let t = try await ShopChatAPI.openThread(shopId: sid)
+            if Task.isCancelled { return }
+            roomThread = t
+            showRoom = true
+        } catch is CancellationError {
+        } catch {
+            errorText = ShopChatAPI.message(error)
         }
     }
 }
