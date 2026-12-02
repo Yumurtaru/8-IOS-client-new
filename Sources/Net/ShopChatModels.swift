@@ -30,6 +30,11 @@ final class ShopChatFeature: ObservableObject {
         defer { busy = false }
         do {
             let r = try await CityAPI.call("GET", "api/v1/shop-threads/unread")
+            // module_on == false — модуль выключен на площадке: пункт скрываем. Нет поля — как раньше.
+            if JSONLenient.bool(r.data["module_on"]) == false {
+                markUnavailable()
+                return
+            }
             unread = max(0, CityJSON.int(r.data["unread"]))
             if !available { available = true }
         } catch is CancellationError {
