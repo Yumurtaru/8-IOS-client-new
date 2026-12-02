@@ -186,7 +186,7 @@ struct AdDetailView: View {
         .alert("Что не так?", isPresented: Binding(
             get: { reportReason != nil }, set: { if !$0 { reportReason = nil } }
         )) {
-            TextField("Комментарий (необязательно)", text: $reportComment)
+            TextField("Пояснение (по желанию)", text: $reportComment)
             // Причина захвачена при построении alert: SwiftUI обнуляет reportReason раньше действия кнопки.
             if let r = reportReason {
                 Button("Отправить") { sendReport(r) }
