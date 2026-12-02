@@ -828,6 +828,7 @@ private enum ChatLinks {
     /// Заведение на yumurta.ru (или yumurta://shop/…) — экран в приложении,
     /// как по ссылке снаружи; прочие http(s) — браузер, другие схемы — нет.
     static func open(_ url: URL) -> OpenURLAction.Result {
+        // Круг Г: заведение, общий заказ (/g/) и приглашение (/r/) своего домена — внутри приложения, как на Android.
         if isOwnShopLink(url), DeepLinkRouter.shared.handle(url: url) { return .handled }
         let scheme = (url.scheme ?? "").lowercased()
         return scheme == "http" || scheme == "https" ? .systemAction : .discarded
@@ -838,11 +839,11 @@ private enum ChatLinks {
     private static func isOwnShopLink(_ url: URL) -> Bool {
         let scheme = (url.scheme ?? "").lowercased()
         let host = (url.host ?? "").lowercased()
-        if scheme == "yumurta" { return host == "shop" }
+        if scheme == "yumurta" { return host == "shop" || host == "g" || host == "r" }
         guard scheme == "https" || scheme == "http",
               host == "yumurta.ru" || host == "www.yumurta.ru" else { return false }
         let parts = url.pathComponents.filter { $0 != "/" }
-        return parts.count >= 2 && parts[0] == "shop"
+        return parts.count >= 2 && (parts[0] == "shop" || parts[0] == "g" || parts[0] == "r")
     }
 }
 

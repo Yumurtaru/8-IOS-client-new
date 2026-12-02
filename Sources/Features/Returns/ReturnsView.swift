@@ -28,6 +28,19 @@ import SwiftUI
 // MARK: - Справочники статусов / причин
 // ─────────────────────────────────────────────────────────────────────────────
 
+extension Notification.Name {
+    /// Push решения по возврату (type = return): открытый экран «Возвраты» перечитывается.
+    static let ymReturnPushed = Notification.Name("ym.returnPushed")
+}
+
+/// Открыт ли сейчас экран «Возвраты» (push по нему — только перечитать, без второго экрана).
+enum ReturnsLive {
+    static var open = false
+}
+
+/// Тело POST api/v1/support: обращение «Спор по возврату №…» (сервер сам не дублирует то же обращение за 2 минуты).
+private struct ReturnDisputeBody: Encodable { let subject: String; let message: String }
+
 enum ReturnStatus {
     /// Русская подпись статуса заявки на возврат.
     static func label(_ s: String?) -> String {
@@ -118,6 +131,15 @@ struct ReturnsView: View {
             ReturnCreateView()
         }
         .task { if session.isLoggedIn { await vm.firstLoad() } }
+        .onAppear { ReturnsLive.open = true }
+        .onDisappear { ReturnsLive.open = false }
+        .onReceive(NotificationCenter.default.publisher(for: .ymReturnPushed)) { _ in reloadByPush() }
+    }
+
+    /// Push о решении по заявке: список перечитываем (раскрытые карточки перечитают состав сами по смене статуса).
+    private func reloadByPush() {
+        guard session.isLoggedIn else { return }
+        Task { await vm.load() }
     }
 
     @ViewBuilder private var content: some View {
@@ -233,6 +255,26 @@ private struct ReturnCard: View {
     @State private var detail: ReturnDetail?
     @State private var detailLoading = false
     @State private var detailFailed = false
+    // Круг Г: «Оспорить» — обращение в поддержку по отклонённой заявке.
+    @State private var disputeAsk = false
+    @State private var disputeSending = false
+    @State private var disputeError: String?
+    @State private var disputed = false
+
+    private var disputedKey: String { "ym.returnDispute.\(item.id)" }
+
+    /// Заявку закрыл сервер (возврат уже оформлен на кассе или в ЮKassa): статус rejected, а в причине «…деньги уже…».
+    private var autoClosed: Bool {
+        // Отказ продавца всегда пишет ответ магазина (причина обязательна) — его формулировкой автозакрытие не изобразить.
+        guard item.status == "rejected", let d = detail, shopReply(d) == nil else { return false }
+        return (closeReason(d) ?? "").lowercased().contains("деньги уже")
+    }
+
+    /// Ответ магазина: комментарий модератора, кроме служебных записей «ЮKassa…».
+    private func shopReply(_ d: ReturnDetail) -> String? {
+        let note = (d.moderatorNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (note.isEmpty || note.hasPrefix("ЮKassa")) ? nil : note
+    }
 
     private var title: String {
         // П-23.3: номер за день — тот, что клиент видит в заказах.
@@ -257,9 +299,14 @@ private struct ReturnCard: View {
                 Text(title)
                     .font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(1)
                 Spacer(minLength: 8)
-                StatusPill(text: ReturnStatus.label(item.status),
-                           kind: ReturnStatus.pillKind(item.status),
+                StatusPill(text: autoClosed ? "Закрыт" : ReturnStatus.label(item.status),
+                           kind: autoClosed ? .done : ReturnStatus.pillKind(item.status),
                            solid: false)
+            }
+            // Заявка закрыта сама: магазин уже вернул деньги мимо неё — говорим это и в свёрнутой карточке.
+            if autoClosed {
+                Text("Закрыт: деньги возвращены магазином")
+                    .font(YMFont.caption).foregroundStyle(YMColor.statusDone)
             }
             if let shop = item.shop, !shop.isEmpty {
                 Text(shop).font(YMFont.caption).foregroundStyle(YMColor.muted).lineLimit(1)
@@ -273,6 +320,7 @@ private struct ReturnCard: View {
                 Text(DateFmt.short(item.createdAt))
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
+            disputeBlock
             if open { detailBlock }
             Text(open ? "Скрыть состав" : "Что возвращаете")
                 .font(YMFont.styled(.caption, .semibold)).foregroundStyle(YMColor.accent)
@@ -290,12 +338,94 @@ private struct ReturnCard: View {
         .onChange(of: item.status) { _ in
             detail = nil
             detailFailed = false
-            if open && !detailLoading { Task { await loadDetail() } }
+            if (open || item.status == "rejected") && !detailLoading { Task { await loadDetail() } }
+        }
+        // Отклонённую заявку подгружаем сразу: нужно отличить авто-закрытие от отказа и показать «Оспорить».
+        .task { await loadRejectedDetail() }
+        .onAppear { disputed = UserDefaults.standard.bool(forKey: disputedKey) }
+        .alert("Оспорить отказ?", isPresented: $disputeAsk) {
+            Button("Отправить") { sendDispute() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Мы передадим вашу заявку в поддержку. Ответ придёт в «Мои обращения»")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(ReturnStatus.label(item.status))\(refund.map { ", к возврату \($0)" } ?? "")")
+        .accessibilityAction(named: Text("Оспорить отказ по возврату №\(item.id)")) { if canDispute { disputeAsk = true } }
+        .accessibilityLabel("\(title), \(autoClosed ? "Закрыт" : ReturnStatus.label(item.status))\(refund.map { ", к возврату \($0)" } ?? "")")
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(open ? "Скрыть состав заявки" : "Показать, что возвращаете")
+    }
+
+    /// Отклонённую магазином заявку можно оспорить (автозакрытую сервером — нет: деньги уже вернули).
+    private var canDispute: Bool {
+        item.status == "rejected" && detail != nil && !autoClosed && !disputed
+    }
+
+    /// Круг Г: «Оспорить отказ» — обращение в поддержку; после отправки кнопка заменяется пометкой.
+    @ViewBuilder private var disputeBlock: some View {
+        if disputed && item.status == "rejected" {
+            Text("Обращение отправлено. Ответ придёт в «Мои обращения»")
+                .font(YMFont.caption).foregroundStyle(YMColor.muted)
+        } else if canDispute {
+            Button { disputeAsk = true } label: {
+                Text(disputeSending ? "Отправляем…" : "Оспорить отказ")
+                    .ymFont(14, weight: .heavy).foregroundStyle(YMColor.accent)
+                    .padding(.horizontal, YMSpace.lg).padding(.vertical, 8)
+                    .background(YMColor.accent.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(disputeSending)
+        }
+        if let e = disputeError, canDispute {
+            Text(e).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
+        }
+    }
+
+    /// Текст обращения: номер заявки и заказа, магазин, причина отказа.
+    private func disputeText() -> String {
+        var inner = "заказ №\(disputeOrderNumber())"
+        if let shop = item.shop, !shop.isEmpty { inner = "\(inner), \(shop)" }
+        var why = "не указана"
+        if let d = detail, let w = shopReply(d) ?? closeReason(d) { why = w }
+        return "Не согласен с отказом по заявке на возврат №\(item.id) (\(inner)). Причина отказа: \(why)."
+    }
+
+    /// Номер заказа как видит покупатель (за день), иначе order_id.
+    private func disputeOrderNumber() -> Int {
+        if let n = item.orderDailyNumber ?? detail?.orderNumber, n > 0 { return n }
+        return item.orderId ?? 0
+    }
+
+    private func disputeSubject() -> String {
+        String("Спор по возврату №\(item.id), заказ №\(disputeOrderNumber())".prefix(190))
+    }
+
+    private func sendDispute() {
+        guard !disputeSending, !disputed else { return }
+        disputeSending = true
+        disputeError = nil
+        let body = ReturnDisputeBody(subject: disputeSubject(), message: disputeText())
+        Task { await runDispute(body) }
+    }
+
+    private func runDispute(_ body: ReturnDisputeBody) async {
+        do {
+            try await API.shared.postVoid("api/v1/support", body: body)
+            UserDefaults.standard.set(true, forKey: disputedKey)
+            disputed = true
+            Haptics.success()
+        } catch is CancellationError {
+        } catch {
+            disputeError = (error as? APIError)?.errorDescription ?? "Не удалось отправить — попробуйте ещё раз"
+            Haptics.error()
+        }
+        disputeSending = false
+    }
+
+    /// Отклонённая заявка: состав и причину читаем сразу (без нажатия) — по ним понятно, закрыта ли она сервером.
+    private func loadRejectedDetail() async {
+        guard item.status == "rejected", detail == nil, !detailLoading, !detailFailed else { return }
+        await loadDetail()
     }
 
     /// Строки «что возвращаете»: без названия и с нулевым количеством не показываем.
@@ -339,12 +469,12 @@ private struct ReturnCard: View {
     @ViewBuilder private func extraBlock(_ d: ReturnDetail) -> some View {
         let reason = returnReasons.first(where: { $0.code == d.reasonCode })?.label
         let text = (d.reasonText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = (d.moderatorNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let reply = (note.isEmpty || note.hasPrefix("ЮKassa")) ? nil : note
+        let reply = shopReply(d)
         let method: String? = d.refundMethod == "bonus" ? "Бонусами на счёт"
             : (d.refundMethod == "manual" ? "Выплата магазином" : nil)
         let log = (d.log ?? []).filter { !($0.status ?? "").isEmpty }
         let why: String? = reply == nil ? closeReason(d) : nil
+        let closedBySite = autoClosed
         VStack(alignment: .leading, spacing: 4) {
             if reason != nil || !text.isEmpty {
                 Text("Причина").font(YMFont.caption).foregroundStyle(YMColor.muted)
@@ -358,19 +488,28 @@ private struct ReturnCard: View {
             if let method {
                 Text("Способ возврата: \(method)").font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
+            if let ded = d.deducted, ded > 0 {
+                Text("Удержано за потраченный кешбэк: \(Money.format(ded))")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
+            if let pb = d.pointsBack, pb > 0 {
+                Text("Баллами вернётся: \(Money.formatPlain(pb)) \(Money.pointsWord(pb))")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
             if let reply {
-                Text("Ответ магазина").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text(closedBySite ? "Почему заявка закрыта" : "Ответ магазина").font(YMFont.caption).foregroundStyle(YMColor.muted)
                 Text(reply).font(YMFont.callout).foregroundStyle(YMColor.text)
             }
             if let why {
-                Text("Почему отклонена").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text(closedBySite ? "Почему заявка закрыта" : "Почему отклонена").font(YMFont.caption).foregroundStyle(YMColor.muted)
                 Text(why).font(YMFont.callout).foregroundStyle(YMColor.text)
             }
             if !log.isEmpty {
                 Text("История").font(YMFont.caption).foregroundStyle(YMColor.muted)
                 ForEach(Array(log.enumerated()), id: \.offset) { _, l in
                     HStack(alignment: .firstTextBaseline) {
-                        Text(ReturnStatus.label(l.status)).font(YMFont.callout).foregroundStyle(YMColor.text)
+                        Text(closedBySite && l.status == "rejected" ? "Закрыт" : ReturnStatus.label(l.status))
+                            .font(YMFont.callout).foregroundStyle(YMColor.text)
                         Spacer(minLength: 8)
                         Text(DateFmt.short(l.createdAt)).font(YMFont.caption).foregroundStyle(YMColor.muted)
                     }

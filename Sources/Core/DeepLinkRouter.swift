@@ -83,7 +83,8 @@ final class DeepLinkRouter: ObservableObject {
         // Слаг идёт прямо в путь запроса к API — пускаем только «правильные»
         // (латиница, цифры, дефис). Ссылка из письма или QR с %3F, %2F или
         // пробелом раньше меняла адрес запроса или роняла приложение.
-        if let slug = shopSlug, slug.range(of: "^[A-Za-z0-9_-]{1,120}$", options: .regularExpression) != nil {
+        // Круг Г: слаг заведения до ~190 знаков (колонка slug) — лимит 200, как на Android.
+        if let slug = shopSlug, slug.range(of: "^[A-Za-z0-9_-]{1,200}$", options: .regularExpression) != nil {
             DispatchQueue.main.async { NavCoordinator.shared.openOrg(slug: slug) }
             return true
         }
@@ -101,6 +102,16 @@ final class DeepLinkRouter: ObservableObject {
             return true
         }
         return false
+    }
+
+    /// Входящая ссылка (onOpenURL / универсальная): не разобрали — для своего домена открываем в браузере,
+    /// а не оставляем человека на прежнем экране (`/shop/` без слага, `/g/мусор`, `/r/мусор`).
+    func handleIncoming(_ url: URL) {
+        if handle(url: url) { return }
+        let scheme = url.scheme?.lowercased() ?? ""
+        let host = url.host?.lowercased() ?? ""
+        guard scheme == "https" || scheme == "http", host == "yumurta.ru" || host == "www.yumurta.ru" else { return }
+        DispatchQueue.main.async { Self.presentSafari(url) }
     }
 
     /// Слаг из ссылки (уже decoded): не пустой, без «/», не «.» и «..», разумной длины.
@@ -202,6 +213,26 @@ final class DeepLinkRouter: ObservableObject {
         let again = items.contains { $0.name == "repeat" && $0.value == "1" }
         DispatchQueue.main.async { OrderRepeatIntent.open(id, repeatOrder: again) }
         return true
+    }
+}
+
+/// Код приглашения гостя из ссылки /r/КОД: хранится до входа (7 дней), потом «Применить код друга …?».
+enum ReferralPending {
+    private static let codeKey = "ym.referralPending.code"
+    private static let atKey = "ym.referralPending.at"
+    static func save(_ code: String) {
+        UserDefaults.standard.set(code, forKey: codeKey)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: atKey)
+    }
+    static func load() -> String? {
+        guard let c = UserDefaults.standard.string(forKey: codeKey), !c.isEmpty else { return nil }
+        let at = UserDefaults.standard.double(forKey: atKey)
+        if at <= 0 || Date().timeIntervalSince1970 - at > 7 * 86400 { clear(); return nil }
+        return c
+    }
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: codeKey)
+        UserDefaults.standard.removeObject(forKey: atKey)
     }
 }
 

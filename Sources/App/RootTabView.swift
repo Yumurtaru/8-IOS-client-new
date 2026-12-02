@@ -148,6 +148,7 @@ struct RootTabView: View {
         .onChange(of: coord.showLodging) { _ in presentReferralIfPossible() }
         .onChange(of: orgShown) { _ in presentReferralIfPossible() }
         .onChange(of: coord.profileOpen) { _ in presentReferralIfPossible() }
+        .onChange(of: coord.chatOrderId) { _ in presentReferralIfPossible() }
         // ── Корзина, конфликт корзины и чат ──
         // Пока открыта организация из пуша/ссылки (cover ниже), эти окна
         // показывает сам cover: SwiftUI не открывает второй cover/sheet с той
@@ -303,9 +304,19 @@ extension RootTabView {
         // Под обложкой (организация, корзина, жильё) лист не покажется — ждём.
         // Профиль — тоже шторка: под ней лист приглашения не открывался, а код
         // уже был снят с роутера и пропадал (бонус за приглашение не начислялся).
-        guard let c = router.referralCode, !c.isEmpty, session.isLoggedIn,
-              !orgShown, !coord.showCart, !coord.showLodging, !coord.profileOpen else { return }
+        // Круг Г: гость по ссылке /r/КОД — лист «Пригласить друга» с кнопкой «Войти»; код хранится до входа
+        // (UserDefaults, 7 дней), после входа спросим «Применить код друга …?».
+        let fromLink = router.referralCode ?? ""
+        if !fromLink.isEmpty, !session.isLoggedIn { ReferralPending.save(fromLink) }
+        if fromLink.isEmpty, session.isLoggedIn, referralPrompt != nil {
+            // Вошли прямо в открытом листе: он сам спросит про код — запасную копию убираем.
+            ReferralPending.clear()
+            return
+        }
+        let c = fromLink.isEmpty ? (session.isLoggedIn && referralPrompt == nil ? (ReferralPending.load() ?? "") : "") : fromLink
+        guard !c.isEmpty, !orgShown, !coord.showCart, !coord.showLodging, !coord.profileOpen, coord.chatOrderId == nil else { return }
         router.referralCode = nil
+        if session.isLoggedIn { ReferralPending.clear() }
         tab = 0
         referralPrompt = ReferralPrompt(code: c)
     }

@@ -951,7 +951,7 @@ struct ProfileView: View {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
             switch screen {
-            case .ticket, .parcel, .purchase, .myReservations, .giftOpen: pendingPush = screen
+            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen: pendingPush = screen
             // А104: лента после push о выигрыше в розыгрыше (гостем .notifications приходит только от него).
             case .notifications: pendingPush = screen
             default: break
@@ -1012,6 +1012,13 @@ struct ProfileView: View {
         case .bonuses:       path.append(ProfileRoute.bonuses)
         case .notifications: path.append(ProfileRoute.notifications)
         case .myReservations: path.append(ProfileRoute.myReservations)
+        // Круг Г: push type=return — экран «Возвраты»; уже открыт — только перечитываем.
+        case .returns:
+            if ReturnsLive.open {
+                NotificationCenter.default.post(name: .ymReturnPushed, object: nil)
+            } else {
+                path.append(ProfileRoute.returns)
+            }
         case .cityPost(let id): openCityPost(id)
         case .giftOpen(let id): openGift(id)
         case .chatRoom(let rid, let cid, let mid): openChat(room: rid, city: cid, message: mid)
@@ -1057,7 +1064,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int) }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int) }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 

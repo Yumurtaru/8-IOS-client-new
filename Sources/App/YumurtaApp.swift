@@ -73,7 +73,7 @@ struct YumurtaApp: App {
                             .preferredColorScheme(colorScheme)
                     }
                 }
-                .onOpenURL { url in router.handle(url: url) }
+                .onOpenURL { url in router.handleIncoming(url) }
                 // Результат Spotlight (заведение, товар, заказ).
                 .onContinueUserActivity(SpotlightIndex.activityType) { activity in
                     SpotlightIndex.handle(activity: activity)
@@ -84,7 +84,7 @@ struct YumurtaApp: App {
                     if !splashVisible { AppUpdateStore.shared.splashDidFinish() }
                 }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                    if let url = activity.webpageURL { router.handle(url: url) }
+                    if let url = activity.webpageURL { router.handleIncoming(url) }
                 }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {

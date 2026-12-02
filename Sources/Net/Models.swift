@@ -1502,6 +1502,9 @@ struct ReturnDetail: Decodable {
     @LenientText var reasonText: String?
     @LenientText var moderatorNote: String?
     @LenientText var refundMethod: String?
+    /// Круг Г: удержано за потраченный кешбэк и вернувшиеся баллы (строки «0.00»); нет поля (старый сервер) — nil.
+    @LenientDecimal var deducted: Decimal?
+    @LenientDecimal var pointsBack: Decimal?
     @LenientList var log: [ReturnLogLine]?
 }
 /// GET api/v1/orders/{id}/payment-status → data.

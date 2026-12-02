@@ -408,6 +408,7 @@ struct BookingsView: View {
     @State private var loading = true
     @State private var cancelError: String?
     @State private var bookingsLoadError: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var current: [BookingItem] { tab == .upcoming ? upcoming : past }
 
@@ -451,6 +452,12 @@ struct BookingsView: View {
         .navigationTitle("Мои записи")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        // Круг Г: «потянуть, чтобы обновить» и перечитывание при возврате из фона —
+        // заведение могло подтвердить или отменить запись, пока приложение было свёрнуто.
+        .refreshable { await load() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { Task { await load() } }
+        }
         .alert(cancelError ?? "", isPresented: Binding(
             get: { cancelError != nil },
             set: { if !$0 { cancelError = nil } }
@@ -471,7 +478,8 @@ struct BookingsView: View {
     }
 
     private func load() async {
-        loading = true; bookingsLoadError = nil
+        // Записи уже на экране — перечитываем тихо, без скелетона (возврат из фона, «потянуть»).
+        loading = upcoming.isEmpty && past.isEmpty; bookingsLoadError = nil
         // Ошибка загрузки раньше выглядела как «Нет предстоящих записей».
         let list: [Appointment]
         // П-21.3 (А58): записи постранично — собираем все страницы (пустая = конец).

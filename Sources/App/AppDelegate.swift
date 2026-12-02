@@ -118,6 +118,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (info["type"] as? String) == "pool_account" { NotificationCenter.default.post(name: .ymCourierPushed, object: nil) }
         // А102: ответ поддержки — открытые «Мои обращения» и переписка перечитаются сразу.
         if (info["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(info)) }
+        // Круг Г: решение по возврату — открытый экран «Возвраты» перечитывается сразу.
+        if (info["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
         // П-72 п.3: открытый экран общего заказа перечитывается сразу.
         Self.postGroupCart(info)
         // Сообщение чата по заказу, который открыт на экране: баннер не нужен, чат уже перечитан выше.
@@ -241,6 +243,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if let id = Self.buyerOrderId(userInfo) { NotificationCenter.default.post(name: .ymOrderPushed, object: id) }
             if let id = Self.parcelId(userInfo) { NotificationCenter.default.post(name: .ymParcelPushed, object: id) }
             if (userInfo["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(userInfo)) }
+            if (userInfo["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
             Self.postGroupCart(userInfo)
             Self.clearBadge()
         }
@@ -320,7 +323,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         "pos_cancel", "pool_call", "subscription_failed", "approval_offline_override",
         "support_message", "new_review", "table_review", "lodging_booking_new",
         "lodging_booking_cancelled", "lodging_long_request", "crpt", "edo", "vetis",
-        "webhook_disabled", "purchase_autoorder", "handover_rejected"
+        "webhook_disabled", "purchase_autoorder", "handover_rejected",
+        // Круг Г: «клиент не получил баллы лояльности» — уведомление продавцу, в покупателе не открываем.
+        "loyalty_missed"
     ]
     private static func isSellerSide(_ type: String, _ userInfo: [AnyHashable: Any]) -> Bool {
         if sellerTypes.contains(type) { return true }
@@ -329,7 +334,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (userInfo["kind"] as? String) == "approval" { return true }
         if (userInfo["screen"] as? String) == "lodging_bookings" { return true }
         // Чат и бронь стола продавцу приходят с shop_id, покупателю — без него.
-        if type == "order_chat" || type == "reservation" { return userInfo["shop_id"] != nil }
+        if type == "order_chat" || type == "reservation" || type == "return" { return userInfo["shop_id"] != nil }
         return false
     }
 
@@ -417,6 +422,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // Бронь стола у покупателя (без shop_id; продавцу с shop_id — выше) — «Мои брони».
         if type == "reservation" {
             return profileScreen(.myReservations, fromProfile: fromProfile)
+        }
+        // Круг Г: решение по возврату (type=return, order_id, return_id) — «Профиль → Возвраты»,
+        // а не карточка заказа (в ней о заявке ничего нет). Продавцу тот же type отсеян выше (isSellerSide).
+        if type == "return" {
+            return profileScreen(.returns, fromProfile: fromProfile)
         }
         if let id = orderId, id > 0 {
             return {

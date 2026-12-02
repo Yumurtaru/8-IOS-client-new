@@ -684,9 +684,15 @@ struct CityPostScreen: View {
                     Text(CityJSON.ago(c.createdAt)).font(YMFont.caption).foregroundStyle(YMColor.muted)
                 }
                 Text(c.text).font(YMFont.body).foregroundStyle(YMColor.text)
+                    .opacity(isHiddenOwn(c) ? 0.55 : 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if c.status == "pending" {
                     Text("На проверке").font(YMFont.caption).foregroundStyle(YMColor.statusPending)
+                }
+                // Круг Г: сервер отдаёт автору и отклонённый (rejected), и скрытый (hidden) комментарий —
+                // остальные его не видят; без пометки он выглядел опубликованным.
+                if isHiddenOwn(c) {
+                    Text(hiddenOwnLabel(c)).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                 }
                 if !reply && c.status == "published" {
                     Button { startReply(c) } label: {
@@ -700,6 +706,19 @@ struct CityPostScreen: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .ymCard(radius: 16)
+    }
+
+    /// Свой комментарий, который сервер не опубликовал (rejected / hidden).
+    private func isHiddenOwn(_ c: FeedComment) -> Bool {
+        !["published", "approved", "pending"].contains(c.status)
+    }
+
+    private func hiddenOwnLabel(_ c: FeedComment) -> String {
+        switch c.status {
+        case "rejected": return "Не опубликован: отклонён модератором"
+        case "hidden":   return "Не опубликован: скрыт модератором"
+        default:         return "Не опубликован"
+        }
     }
 
     private func commentMenu(_ c: FeedComment) -> some View {

@@ -99,6 +99,7 @@ final class LodgingTripsVM: ObservableObject {
 struct LodgingTripsView: View {
     @EnvironmentObject private var session: Session
     @StateObject private var vm = LodgingTripsVM()
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Бронь, для которой спрашиваем подтверждение отмены.
     @State private var toCancel: LodgingTrip?
@@ -203,6 +204,10 @@ struct LodgingTripsView: View {
             else { vm.trips = []; vm.loadError = nil }
         }
         .refreshable { if session.isLoggedIn { await vm.load() } }
+        // Круг Г: вернулись из фона — хозяин мог подтвердить/отменить; тихо перечитываем первую страницу.
+        .onChange(of: scenePhase) { phase in
+            if phase == .active, session.isLoggedIn { Task { await vm.load(full: false) } }
+        }
         .confirmationDialog(
             "Отменить бронь?",
             isPresented: Binding(get: { toCancel != nil }, set: { if !$0 { toCancel = nil } }),

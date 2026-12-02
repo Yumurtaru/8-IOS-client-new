@@ -78,7 +78,7 @@ final class NavCoordinator: ObservableObject {
     func openLodging() { showLodging = true }
     /// Слаг из ссылки или push идёт в путь запроса к API — только «правильные» символы.
     func openOrg(slug: String) {
-        guard slug.range(of: "^[A-Za-z0-9_-]{1,120}$", options: .regularExpression) != nil else { return }
+        guard slug.range(of: "^[A-Za-z0-9_-]{1,200}$", options: .regularExpression) != nil else { return }
         // Открыты корзина или чат — сначала закрываем их: с одной вьюхи SwiftUI
         // не покажет вторую шторку, и организация из пуша не открылась бы.
         // То же с «Жильём» и профилем: ссылка или пуш при них не открывали
