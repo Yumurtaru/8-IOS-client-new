@@ -233,6 +233,9 @@ final class AdChatRoomModel: ObservableObject {
     private var pollAgain = false
     private var readBusy = false
     private var pumping = false
+    /// Последний id, полученный историей/опросом (ответ отправки не в счёт): опрос идёт от него,
+    /// иначе сообщение собеседника, пришедшее до нашей отправки, пропадёт.
+    private var syncedUpTo = 0
 
     init(threadId: Int, initial: AdThread?) {
         self.threadId = threadId
@@ -266,6 +269,7 @@ final class AdChatRoomModel: ObservableObject {
             if let t = h.thread { thread = t }
             messages = []
             merge(h.items)
+            syncedUpTo = h.items.map { $0.id }.max() ?? 0
             hasMore = h.hasMore
             error = nil
             scrollTick &+= 1
@@ -303,22 +307,23 @@ final class AdChatRoomModel: ObservableObject {
 
     private func pollOnceBody() async {
         do {
+            var after = syncedUpTo
+            var rounds = 0
+            while rounds < 5 {
+                rounds += 1
+                let h = try await AdChatAPI.history(threadId: threadId, afterId: after)
+                if let t = h.thread { thread = t }
+                merge(h.items)
+                let top = h.items.map { $0.id }.max() ?? after
+                if top > syncedUpTo { syncedUpTo = top }
+                if !h.hasMore || top <= after { break }
+                after = top
+            }
+            // Мои непрочитанные — перечитываем последнюю страницу, чтобы обновить «прочитано».
             if messages.contains(where: { $0.mine && !$0.read }) {
                 let h = try await AdChatAPI.history(threadId: threadId)
                 if let t = h.thread { thread = t }
                 merge(h.items)
-            } else {
-                var after = messages.last?.id ?? 0
-                var rounds = 0
-                while rounds < 5 {
-                    rounds += 1
-                    let h = try await AdChatAPI.history(threadId: threadId, afterId: after)
-                    if let t = h.thread { thread = t }
-                    merge(h.items)
-                    let top = h.items.last?.id ?? after
-                    if !h.hasMore || top <= after { break }
-                    after = top
-                }
             }
             await markReadIfNeeded()
         } catch {
