@@ -356,6 +356,8 @@ struct ProfileView: View {
         // А5459: «Чат города» и комната (push chat_reply).
         case .chatRooms:    ChatRoomsView()
         case .chatRoom(let rid, let cid, let mid): ChatRoomView(roomId: rid, cityId: cid > 0 ? cid : nil, focusMessageId: mid)
+        case .myReviews:    MyReviewsView()
+        case .myData:       MyDataView()
         }
     }
 
@@ -511,6 +513,8 @@ struct ProfileView: View {
             divider
             menuRow(icon: "arrow.uturn.backward", label: "Возвраты") { path.append(ProfileRoute.returns) }
             divider
+            menuRow(icon: "star.bubble", label: "Мои отзывы") { path.append(ProfileRoute.myReviews) }
+            divider
             menuRow(icon: "briefcase", label: "Вакансии") { path.append(ProfileRoute.jobs) }
             divider
             menuRow(icon: "doc.text", label: "Мои отклики") { path.append(ProfileRoute.applications) }
@@ -557,6 +561,9 @@ struct ProfileView: View {
                 menuRow(icon: "questionmark.circle", label: "Частые вопросы") { path.append(ProfileRoute.support) }
                 divider
                 menuRow(icon: "doc.plaintext", label: "Правовые документы") { path.append(ProfileRoute.settings) }
+                divider
+                // П-95: 152-ФЗ — копия данных, исправление, удаление, отзыв согласия.
+                menuRow(icon: "lock.shield", label: "Мои данные") { path.append(ProfileRoute.myData) }
                 divider
                 menuRow(icon: "pencil", label: "Редактировать профиль") { path.append(ProfileRoute.editProfile) }
                 divider
@@ -951,7 +958,7 @@ struct ProfileView: View {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
             switch screen {
-            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen: pendingPush = screen
+            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen, .myData: pendingPush = screen
             // А104: лента после push о выигрыше в розыгрыше (гостем .notifications приходит только от него).
             case .notifications: pendingPush = screen
             default: break
@@ -1012,6 +1019,13 @@ struct ProfileView: View {
         case .bonuses:       path.append(ProfileRoute.bonuses)
         case .notifications: path.append(ProfileRoute.notifications)
         case .myReservations: path.append(ProfileRoute.myReservations)
+        // П-95: push pd_request_* — «Мои данные»; уже открыт — только перечитываем.
+        case .myData:
+            if MyDataLive.open {
+                NotificationCenter.default.post(name: .ymPDPushed, object: nil)
+            } else {
+                path.append(ProfileRoute.myData)
+            }
         // Круг Г: push type=return — экран «Возвраты»; уже открыт — только перечитываем.
         case .returns:
             if ReturnsLive.open {
@@ -1064,7 +1078,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int) }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData }
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 
@@ -1097,6 +1111,8 @@ private enum ProfileRoute: Hashable {
     case chatRooms        // А5459: «Чат города»
     case chatRoom(Int, Int, Int)   // push chat_reply: комната, город, сообщение
     case giftDetail(Int)  // А5456: экран подарка (в т.ч. push gift)
+    case myReviews        // П-95: «Мои отзывы»
+    case myData           // П-95: «Мои данные» (152-ФЗ)
 }
 
 /// Опция темы ↔ значение @AppStorage(AppStorageKey.theme) ("system"|"light"|"dark").

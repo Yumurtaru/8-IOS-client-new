@@ -906,13 +906,19 @@ struct CityFindCard: View {
                         .buttonStyle(YMSecondaryButtonStyle())
                 }
             }
+            if item.shop.addressApprox {
+                Text("Точный адрес — после подтверждения брони")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
             HStack(spacing: 8) {
-                Button { CityMaps.route(to: item.shop) } label: {
-                    Label("Как дойти", systemImage: "location")
-                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                if !item.shop.addressApprox {
+                    Button { CityMaps.route(to: item.shop) } label: {
+                        Label("Как дойти", systemImage: "location")
+                            .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 if let ph = item.shop.phone, !ph.isEmpty {
                     Button { CityMaps.call(ph) } label: {
                         Label("Позвонить", systemImage: "phone")
@@ -1149,8 +1155,10 @@ struct CityReserveSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(YMSpace.lg)
                 .ymCard(radius: 20)
-                Button { CityMaps.route(to: r.shop) } label: { Label("Как дойти", systemImage: "location") }
-                    .buttonStyle(YMPrimaryButtonStyle())
+                if !r.shop.addressApprox {
+                    Button { CityMaps.route(to: r.shop) } label: { Label("Как дойти", systemImage: "location") }
+                        .buttonStyle(YMPrimaryButtonStyle())
+                }
                 Button { askCancel = true } label: { Text(cancelBusy ? "Отменяем…" : "Отменить бронь") }
                     .buttonStyle(YMSecondaryButtonStyle())
                     .disabled(cancelBusy)
@@ -1227,8 +1235,8 @@ struct CityMyReservationsView: View {
         .errorToast($toast)
         .confirmationDialog("Отменить бронь?",
                             isPresented: Binding(get: { askCancel != nil }, set: { if !$0 { askCancel = nil } }),
-                            titleVisibility: .visible) {
-            Button("Отменить бронь", role: .destructive) { doCancel() }
+                            titleVisibility: .visible, presenting: askCancel) { r in
+            Button("Отменить бронь", role: .destructive) { doCancel(r) }
             Button("Не отменять", role: .cancel) {}
         }
         .sheet(isPresented: $showAuth) {
@@ -1299,8 +1307,10 @@ struct CityMyReservationsView: View {
                         .font(YMFont.body).foregroundStyle(YMColor.text)
                 }
                 HStack(spacing: 8) {
-                    Button { CityMaps.route(to: r.shop) } label: { Text("Как дойти") }
-                        .buttonStyle(YMSecondaryButtonStyle())
+                    if !r.shop.addressApprox {
+                        Button { CityMaps.route(to: r.shop) } label: { Text("Как дойти") }
+                            .buttonStyle(YMSecondaryButtonStyle())
+                    }
                     Button { askCancel = r } label: { Text(cancelId == r.id ? "Отменяем…" : "Отменить") }
                         .buttonStyle(YMSecondaryButtonStyle())
                         .disabled(cancelId != nil)
@@ -1328,8 +1338,7 @@ struct CityMyReservationsView: View {
         }
     }
 
-    private func doCancel() {
-        guard let r = askCancel else { return }
+    private func doCancel(_ r: CityReservation) {
         askCancel = nil
         cancelId = r.id
         Task {

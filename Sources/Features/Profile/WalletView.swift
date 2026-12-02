@@ -736,17 +736,16 @@ private struct TopupSheet: View {
                 // Основная карта выбрана заранее; «Другой способ» - одним нажатием.
                 if savedId == nil, let d = vm.methods.first(where: { $0.isDefault == true }) { savedId = d.methodId }
             }
-            .alert("Удалить карту?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            .alert("Удалить карту?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { m in
                 Button("Отмена", role: .cancel) { deleting = nil }
                 Button("Удалить", role: .destructive) {
-                    if let m = deleting {
-                        if savedId == m.methodId { savedId = nil }
-                        Task { await vm.deleteMethod(m) }
-                    }
+                    if savedId == m.methodId { savedId = nil }
+                    Task { await vm.deleteMethod(m) }
                     deleting = nil
                 }
-            } message: {
-                Text(deleting?.displayTitle ?? "")
+            } message: { m in
+                Text(m.displayTitle)
             }
         }
     }

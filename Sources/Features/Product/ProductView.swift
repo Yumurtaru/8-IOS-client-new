@@ -1280,6 +1280,8 @@ struct ProductView: View {
             Text("Закончился")
         } else if isStopped {
             Text("Нет в наличии")
+        } else if isShopPaused {
+            Text("Заведение на паузе")
         } else if added {
             // Окно закроется через 0,7 с: до закрытия на кнопке крутилка (добавление уже выполнено).
             HStack(spacing: 8) {
@@ -1299,6 +1301,7 @@ struct ProductView: View {
     private var addA11y: String {
         if isOutOfStock { return "Закончился" }
         if isStopped { return "Нет в наличии" }
+        if isShopPaused { return "Заведение на паузе, добавить в корзину нельзя" }
         if added { return "Добавлено" }
         return "В корзину, \(Money.format(lineTotal))"
     }
@@ -1307,6 +1310,13 @@ struct ProductView: View {
     private var productBottomBar: some View {
         VStack(spacing: 8) {
             wholesaleNote
+            if let note = shopStateNote, !isStopped {
+                Text(note).ymText(YMText.caption)
+                    .foregroundStyle(isShopPaused ? YMColor.statusCancel : YMUi.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 12) {
                 // Степпер показываем только для штучных: у весового кол-во задаёт чип-пресет.
                 if !isWeighedProduct {
@@ -1325,7 +1335,7 @@ struct ProductView: View {
                 // isStopped — позиция в стоп-листе или выключена продавцом: раньше
                 // кнопка работала, корзина набиралась, а отказ приходил только на
                 // оформлении («Часть товаров закончилась»), без указания позиции.
-                .disabled(vm.detail == nil || !requiredChosen || added || isStopped || effectiveQty <= 0)
+                .disabled(vm.detail == nil || !requiredChosen || added || isStopped || isShopPaused || effectiveQty <= 0)
                 .accessibilityLabel(addA11y)
                 .overlay {
                     // Неактивная из-за невыбранной группы: тап подсвечивает группу и прокручивает к ней.
@@ -1498,6 +1508,16 @@ struct ProductView: View {
     }
     /// А428: закончился у магазина (out_of_stock) — подпись «Закончился», добавить нельзя.
     private var isOutOfStock: Bool { vm.detail?.outOfStock == true }
+    /// П-94: пауза приёма у заведения — заказ сервер отклонит (409 paused), «В корзину» неактивна.
+    private var isShopPaused: Bool { ShopPause.isPaused(vm.detail?.shopPaused) }
+    /// П-94: «Сейчас закрыто» — только если сервер явно сказал false и это не пауза (корзина доступна: предзаказ).
+    private var isShopClosedNow: Bool { vm.detail?.shopIsOpen == false && !isShopPaused }
+    /// Подпись над кнопкой «В корзину» про заведение; nil — всё в порядке.
+    private var shopStateNote: String? {
+        if isShopPaused { return "Заведение на паузе — сейчас не принимает заказы" }
+        if isShopClosedNow { return "Сейчас закрыто — товар можно добавить и оформить предзаказ" }
+        return nil
+    }
 
     /// Количество задаётся чипами-пресетами, а не степпером. Чипы уместны
     /// только когда пресетов хотя бы два: дробный товар без пресетов
@@ -1617,7 +1637,7 @@ struct ProductView: View {
     }
 
     private func addToCart() {
-        guard let d = vm.detail else { return }
+        guard let d = vm.detail, !isShopPaused else { return }
         let newShopId = d.shopId ?? 0
         // Инвариант single-store: если корзина занята ДРУГИМ магазином — просим
         // подтверждение через глобальный диалог, и только по «Очистить» добавляем.

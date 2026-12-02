@@ -86,7 +86,8 @@ final class OrgViewModel: ObservableObject {
         guard !slug.isEmpty else { error = "Нет данных заведения"; loading = false; return }
         loading = true; error = nil
         do {
-            async let d: ShopDetail = API.shared.get("api/v1/shops/\(slug)")
+            // П-95: ETag/If-None-Match — 304 (не изменилось) отдаёт сохранённую карточку.
+            async let d: ShopDetail = API.shared.getConditional("api/v1/shops/\(slug)")
             // Меню целиком, со всех страниц (см. fetchShopMenu).
             // Первая страница — сразу (карточка не ждёт всё меню), остальные — в фоне.
             async let p = fetchShopMenu(slug: slug, pages: 1...1)
@@ -159,7 +160,7 @@ final class OrgViewModel: ObservableObject {
         guard detail != nil, !loading, !slug.isEmpty else { return }
         if !force, Date().timeIntervalSince(lastLoaded) < 60 { return }
         lastLoaded = Date()
-        let fresh: ShopDetail? = try? await API.shared.get("api/v1/shops/\(slug)", fresh: true)
+        let fresh: ShopDetail? = try? await API.shared.getConditional("api/v1/shops/\(slug)", fresh: true)
         let first: (items: [Product], hasMore: Bool)? = try? await fetchShopMenu(slug: slug, pages: 1...1)
         if let fresh = fresh { detail = fresh }
         guard let first = first else { return }
@@ -210,6 +211,24 @@ final class OrgViewModel: ObservableObject {
             return
         }
         let tapsBefore = favTaps
+        // П-95: is_favorite в самой карточке (старый сервер — поля нет) — отдельный запрос не нужен.
+        if let f = detail?.isFavorite {
+            guard !favBusy else { return }
+            favSyncing = true
+            isFav = f
+            DispatchQueue.main.async { self.favSyncing = false }
+            return
+        }
+        // П-95: GET favorites/ids — только id, без полных карточек заведений. 404 / сбой — прежний полный список.
+        let idsVer = OrgFavIds.shared.version
+        if let r: FavoriteIdsResponse = try? await API.shared.get("api/v1/favorites/ids"), let shopIds = r.shopIds {
+            OrgFavIds.shared.replace(with: shopIds, ifVersion: idsVer)
+            guard favTaps == tapsBefore, !favBusy else { return }
+            favSyncing = true
+            isFav = shopIds.contains(shopId)
+            DispatchQueue.main.async { self.favSyncing = false }
+            return
+        }
         let favVer = OrgFavIds.shared.version
         if let favs: [Shop] = try? await API.shared.list("api/v1/favorites") {
             // Тапы по ♥ на других экранах во время запроса — набор не затираем (ответ старее).
@@ -280,7 +299,7 @@ func fetchShopMenu(slug: String, pages: ClosedRange<Int> = 1...20) async throws 
         q["page"] = String(page)
         let p: Page<Product>
         do {
-            p = try await API.shared.page("api/v1/shops/\(slug)/products", query: q)
+            p = try await API.shared.pageConditional("api/v1/shops/\(slug)/products", query: q)
         } catch {
             if page == pages.lowerBound || error is CancellationError { throw error }
             break
@@ -826,13 +845,16 @@ struct OrgView: View {
 
     // MARK: Address card + mini-map
 
+    /// П-94: у организации есть частное жильё — адрес и точка примерные (ключ address_approx; нет — точные).
+    private var addressApprox: Bool { vm.detail?.addressApprox == true }
+
     private var addressCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Мини-карта: золотой пин по lat/lng.
             // Координаты продавец вводит сам, сервер диапазон не проверяет: широта 555
             // давала MapKit «Invalid Region» и закрывала приложение. Неверные — без карты.
             if let geo = shopGeo {
-                OrgMiniMap(lat: geo.lat, lng: geo.lng)
+                OrgMiniMap(lat: geo.lat, lng: geo.lng, approx: addressApprox)
                     .frame(height: 120)
                     .clipShape(RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
             }
@@ -850,20 +872,28 @@ struct OrgView: View {
                             .ymFont(12)
                             .foregroundStyle(YMColor.muted)
                     }
+                    // П-94: частное жильё — адрес без дома, точка примерная.
+                    if addressApprox {
+                        Text("Точный адрес — после подтверждения брони")
+                            .ymFont(12)
+                            .foregroundStyle(YMColor.muted)
+                    }
                 }
                 Spacer(minLength: 8)
-                Button {
-                    Haptics.light()
-                    openRoute()
-                } label: {
-                    Text("↗ Маршрут")
-                        .ymFont(12.5, weight: .bold)
-                        .foregroundStyle(YMColor.onAccent)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(YMColor.accent, in: Capsule())
+                if !addressApprox {
+                    Button {
+                        Haptics.light()
+                        openRoute()
+                    } label: {
+                        Text("↗ Маршрут")
+                            .ymFont(12.5, weight: .bold)
+                            .foregroundStyle(YMColor.onAccent)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(YMColor.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(shopGeo == nil && (vm.detail?.address?.isEmpty ?? true))
                 }
-                .buttonStyle(.plain)
-                .disabled(shopGeo == nil && (vm.detail?.address?.isEmpty ?? true))
             }
             .padding(14)
             // «Позвонить» — телефон из карточки заведения (phone); нет номера — строки нет.
@@ -1783,6 +1813,8 @@ struct HalalBadge: View {
 struct OrgMiniMap: View {
     let lat: Double
     let lng: Double
+    /// П-94: частное жильё — большой полупрозрачный круг вместо метки (точка сдвинута на 80–200 м).
+    var approx = false
 
     struct Pin: Identifiable { let id = 0; let coord: CLLocationCoordinate2D }
 
@@ -1794,10 +1826,17 @@ struct OrgMiniMap: View {
             interactionModes: [],
             annotationItems: [Pin(coord: coord)]) { pin in
             MapAnnotation(coordinate: pin.coord) {
-                Image(systemName: "mappin.circle.fill")
-                    .ymIcon(30)
-                    .foregroundStyle(YMColor.accent)
-                    .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                if approx {
+                    Circle()
+                        .fill(YMColor.accent.opacity(0.22))
+                        .overlay(Circle().strokeBorder(YMColor.accent, lineWidth: 2))
+                        .frame(width: 72, height: 72)
+                } else {
+                    Image(systemName: "mappin.circle.fill")
+                        .ymIcon(30)
+                        .foregroundStyle(YMColor.accent)
+                        .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                }
             }
         }
         .allowsHitTesting(false)

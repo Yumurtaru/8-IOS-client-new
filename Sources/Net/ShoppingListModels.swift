@@ -95,6 +95,9 @@ struct ShoppingListCreateBody: Encodable {
 struct ShoppingListUpdateBody: Encodable {
     let name: String?
     let items: [ShoppingListItemBody]?
+    /// П-94: `updated_at` карточки, на которой строилась правка; список изменили с другого устройства — 409 list_changed.
+    /// nil (старая карточка без updated_at) в тело не попадает — всё как раньше.
+    var expectedUpdatedAt: String? = nil
 }
 
 struct ShoppingListFromOrderBody: Encodable {

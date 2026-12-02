@@ -42,10 +42,12 @@ struct CityMapPin: Identifiable, Hashable {
     var logo: String?
     /// Название для подписи под маркером (только у заведений).
     var title: String?
+    /// П-94: частное жильё — точка сдвинута на 80–200 м: рисуем большой полупрозрачный круг, а не метку.
+    var approx = false
 
     /// Подпись для VoiceOver.
     var accessibilityName: String {
-        if let t = title, !t.isEmpty { return t }
+        if let t = title, !t.isEmpty { return approx ? "\(t), примерное место" : t }
         switch kind {
         case .lost: return "Потеряшка"
         case .found: return "Нашлось"
@@ -58,7 +60,7 @@ struct CityMapPin: Identifiable, Hashable {
 
     /// Всё, что меняет вид маркера: при изменении маркер пересоздаётся.
     var signature: String {
-        "\(id)|\(kind.rawValue)|\(lat)|\(lng)|\(closed)|\(promo)|\(queueLevel ?? "")|\(queueWait ?? 0)|\(logo ?? "")|\(title ?? "")"
+        "\(id)|\(kind.rawValue)|\(lat)|\(lng)|\(closed)|\(promo)|\(queueLevel ?? "")|\(queueWait ?? 0)|\(logo ?? "")|\(title ?? "")|\(approx)"
     }
 }
 
@@ -375,28 +377,34 @@ enum CityMapPinStyle {
             return
         }
 
-        let d: CGFloat = 34
+        let d: CGFloat = pin.approx ? 52 : 34
         let badge = queueBadge(pin)
         var caption: UIView?
         if point.showLabel, let t = pin.title, !t.isEmpty { caption = titleLabel(t) }
         let wide = badge != nil || caption != nil
-        let w: CGFloat = wide ? max(76, (caption?.bounds.width ?? 0) + 2) : 40
-        var h: CGFloat = badge == nil ? 40 : 58
+        let w: CGFloat = wide ? max(76, (caption?.bounds.width ?? 0) + 2) : d + 6
+        var h: CGFloat = badge == nil ? d + 6 : d + 24
         let cy: CGFloat = badge == nil ? 3 : 2
         if let c = caption {
-            let top: CGFloat = badge == nil ? cy + d + 3 : 58
+            let top: CGFloat = badge == nil ? cy + d + 3 : d + 24
             c.frame = CGRect(x: (w - c.bounds.width) / 2, y: top, width: c.bounds.width, height: c.bounds.height)
             h = top + c.bounds.height + 2
         }
         v.frame = CGRect(x: 0, y: 0, width: w, height: h)
         let cx = (w - d) / 2
         let body = circle(size: d, color: color(pin.kind), origin: CGPoint(x: cx, y: cy))
+        if pin.approx {
+            // Примерное место: прозрачная заливка и цветной ободок вместо сплошной метки.
+            body.backgroundColor = color(pin.kind).withAlphaComponent(0.22)
+            body.layer.borderColor = color(pin.kind).cgColor
+        }
         v.addSubview(body)
         pv?.hitRect = body.frame
-        let ic = icon(symbol(pin.kind), in: body.frame, point: 15)
+        let ic = icon(symbol(pin.kind), in: body.frame, point: pin.approx ? 18 : 15)
+        if pin.approx { ic.tintColor = color(pin.kind) }
         ic.tag = logoTag
         v.addSubview(ic)
-        if let key = pin.logo, !key.isEmpty, let img = CityMapLogoLoader.shared.cached(key) {
+        if !pin.approx, let key = pin.logo, !key.isEmpty, let img = CityMapLogoLoader.shared.cached(key) {
             applyLogo(v, image: img)
         }
         if wide {
@@ -916,7 +924,7 @@ struct CityMapCanvas: UIViewRepresentable {
             }
             CityMapPinStyle.configure(v, point: p)
             applyHighlight(v, p)
-            if let key = p.pin?.logo, !key.isEmpty, CityMapLogoLoader.shared.cached(key) == nil {
+            if p.pin?.approx != true, let key = p.pin?.logo, !key.isEmpty, CityMapLogoLoader.shared.cached(key) == nil {
                 CityMapLogoLoader.shared.load(key) { [weak mapView, weak p] in
                     guard let m = mapView, let pt = p, let img = CityMapLogoLoader.shared.cached(key),
                           let view = m.view(for: pt) else { return }

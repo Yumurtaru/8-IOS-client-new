@@ -160,6 +160,8 @@ final class BuyAgainLoader: ObservableObject {
         guard loggedIn else { items = []; return }
         var q: [String: String] = [:]
         if let s = shopId { q["shop_id"] = String(s) }
+        // П-94: полка на главной — по городу из шапки (без него сервер берёт город пользователя).
+        else if let c = Session.shared.cityId, c > 0 { q["city_id"] = String(c) }
         do {
             let p: ListPayload<BuyAgainItem> = try await API.shared.get("api/v1/buy-again", query: q, fresh: true)
             items = ListsLogic.cleanBuyAgain(p.items)
@@ -562,6 +564,10 @@ final class ShoppingListViewModel: ObservableObject {
     /// до успеха или отмены. Раньше был тост на 2,6 с, а на экране оставались новые количества —
     /// выглядело сохранённым, хотя на сервере старое. При появлении сети — повтор сам.
     @Published private(set) var unsaved = false
+    /// PUT уже ушёл и ждёт ответа: отмена такого запроса не значит «не применился» — updated_at на сервере мог
+    /// сдвинуться, и следующий PUT идёт без expected_updated_at (иначе ложный «изменился на другом устройстве»).
+    private var putInFlight = false
+    private var stampUnknown = false
 
     init(id: Int) { self.id = id }
 
@@ -589,6 +595,7 @@ final class ShoppingListViewModel: ObservableObject {
         gen += 1
         dirty = true
         let my = gen
+        if putInFlight { stampUnknown = true }
         saveTask?.cancel()
         // Сильная ссылка на vm (не weak): ушли с экрана в паузу 450 мс — vm уничтожился бы и правка потерялась.
         // Задача короткая, цикл разрывается сам по её завершении.
@@ -597,9 +604,13 @@ final class ShoppingListViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             let vm = self
             do {
-                let body = ShoppingListUpdateBody(name: nil, items: ListsLogic.requestItems(next))
+                var body = ShoppingListUpdateBody(name: nil, items: ListsLogic.requestItems(next))
+                if !vm.stampUnknown { body.expectedUpdatedAt = vm.card?.updatedAt }
+                vm.putInFlight = true
+                defer { vm.putInFlight = false }
                 let r: ShoppingListCard = try await API.shared.put("api/v1/shopping-lists/\(vm.id)", body: body)
                 if my == vm.gen {
+                    vm.stampUnknown = false
                     vm.card = r
                     if let it = r.items { vm.items = it }
                     vm.confirmed = r.items ?? next
@@ -609,9 +620,14 @@ final class ShoppingListViewModel: ObservableObject {
             } catch is CancellationError {
                 if my == vm.gen { vm.dirty = false }
             } catch {
+                // Сеть оборвалась: сервер мог применить правку — метка updated_at неизвестна.
+                if (error as? APIError)?.rejectStatus == nil { vm.stampUnknown = true }
                 if my == vm.gen {
                     vm.dirty = false
-                    if (error as? APIError)?.rejectStatus != nil {
+                    if let api = error as? APIError, api.rejectStatus == 409, api.reasonCode == "list_changed" {
+                        // П-94: список правили на другом устройстве — берём свежую карточку из ответа.
+                        await vm.applyChanged(api)
+                    } else if (error as? APIError)?.rejectStatus != nil {
                         // Отказ сервера по существу (список удалён, неверный состав): повтор не поможет —
                         // возвращаем состав с сервера и говорим причину.
                         vm.unsaved = false
@@ -623,6 +639,22 @@ final class ShoppingListViewModel: ObservableObject {
                     }
                 }
             }
+        }
+    }
+
+    /// 409 list_changed: свежая карточка лежит в error.details.list; нет её — перечитываем список.
+    private func applyChanged(_ api: APIError) async {
+        unsaved = false
+        stampUnknown = false
+        toast = "Список изменился на другом устройстве — обновлён"
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        if let data = api.listJSONDetail, let c = try? dec.decode(ShoppingListCard.self, from: data), c.id == id {
+            card = c
+            confirmed = c.items ?? []
+            items = confirmed
+        } else {
+            await load()
         }
     }
 

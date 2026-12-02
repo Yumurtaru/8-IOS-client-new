@@ -356,6 +356,8 @@ struct CityShopCard: Hashable {
     var phone: String?
     /// П-91: на сколько часов держится бронь (1–24). Нет поля (старый сервер) — nil.
     var reserveHours: Int?
+    /// П-94: частное жильё — адрес без дома, точка примерная (без «Как дойти»). Нет ключа — false.
+    var addressApprox = false
 
     init(json d: [String: Any]) {
         id = CityJSON.int(d["id"])
@@ -363,6 +365,7 @@ struct CityShopCard: Hashable {
         name = CityJSON.str(d["name"])
         logo = CityJSON.optStr(d["logo"])
         address = CityJSON.str(d["address"])
+        addressApprox = CityJSON.bool(d["address_approx"])
         lat = CityJSON.double(d["lat"])
         lng = CityJSON.double(d["lng"])
         openNow = d["open_now"] == nil ? true : CityJSON.bool(d["open_now"])

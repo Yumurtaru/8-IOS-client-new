@@ -141,6 +141,8 @@ struct EditProfileView: View {
     @State private var supportNotice: String?
     // А114: состояние почты из профиля (nil — старый сервер или почты нет).
     @State private var emailVerified: Bool?
+    /// П-94: фото профиля (путь от сервера); меняется через POST profile/avatar.
+    @State private var avatarPath: String?
     @State private var emailProblem: String?
     /// 422 email_invalid / need new_email — текст у поля почты и «Исправить на …».
     @State private var emailError: String?
@@ -196,6 +198,7 @@ struct EditProfileView: View {
                 } else if let loadError {
                     EditProfileErrorState(message: loadError) { Task { await load() } }
                 } else {
+                    ProfileAvatarEditor(avatar: $avatarPath, letter: String((name.isEmpty ? "U" : name).prefix(1)).uppercased())
                     field(title: "Имя", placeholder: "Ваше имя", text: $name,
                           contentType: .name, keyboard: .default, autocap: .words, focus: .name, next: .email)
                     // Пустое имя гасило «Сохранить» без объяснения (у почты,
@@ -518,6 +521,7 @@ struct EditProfileView: View {
                 birthdayChangeableAt = p.birthdayChangeableAt
                 emailVerified = p.emailVerified
                 emailProblem = p.emailProblem
+                avatarPath = p.avatar
                 loading = false
             }
         } catch is CancellationError {

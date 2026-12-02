@@ -309,10 +309,10 @@ struct CityActionsHost: ViewModifier {
             .confirmationDialog(blockTitle,
                                 isPresented: Binding(get: { actions.confirmBlock != nil },
                                                      set: { if !$0 { actions.confirmBlock = nil } }),
-                                titleVisibility: .visible) {
-                Button("Заблокировать", role: .destructive) { doBlock() }
+                                titleVisibility: .visible, presenting: actions.confirmBlock) { a in
+                Button("Заблокировать", role: .destructive) { doBlock(a) }
                 Button("Отмена", role: .cancel) {}
-            } message: {
+            } message: { _ in
                 Text("Вы больше не увидите его записи и комментарии. Разблокировать можно через поддержку.")
             }
     }
@@ -322,8 +322,7 @@ struct CityActionsHost: ViewModifier {
         return "Заблокировать?"
     }
 
-    private func doBlock() {
-        guard let a = actions.confirmBlock else { return }
+    private func doBlock(_ a: FeedAuthor) {
         actions.confirmBlock = nil
         Task { await actions.block(a) }
     }

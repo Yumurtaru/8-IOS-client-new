@@ -47,6 +47,8 @@ struct CityMapShop: Identifiable, Hashable {
     var logoThumb: String?
     /// П-91: адрес заведения для карточки и «Как дойти». Нет поля — nil.
     var address: String?
+    /// П-94: частное жильё — адрес без дома, точка сдвинута (круг вместо метки, без «Как дойти»). Нет ключа — false.
+    var addressApprox = false
     var lat = 0.0
     var lng = 0.0
     var openNow = true
@@ -69,6 +71,7 @@ struct CityMapShop: Identifiable, Hashable {
         logo = CityJSON.optStr(d["logo"])
         logoThumb = CityJSON.optStr(d["logo_thumb"])
         address = CityJSON.optStr(d["address"])
+        addressApprox = CityJSON.bool(d["address_approx"])
         openNow = d["open_now"] == nil ? true : CityJSON.bool(d["open_now"])
         openUntil = CityJSON.optStr(d["open_until"])
         opensAt = CityJSON.optStr(d["opens_at"])

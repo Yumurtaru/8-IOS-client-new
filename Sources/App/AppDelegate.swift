@@ -121,6 +121,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (info["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(info["gift_id"])) }
         // Круг Г: решение по возврату — открытый экран «Возвраты» перечитывается сразу.
         if (info["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
+        // П-95: ответ по запросу 152-ФЗ — открытый экран «Мои данные» перечитывается.
+        if ((info["type"] as? String) ?? "").hasPrefix("pd_request") { NotificationCenter.default.post(name: .ymPDPushed, object: nil) }
         // Квитанция кассы (store_purchase) = заказ с кассы/киоска выдан: виджет «Активный заказ»
         // перечитываем, чтобы он не висел на «Готов — можно забирать» (push done для кассы не шлётся).
         if (info["type"] as? String) == "store_purchase" { Task { await OrderWidgetBridge.refreshFromPush() } }
@@ -258,6 +260,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if (userInfo["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(userInfo)) }
             if (userInfo["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(userInfo["gift_id"])) }
             if (userInfo["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
+            if ((userInfo["type"] as? String) ?? "").hasPrefix("pd_request") { NotificationCenter.default.post(name: .ymPDPushed, object: nil) }
             Self.postGroupCart(userInfo)
             Self.clearBadge()
         }
@@ -441,6 +444,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // а не карточка заказа (в ней о заявке ничего нет). Продавцу тот же type отсеян выше (isSellerSide).
         if type == "return" {
             return profileScreen(.returns, fromProfile: fromProfile)
+        }
+        // П-95: ответ по запросу 152-ФЗ (type=pd_request / pd_request_done|rejected|extended, id) —
+        // «Профиль → Мои данные» (там «Мои запросы»).
+        if type.hasPrefix("pd_request") {
+            return profileScreen(.myData, fromProfile: fromProfile)
         }
         if let id = orderId, id > 0 {
             return {

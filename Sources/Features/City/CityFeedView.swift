@@ -118,8 +118,8 @@ struct CityFeedView: View {
         .confirmationDialog("Удалить запись?",
                             isPresented: Binding(get: { deleteTarget != nil },
                                                  set: { if !$0 { deleteTarget = nil } }),
-                            titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) { confirmDelete() }
+                            titleVisibility: .visible, presenting: deleteTarget) { p in
+            Button("Удалить", role: .destructive) { confirmDelete(p) }
             Button("Отмена", role: .cancel) {}
         }
     }
@@ -482,8 +482,7 @@ struct CityFeedView: View {
         return topic.isEmpty || topic == p.topic
     }
 
-    private func confirmDelete() {
-        guard let p = deleteTarget else { return }
+    private func confirmDelete(_ p: FeedPost) {
         deleteTarget = nil
         Task {
             do {
@@ -601,8 +600,8 @@ struct CityPostScreen: View {
         .confirmationDialog("Удалить комментарий?",
                             isPresented: Binding(get: { deleteComment != nil },
                                                  set: { if !$0 { deleteComment = nil } }),
-                            titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) { doDeleteComment() }
+                            titleVisibility: .visible, presenting: deleteComment) { c in
+            Button("Удалить", role: .destructive) { doDeleteComment(c) }
             Button("Отмена", role: .cancel) {}
         }
     }
@@ -1014,8 +1013,7 @@ struct CityPostScreen: View {
         }
     }
 
-    private func doDeleteComment() {
-        guard let c = deleteComment else { return }
+    private func doDeleteComment(_ c: FeedComment) {
         deleteComment = nil
         Task {
             do {

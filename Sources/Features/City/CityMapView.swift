@@ -327,7 +327,7 @@ struct CityMapView: View {
                           lat: s.lat, lng: s.lng, closed: !s.openNow, promo: s.promo != nil && showPromoBadges,
                           queueLevel: showQueueBadges ? s.queue?.level : nil,
                           queueWait: showQueueBadges ? s.queue?.waitMin : nil,
-                          logo: s.logoForPin, title: s.name)
+                          logo: s.logoForPin, title: s.name, approx: s.addressApprox)
     }
 
     private func feedKind(_ topic: String) -> CityMapPinKind {
@@ -792,8 +792,15 @@ struct CityMapView: View {
             HStack(spacing: 10) {
                 Button { openShop(s) } label: { Text("Открыть меню") }
                     .buttonStyle(YMPrimaryButtonStyle())
-                Button { askRoute(lat: s.lat, lng: s.lng, name: s.name, address: s.address) } label: { Text("Как дойти") }
-                    .buttonStyle(YMSecondaryButtonStyle())
+                // П-94: частное жильё — точка примерная, маршрут по ней не строим.
+                if !s.addressApprox {
+                    Button { askRoute(lat: s.lat, lng: s.lng, name: s.name, address: s.address) } label: { Text("Как дойти") }
+                        .buttonStyle(YMSecondaryButtonStyle())
+                }
+            }
+            if s.addressApprox {
+                Text("Точный адрес — после подтверждения брони")
+                    .font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
         }
     }

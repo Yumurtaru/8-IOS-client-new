@@ -90,17 +90,18 @@ struct ChatRoomView: View {
         .confirmationDialog("Удалить сообщение?",
                             isPresented: Binding(get: { model.deleteTarget != nil },
                                                  set: { if !$0 { model.deleteTarget = nil } }),
-                            titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) { confirmDelete() }
+                            titleVisibility: .visible, presenting: model.deleteTarget) { m in
+            // presenting: isPresented опускается раньше действия кнопки — цель берём из замыкания (ловушка п.23).
+            Button("Удалить", role: .destructive) { confirmDelete(m) }
             Button("Отмена", role: .cancel) {}
         }
         .confirmationDialog("Скрыть сообщения жителя?",
                             isPresented: Binding(get: { model.blockTarget != nil },
                                                  set: { if !$0 { model.blockTarget = nil } }),
-                            titleVisibility: .visible) {
-            Button("Скрыть", role: .destructive) { confirmBlock() }
+                            titleVisibility: .visible, presenting: model.blockTarget) { m in
+            Button("Скрыть", role: .destructive) { confirmBlock(m) }
             Button("Отмена", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Вы больше не увидите его сообщения в чате и ленте «Мой город».")
         }
     }
@@ -194,16 +195,14 @@ struct ChatRoomView: View {
         await showFocus(f, scroll: false)
     }
 
-    private func confirmDelete() {
-        if let m = model.deleteTarget { model.deleteMessage(m) }
+    private func confirmDelete(_ m: CityChatMessage) {
+        model.deleteMessage(m)
         model.deleteTarget = nil
     }
 
-    private func confirmBlock() {
-        if let m = model.blockTarget {
-            blockedId = m.author.id
-            model.blockAuthor(m)
-        }
+    private func confirmBlock(_ m: CityChatMessage) {
+        blockedId = m.author.id
+        model.blockAuthor(m)
         model.blockTarget = nil
     }
 

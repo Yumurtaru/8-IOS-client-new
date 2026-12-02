@@ -114,6 +114,50 @@ enum APIError: LocalizedError {
         guard rejectStatus == 409 else { return false }
         return errorCode == "price_changed" || rejectDetails?["reason"] == "price_changed"
     }
+    /// П-92: значение details по ключу — декодер клиента переводит snake_case в camelCase
+    /// (`min_order` -> `minOrder`), поэтому ищем оба написания.
+    func detail(_ snake: String) -> String? {
+        guard let d = rejectDetails else { return nil }
+        if let v = d[snake], !v.isEmpty { return v }
+        var camel = ""
+        for (i, part) in snake.split(separator: "_").enumerated() {
+            let word = String(part)
+            camel += i == 0 ? word : word.prefix(1).uppercased() + String(word.dropFirst())
+        }
+        if let v = d[camel], !v.isEmpty { return v }
+        return nil
+    }
+    /// Запрос не дошёл или не дождался ответа: можно отдать сохранённое.
+    var isOfflineLike: Bool {
+        switch self {
+        case .network, .notConnected, .timeout: return true
+        default: return false
+        }
+    }
+    /// П-92: details.reason — машинная причина (стоит первой; совпадает с error.code).
+    var reasonCode: String? { errorCode ?? detail("reason") }
+    /// П-92: 409/422 min_order — минимальная сумма заказа (details.min_order, строка "1000.00").
+    var minOrderDetail: Decimal? {
+        guard let t = detail("min_order")?.replacingOccurrences(of: ",", with: ".") else { return nil }
+        return Decimal(string: t)
+    }
+    /// П-92: items_unavailable — id недоступных товаров (details.product_ids).
+    var productIdsDetail: [Int] {
+        (detail("product_ids") ?? "").split(separator: ",").compactMap { Int($0) }
+    }
+    /// П-92: items_unavailable — остаток по id товара (details.stock_left). Пусто, если точно не известен.
+    var stockLeftDetail: [Int: Decimal] {
+        guard let d = rejectDetails else { return [:] }
+        var out: [Int: Decimal] = [:]
+        for (k, v) in d {
+            for prefix in ["stock_left.", "stockLeft."] where k.hasPrefix(prefix) {
+                if let id = Int(k.dropFirst(prefix.count)), let q = Decimal(string: v.replacingOccurrences(of: ",", with: ".")) { out[id] = q }
+            }
+        }
+        return out
+    }
+    /// П-94: 409 list_changed — свежая карточка списка (details.list) JSON-ом.
+    var listJSONDetail: Data? { detail("list_json")?.data(using: .utf8) }
     /// AT-3/AT-7: исход создания неизвестен — сервер мог записать заказ/бронь, но
     /// ответ не дошёл (нет связи, таймаут, 5xx, ответ не разобрался, «запрос ещё
     /// выполняется»). Повторять тогда можно только тем же ключом и тем же телом.
@@ -420,7 +464,7 @@ final class API {
                 // поля: к тексту не приклеиваем (было «…: email_code»).
                 // Машинный код (no_rooms, min_nights…) — не текст для человека:
                 // выходило «…: min_nights». Паритет с Android (parseServerError).
-                if status == 422, env.error?.details?["need"] == nil,
+                if status == 422, env.error?.details?["need"] == nil, env.error?.details?["reason"] == nil,
                    let first = env.error?.details?.values.sorted().first, !first.isEmpty, !msg.contains(first),
                    first.range(of: "^[a-z0-9_]+$", options: .regularExpression) == nil {
                     msg += ": " + first
@@ -662,6 +706,26 @@ final class API {
         req.httpBody = body
         let r: PhotoResp = try await send(req, as: PhotoResp.self, upload: true)
         return r.attachment
+    }
+
+    /// П-94: смена фото профиля — POST api/v1/profile/avatar (multipart, поле `avatar`) → {avatar}.
+    /// Старый сервер (404) даёт отказ с текстом — экран его показывает.
+    func uploadAvatar(jpeg: Data) async throws -> String? {
+        struct AvatarResp: Decodable { let avatar: String? }
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var req = URLRequest(url: URL(string: API.base + "/api/v1/profile/avatar")!)
+        req.httpMethod = "POST"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if let token = TokenStore.access { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"avatar\"; filename=\"avatar.jpg\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(jpeg)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        req.httpBody = body
+        let r: AvatarResp = try await send(req, as: AvatarResp.self, upload: true)
+        return r.avatar
     }
     // ── Доска объявлений (routes/ads.php) ──────────────────────────────────
     //
@@ -954,6 +1018,11 @@ extension API {
     }
 
     private func rawPerform(_ req: URLRequest, isRetryAfterRefresh: Bool, long: Bool = false, upload: Bool = false) async throws -> (status: Int, data: Data) {
+        let r = try await rawPerformFull(req, isRetryAfterRefresh: isRetryAfterRefresh, long: long, upload: upload)
+        return (r.status, r.data)
+    }
+
+    private func rawPerformFull(_ req: URLRequest, isRetryAfterRefresh: Bool, long: Bool = false, upload: Bool = false) async throws -> (status: Int, data: Data, etag: String?) {
         // Нет сети: не ждём связь до 40 с (waitsForConnectivity) - сразу «не отправлено».
         if await API.offlineNow() { throw APIError.notConnected }
         let data: Data; let resp: URLResponse
@@ -984,13 +1053,13 @@ extension API {
                    req.value(forHTTPHeaderField: "Authorization") != "Bearer \(current)" {
                     var retry = req
                     retry.setValue("Bearer \(current)", forHTTPHeaderField: "Authorization")
-                    return try await rawPerform(retry, isRetryAfterRefresh: false, long: long, upload: upload)
+                    return try await rawPerformFull(retry, isRetryAfterRefresh: false, long: long, upload: upload)
                 }
                 switch await refreshAccessToken() {
                 case .token(let newToken):
                     var retry = req
                     retry.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
-                    return try await rawPerform(retry, isRetryAfterRefresh: true, long: long, upload: upload)
+                    return try await rawPerformFull(retry, isRetryAfterRefresh: true, long: long, upload: upload)
                 case .unavailable:
                     throw APIError.network
                 case .rejected:
@@ -1001,6 +1070,105 @@ extension API {
             if req.value(forHTTPHeaderField: "Authorization") == nil { throw APIError.guestNeedsLogin }
             throw APIError.unauthorized
         }
-        return (status, data)
+        return (status, data, (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"))
+    }
+}
+
+// MARK: - П-95: ETag / If-None-Match (карточка заведения и меню)
+
+/// Последний ответ 200 с ETag по ключу «адрес + запрос + токен»: на 304 тела нет — берём сохранённое.
+/// Только память (не диск): при перезапуске первый запрос идёт без If-None-Match.
+final class ETagMemo: @unchecked Sendable {
+    static let shared = ETagMemo()
+    private let lock = NSLock()
+    private var items: [String: (etag: String, body: Data)] = [:]
+    private var order: [String] = []
+    private let limit = 24
+
+    func get(_ key: String) -> (etag: String, body: Data)? {
+        lock.lock(); defer { lock.unlock() }
+        return items[key]
+    }
+
+    func put(_ key: String, etag: String, body: Data) {
+        lock.lock(); defer { lock.unlock() }
+        if items[key] == nil { order.append(key) }
+        items[key] = (etag, body)
+        while order.count > limit { items[order.removeFirst()] = nil }
+    }
+
+    func forget(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        items[key] = nil
+        order.removeAll { $0 == key }
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        items = [:]; order = []
+    }
+
+    /// Токен входит в ключ: гость и вошедший (разный is_favorite), разные аккаунты не смешиваются.
+    static func key(_ path: String, _ query: [String: String]) -> String {
+        let q = query.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+        return "\(TokenStore.access ?? "-")|\(path)?\(q)"
+    }
+}
+
+extension API {
+    /// GET с If-None-Match (карточка заведения `shops/{slug}` и меню `shops/{slug}/products`):
+    /// 304 = данные не изменились, берём сохранённое тело; 200 — запоминаем ETag. Любой другой исход
+    /// (нет ETag у старого сервера, ошибка, сбой разбора, нет сети) — обычный `get`: те же ошибки,
+    /// повторы и офлайн-кэш, что и раньше.
+    func getConditional<T: Decodable>(_ path: String, query: [String: String] = [:], fresh: Bool = false) async throws -> T {
+        let key = ETagMemo.key(path, query)
+        var headers: [String: String] = [:]
+        if let hit = ETagMemo.shared.get(key) { headers["If-None-Match"] = hit.etag }
+        let cacheGen = OfflineCache.shared.generation   // до очистки кэша (выход / смена города) ответ не пишем
+        do {
+            let r = try await rawConditional(path, query: query, headers: headers)
+            if r.status == 304, let hit = ETagMemo.shared.get(key), let v: T = decodeEnvelope(hit.body) { return v }
+            if r.status == 200, let v: T = decodeEnvelope(r.data) {
+                if let e = r.etag, !e.isEmpty { ETagMemo.shared.put(key, etag: e, body: r.data) }
+                // Офлайн-кэш витрины пополняется и этим путём (обычный get сюда уже не заходит).
+                if let req = try? makeRequest("GET", path, query: query), OfflineCache.isCacheable(req) {
+                    OfflineCache.shared.store(r.data, for: req, generation: cacheGen)
+                    OfflineCache.shared.markFresh()
+                }
+                return v
+            }
+            // 304 без сохранённого тела или разбор не удался — забываем ETag и идём обычным путём.
+            ETagMemo.shared.forget(key)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Нет сети / таймаут — сразу сохранённый ответ витрины, без второго запроса.
+            if let e = error as? APIError, e.isOfflineLike,
+               let req = try? makeRequest("GET", path, query: query),
+               let hit = OfflineCache.shared.read(for: req), let v: T = decodeEnvelope(hit.data) {
+                OfflineCache.shared.markStale(hit.at)
+                return v
+            }
+            // Вход / 5xx — решает обычный запрос (обновление токена, повторы).
+        }
+        return try await get(path, query: query, fresh: fresh)
+    }
+
+    /// Страница списка с If-None-Match (меню): как `page`, но с 304.
+    func pageConditional<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> Page<T> {
+        try await getConditional(path, query: query)
+    }
+
+    private func decodeEnvelope<T: Decodable>(_ data: Data) -> T? {
+        guard let env = try? decoder.decode(APIEnvelope<T>.self, from: data), env.success != false,
+              let payload = env.data else { return nil }
+        (payload as? PageMetaReceiving)?.receive(meta: env.meta)
+        return payload
+    }
+
+    private func rawConditional(_ path: String, query: [String: String], headers: [String: String]) async throws -> (status: Int, data: Data, etag: String?) {
+        var req = try makeRequest("GET", path, query: query)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        return try await rawPerformFull(req, isRetryAfterRefresh: false)
     }
 }

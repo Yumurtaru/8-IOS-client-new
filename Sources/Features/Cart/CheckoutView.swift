@@ -2279,10 +2279,36 @@ struct CheckoutView: View {
             errorText = t
             tableError = t
             if fulfillment == .dineIn { field = .table }
+        } else if code == "min_order" {
+            // П-92: меньше минимальной суммы (422 до скидок, 409 после скидок и баллов) — «Добавьте ещё на N ₽».
+            errorText = CheckoutReject.minOrderText(minOrder: api.minOrderDetail, cartTotal: cart.total) ?? errorText
+            pricesCheckedFor = nil
+            refreshPromo()
+        } else if code == "out_of_zone" {
+            // П-92: адрес вне зоны. Адрес не стираем: пересчёт покажет «вне зоны», выбор — за человеком.
+            errorText = "Адрес вне зоны доставки — выберите другой адрес или самовывоз"
+            Task { await quoteDelivery() }
+        } else if code == "address_required" {
+            errorText = "Выберите адрес доставки"
+            if addresses.isEmpty { showAddAddress = true }
+        } else if code == "payment_unavailable" || code == "method_unavailable" {
+            // П-92: способ оплаты / получения закрыли, пока экран был открыт — перечитываем карточку
+            // и снимаем выбор, который заведение больше не принимает.
+            let isPay = code == "payment_unavailable"
+            errorText = isPay ? "Этот способ оплаты сейчас недоступен — выберите другой"
+                              : "Этот способ получения сейчас недоступен — выберите другой"
+            if let slug = cart.shopSlug { Task { await reloadMethods(slug, payment: isPay) } }
+        } else if code == "preorder_invalid" {
+            // П-92: выбранное время не подходит — снимаем его, кнопка попросит выбрать другое.
+            preorderAt = nil
+            errorText = "Это время недоступно — выберите другое"
+            if let slug = cart.shopSlug { Task { await loadShop(slug) } }
         } else if status == 409 && (code == "items_unavailable" || (code == nil && api.idempotencyCode == nil)) {
             // checkout №4: «Часть товаров закончилась» (сейчас без кода, П-92 — items_unavailable).
             // Перезапускаем пересчёт и сверку строк: под позициями появится, что закончилось
             // («Осталось 2 порции», «Нет в наличии»), а не тот же отказ по кругу.
+            // П-92: product_ids / stock_left из details — «Осталось N» под этими позициями сразу.
+            if code == "items_unavailable" { markUnavailable(api) }
             pricesCheckedFor = nil
             refreshPromo()
         } else if code == "shop_closed" || (status == 422 && code == nil) {
@@ -2291,6 +2317,34 @@ struct CheckoutView: View {
             // («Оформить предзаказ», выбор времени).
             if let slug = cart.shopSlug { Task { await loadShop(slug) } }
         }
+    }
+
+    /// П-92: перечитать карточку заведения и сменить выбор, который оно больше не принимает.
+    private func reloadMethods(_ slug: String, payment isPay: Bool) async {
+        let rejectedPayment = payment
+        let rejectedFulfillment = fulfillment
+        await loadShop(slug)
+        await MainActor.run {
+            applyShopMethods()
+            // Сервер мог отказать, хотя карточка ещё показывает способ: меняем, только если выбор всё ещё прежний.
+            if isPay {
+                if payment == rejectedPayment, let other = allowedPayments.first(where: { $0 != rejectedPayment }) { payment = other }
+            } else if fulfillment == rejectedFulfillment, let other = allowedFulfillment.first(where: { $0 != rejectedFulfillment }) {
+                fulfillment = other
+            }
+        }
+    }
+
+    /// П-92: items_unavailable — «Осталось N» / «Нет в наличии» под позициями из details.product_ids.
+    private func markUnavailable(_ api: APIError) {
+        let ids = Set(api.productIdsDetail)
+        guard !ids.isEmpty else { return }
+        let left = api.stockLeftDetail
+        var issues: [String: String] = [:]
+        for line in cart.lines where ids.contains(line.productId) {
+            issues[line.key] = CheckoutReject.stockText(left[line.productId])
+        }
+        if !issues.isEmpty { lineIssues = issues }
     }
 
     /// AT-3: исход неизвестен — сервер мог создать заказ, но ответ не дошёл.

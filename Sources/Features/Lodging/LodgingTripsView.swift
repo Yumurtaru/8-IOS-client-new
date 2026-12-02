@@ -211,16 +211,15 @@ struct LodgingTripsView: View {
         .confirmationDialog(
             "Отменить бронь?",
             isPresented: Binding(get: { toCancel != nil }, set: { if !$0 { toCancel = nil } }),
-            titleVisibility: .visible
-        ) {
+            titleVisibility: .visible,
+            presenting: toCancel
+        ) { t in
             Button("Отменить бронь", role: .destructive) {
-                if let t = toCancel {
-                    toCancel = nil
-                    Task { await vm.cancel(t) }
-                }
+                toCancel = nil
+                Task { await vm.cancel(t) }
             }
             Button("Оставить", role: .cancel) { toCancel = nil }
-        } message: {
+        } message: { _ in
             Text(cancelWarning)
         }
         .alert(vm.message ?? "", isPresented: Binding(

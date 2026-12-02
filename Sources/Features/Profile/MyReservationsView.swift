@@ -137,15 +137,12 @@ struct MyReservationsView: View {
         .refreshable { await load(full: true) }
         .confirmationDialog("Отменить бронь?",
                             isPresented: Binding(get: { askCancel != nil }, set: { if !$0 { askCancel = nil } }),
-                            titleVisibility: .visible) {
-            Button("Отменить бронь", role: .destructive) {
-                if let r = askCancel { Task { await cancel(r) } }
-            }
+                            titleVisibility: .visible, presenting: askCancel) { r in
+            // presenting: к моменту нажатия isPresented уже опущен и askCancel == nil — бронь берём из замыкания.
+            Button("Отменить бронь", role: .destructive) { Task { await cancel(r) } }
             Button("Не отменять", role: .cancel) {}
-        } message: {
-            if let r = askCancel {
-                Text(cancelMessage(r))
-            }
+        } message: { r in
+            Text(cancelMessage(r))
         }
     }
 

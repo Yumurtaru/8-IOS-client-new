@@ -115,8 +115,16 @@ struct APIErr: Decodable {
             self.message = try? c.decode(String.self, forKey: .message)
             // П-84: details с числами и флагами (mine: true, purchase_id: 5, retry_after: 600) раньше
             // отбрасывались целиком; теперь скаляры приводятся к строкам, прочее пропускается.
-            self.details = (try? c.decode([String: String].self, forKey: .details))
+            var det = (try? c.decode([String: String].self, forKey: .details))
                 ?? (try? c.decode([String: APIDetailScalar].self, forKey: .details)).map { d in d.compactMapValues { $0.text } }
+            // П-92/П-94: массив чисел (product_ids) и объекты stock_left / list — отдельными ключами
+            // (`product_ids` = «1,2», `stock_left.<id>` = «3», `list_json`); у старого сервера их нет.
+            if let all = try? c.decode([String: APIDetailAny].self, forKey: .details) {
+                var d = det ?? [:]
+                for (k, v) in all { v.flatten(key: k, into: &d) }
+                if !d.isEmpty { det = d }
+            }
+            self.details = det
             self.code = try? c.decode(String.self, forKey: .code)
             self.need = try? c.decode(String.self, forKey: .need)
             self.suggestion = try? c.decode(String.self, forKey: .suggestion)
@@ -141,6 +149,75 @@ struct APIDetailScalar: Decodable {
         else if let i = try? c.decode(Int.self) { text = String(i) }
         else if let d = try? c.decode(Double.self) { text = d.isFinite ? String(d) : nil }
         else { text = nil }
+    }
+}
+
+/// Значение details любой формы: нужно для массива чисел и объектов stock_left / list.
+/// Ключи уже переведены декодером из snake_case в camelCase (stock_left -> stockLeft).
+indirect enum APIDetailAny: Decodable {
+    case str(String)
+    case int(Int)
+    case dbl(Double)
+    case bool(Bool)
+    case arr([APIDetailAny])
+    case obj([String: APIDetailAny])
+    case null
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let s = try? c.decode(String.self) { self = .str(s) }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let i = try? c.decode(Int.self) { self = .int(i) }
+        else if let d = try? c.decode(Double.self) { self = .dbl(d) }
+        else if let a = try? c.decode([APIDetailAny].self) { self = .arr(a) }
+        else if let o = try? c.decode([String: APIDetailAny].self) { self = .obj(o) }
+        else { self = .null }
+    }
+    /// Кладёт в плоский словарь только то, что скаляры не покрывают.
+    func flatten(key: String, into d: inout [String: String]) {
+        switch self {
+        case .arr(let a):
+            let ids = a.compactMap { v -> String? in
+                if case .int(let i) = v { return String(i) }
+                return nil
+            }
+            if !ids.isEmpty, ids.count == a.count { d[key] = ids.joined(separator: ",") }
+        case .obj(let o):
+            let low = key.lowercased().replacingOccurrences(of: "_", with: "")
+            guard low == "stockleft" || low == "list" else { return }
+            for (sub, v) in o {
+                if let s = v.scalarText { d[key + "." + sub] = s }
+            }
+            if low == "list", let data = try? JSONSerialization.data(withJSONObject: Self.plain(o)),
+               let s = String(data: data, encoding: .utf8) { d[key + "_json"] = s }
+        default:
+            break
+        }
+    }
+    private var scalarText: String? {
+        switch self {
+        case .str(let s): return s
+        case .int(let i): return String(i)
+        case .dbl(let x): return x.isFinite ? String(x) : nil
+        case .bool(let b): return b ? "true" : "false"
+        default: return nil
+        }
+    }
+    private var anyValue: Any {
+        switch self {
+        case .str(let s): return s
+        case .int(let i): return i
+        case .dbl(let x): return x.isFinite ? x : 0
+        case .bool(let b): return b
+        case .arr(let a): return a.map { $0.anyValue }
+        case .obj(let o): return Self.plain(o)
+        case .null: return NSNull()
+        }
+    }
+    private static func plain(_ o: [String: APIDetailAny]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (k, v) in o { out[k] = v.anyValue }
+        return out
     }
 }
 
@@ -326,7 +403,17 @@ struct OrgLicense: Codable {
     let url: String?
 }
 
+/// П-95: GET api/v1/favorites/ids (Bearer) → {shop_ids:[int], product_ids:[int]}; гостю 401.
+struct FavoriteIdsResponse: Decodable {
+    var shopIds: [Int]?
+    var productIds: [Int]?
+}
+
 struct ShopDetail: Codable, Identifiable {
+    /// П-95: заведение в избранном у этого пользователя (гостю false). Нет поля (старый сервер) — nil.
+    @LenientBool var isFavorite: Bool?
+    /// П-94: у организации есть частное жильё — адрес без дома, точка сдвинута (круг вместо метки). Нет ключа — nil.
+    @LenientBool var addressApprox: Bool?
     let id: Int; let slug: String?; let name: String?; let logo: String?; let cover: String?; let banner: String?
     // Режим организации: "service" = запись на услуги, иначе магазин/меню (аддитивно, как на Android).
     let mode: String?
@@ -528,6 +615,10 @@ struct ProductDetail: Codable, Identifiable {
     @LenientTags var allergens: [String]?
     /// Слаг товара (`p.*`) — для ссылки «Поделиться» `/shop/<shop_slug>/product/<slug>`. Нет — nil.
     var slug: String?
+    /// П-94: продавец поставил приём заказов на паузу (заказ сервер отклонит). Нет поля — nil = не пауза.
+    @LenientBool var shopPaused: Bool?
+    /// П-94: заведение открыто по часам города (паузу не учитывает). Нет поля — nil = не знаем, не пугаем.
+    @LenientBool var shopIsOpen: Bool?
 }
 struct ModifierGroup: Codable, Identifiable {
     let id: Int; let name: String?; let type: String?; @LenientBool var isRequired: Bool?
