@@ -4,6 +4,11 @@ import SwiftUI
 // Входы: Профиль → «Подарки» (только при features.gifts); push type=gift; плашка «Подвешено» на странице заведения;
 // блок «Подвешено в городе» на Главной. Подарок покупают только на кассе — онлайн-оплаты в приложении нет.
 
+extension Notification.Name {
+    /// Круг Д: push type=gift при открытом приложении (object — gift_id или nil).
+    static let ymGiftPushed = Notification.Name("ym.giftPushed")
+}
+
 enum GiftText {
     /// «5», «0,3» — без «.0» у целых.
     static func qty(_ q: Double) -> String { CityJSON.qtyText(q) }
@@ -40,6 +45,9 @@ enum GiftText {
         default: return YMColor.accent
         }
     }
+
+    /// Круг Д (gifts №8): сервер узнаёт дарителя по карте клиента, показанной на кассе.
+    static let sentEmpty = "Чтобы подарок появился здесь, покажите кассиру свою карту клиента Yumurta (в Профиле)"
 
     static func remainder(_ g: GiftItem) -> String {
         "Осталось \(qty(g.qtyLeft)) из \(qty(g.qtyTotal))"
@@ -104,7 +112,7 @@ struct GiftsListView: View {
                 .padding(.top, YMSpace.lg)
         } else if let l = current {
             if l.isEmpty {
-                Text("Подарок можно купить на кассе любого заведения Yumurta: скажите кассиру номер друга")
+                Text(tab == .sent ? GiftText.sentEmpty : "Подарок можно купить на кассе любого заведения Yumurta: скажите кассиру номер друга")
                     .font(YMFont.body).foregroundStyle(YMColor.muted)
                     .padding(.top, YMSpace.lg)
             } else {
@@ -204,6 +212,11 @@ struct GiftDetailView: View {
         .refreshable { await load() }
         .onAppear { onScreen = true; syncBrightness() }
         .onDisappear { onScreen = false; restoreBrightness() }
+        // Круг Д (gifts №4): push по подарку (выдан / возвращён) — открытый QR перечитывается сразу.
+        .onReceive(NotificationCenter.default.publisher(for: .ymGiftPushed)) { n in
+            if let id = n.object as? Int, id != giftId { return }
+            Task { await load() }
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 if onScreen { syncBrightness() }

@@ -124,6 +124,8 @@ struct CartValidateBody: Encodable {
 struct CartValidateMod: Decodable {
     @LenientInt var id: Int?
     @LenientDouble var price: Double?
+    /// Круг Д: название добавки (сервер шлёт в modifiers[].name). Нет — nil.
+    @LenientText var name: String?
 }
 struct CartValidateLine: Decodable {
     @LenientInt var row: Int?
@@ -146,6 +148,8 @@ struct CartValidateLine: Decodable {
     @LenientBool var outOfStock: Bool?
     /// Название обязательной группы добавок, где выбор не сделан (сервер: mods_missing). Нет — nil.
     @LenientText var modsMissing: String?
+    /// Круг Д: сервер убрал часть добавок строки (удалена/на стопе/отвязана/лимит группы). Нет — nil.
+    @LenientBool var modsLimited: Bool?
 }
 struct CartValidateResult: Decodable {
     let items: [CartValidateLine]?

@@ -40,6 +40,7 @@ struct RootTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            SessionExpiredHost()
             if !net.online {
                 Text("Нет подключения к интернету")
                     .font(YMFont.styled(.caption, .semibold))

@@ -2354,8 +2354,17 @@ struct CheckoutView: View {
                 var need: [String] = []
                 // checkout №4 (паритет с Android portions_left): пометка под самой позицией.
                 var issues: [String: String] = [:]
+                // Круг Д (catalog №2): удалённый продавцом товар сервер в ответ не кладёт — называем его сами.
+                var layered = false
+                if let allRows = v?.items { layered = CartModsDrop.layered(allRows) }
                 for (i, line) in sent.enumerated() {
-                    guard let row = v?.items?.first(where: { $0.row == i && $0.productId == line.productId }) else { continue }
+                    guard let row = v?.items?.first(where: { $0.row == i && $0.productId == line.productId }) else {
+                        if layered {
+                            gone.append(line.name)
+                            issues[line.key] = "Товар больше не продаётся — уберите из заказа в корзине"
+                        }
+                        continue
+                    }
                     if let t = CheckoutLineIssue.text(available: row.available, portionsLeft: row.portionsLeft) {
                         issues[line.key] = t
                     }
@@ -2364,7 +2373,14 @@ struct CheckoutView: View {
                     if let mm = row.modsMissing, !mm.isEmpty { need.append("«\(mm)» для «\(line.name)»") }
                     // Набор добавок сервер урезал — цену такой строки не подменяем.
                     let mods = Set((row.modifiers ?? []).compactMap { $0.id })
-                    guard mods == Set(line.modifierIds) else { cut.append(line.name); continue }
+                    guard mods == Set(line.modifierIds) else {
+                        cut.append(line.name)
+                        // Круг Д (catalog №1): называем добавку и куда идти (в корзине — «Убрать добавку»).
+                        if let dn = CartModsDrop.note(line: line, row: row), case .modsGone(let msg, _, _, _) = dn {
+                            issues[line.key] = "\(msg) — откройте корзину и нажмите «Убрать добавку»"
+                        }
+                        continue
+                    }
                     guard let lp = row.linePrice else { continue }
                     prices[line.key] = ServerLinePrice(unit: lp, retail: row.retailLinePrice, wholesale: row.wholesale)
                 }

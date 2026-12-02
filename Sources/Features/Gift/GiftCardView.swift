@@ -23,6 +23,8 @@ struct GiftCardView: View {
     @ObservedObject private var session = Session.shared
     @State private var activating = false
     @State private var activateResult: (text: String, ok: Bool)?
+    /// Круг Д (gifts №2): сертификаты, привязанные к аккаунту (GET api/profile/bonuses → gift_cards).
+    @State private var myCards: [GiftMyCard] = []
 
     private var canCheck: Bool {
         code.trimmingCharacters(in: .whitespaces).count >= 4 && !loading
@@ -33,6 +35,7 @@ struct GiftCardView: View {
             VStack(spacing: YMSpace.lg) {
                 heroCard
                 inputSection
+                if session.isLoggedIn && !myCards.isEmpty { myCardsBlock }
 
                 if loading {
                     loadingBlock
@@ -49,6 +52,51 @@ struct GiftCardView: View {
         .background(YMColor.bg.ignoresSafeArea())
         .navigationTitle("Подарочная карта")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: session.isLoggedIn) { await loadMyCards() }
+    }
+
+    // MARK: - Мои сертификаты (привязанные к аккаунту)
+
+    private var myCardsBlock: some View {
+        VStack(alignment: .leading, spacing: YMSpace.sm) {
+            Text("Мои сертификаты").font(YMFont.title3).foregroundStyle(YMColor.text)
+            ForEach(myCards) { c in myCardRow(c) }
+            Text("Код нужен кассиру — нажмите на карту, чтобы проверить её.")
+                .font(YMFont.caption).foregroundStyle(YMColor.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func myCardRow(_ c: GiftMyCard) -> some View {
+        let left = Money.format(Money.dec(c.balance))
+        let until: String = (c.expiresAt ?? "").isEmpty ? "бессрочно" : "до \(DateFmt.short(c.expiresAt ?? ""))"
+        return Button {
+            Haptics.light()
+            code = c.code ?? ""
+            check()
+        } label: {
+            HStack(spacing: YMSpace.md) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(c.code ?? "").font(YMFont.headline).foregroundStyle(YMColor.text)
+                    Text("Остаток \(left) · \(until)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right").ymIcon(13, weight: .semibold).foregroundStyle(YMColor.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(YMSpace.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Сертификат \(c.code ?? ""), остаток \(left), \(until)")
+    }
+
+    private func loadMyCards() async {
+        guard session.isLoggedIn else { myCards = []; return }
+        let r: GiftBonusesReply? = try? await API.shared.get("api/profile/bonuses")
+        if let r = r { myCards = (r.giftCards ?? []).filter { !($0.code ?? "").isEmpty } }
     }
 
     // MARK: - Hero (золотой градиент)
@@ -79,7 +127,7 @@ struct GiftCardView: View {
     private var inputSection: some View {
         VStack(alignment: .leading, spacing: YMSpace.sm) {
             Text("Код карты").font(YMFont.title3).foregroundStyle(YMColor.text)
-            TextField("Например, GIFT-XXXX-XXXX", text: $code)
+            TextField("Например, GC-1A2B3C4D", text: $code)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -265,7 +313,8 @@ struct GiftCardView: View {
                                                                     body: ["code": input])
                 if code.trimmingCharacters(in: .whitespaces) == input {
                     Haptics.success()
-                    activateResult = ("Карта привязана к вашему аккаунту", true)
+                    activateResult = ("Карта привязана к вашему аккаунту. Она сохранена здесь, в «Мои сертификаты»", true)
+                    await loadMyCards()
                 }
             } catch is CancellationError {
             } catch {
@@ -298,6 +347,18 @@ struct GiftCardView: View {
         default:                                             return r
         }
     }
+}
+
+/// Круг Д: привязанный сертификат из GET api/profile/bonuses → gift_cards (деньги — Decimal, сервер шлёт строками).
+struct GiftMyCard: Codable, Hashable, Identifiable {
+    let code: String?
+    @LenientDecimal var balance: Decimal?
+    let expiresAt: String?
+    let status: String?
+    var id: String { code ?? "" }
+}
+struct GiftBonusesReply: Decodable {
+    @LossyList var giftCards: [GiftMyCard]?
 }
 
 /// П-27.12: ответ привязки карты — {balance, amount}; поля экрану не нужны,

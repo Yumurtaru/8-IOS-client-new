@@ -112,8 +112,13 @@ struct CartView: View {
         var prices: [String: ServerLinePrice] = [:]
         // Порции: сколько товара уже заняли строки выше (как считает сервер).
         var taken: [Int: Double] = [:]
+        let layered = CartModsDrop.layered(rows)
         for (i, line) in sent.enumerated() {
-            guard let row = rows.first(where: { $0.row == i && $0.productId == line.productId }) else { continue }
+            guard let row = rows.first(where: { $0.row == i && $0.productId == line.productId }) else {
+                // Круг Д (catalog №2): сервер строку не вернул — товар удалён продавцом.
+                if layered { notes[line.key] = .removed; caps[line.key] = 0 }
+                continue
+            }
             if row.available == true {
                 taken[line.productId, default: 0] += line.qty
                 // Строка больше потолка прошла — остаток вырос, потолок «+» снимаем.
@@ -123,6 +128,8 @@ struct CartView: View {
                 if mods == Set(line.modifierIds), let lp = row.linePrice {
                     prices[line.key] = ServerLinePrice(unit: lp, retail: row.retailLinePrice, wholesale: row.wholesale)
                 }
+                // Круг Д (catalog №1): добавку убрал продавец — пометка и «Убрать добавку».
+                if let dn = CartModsDrop.note(line: line, row: row) { notes[line.key] = dn }
                 continue
             }
             var left: Double? = row.stockLeft
@@ -153,7 +160,7 @@ struct CartView: View {
 
     /// «+» гаснет, когда следующий шаг больше остатка магазина (или позиции нет совсем).
     private func plusEnabled(_ line: CartLine) -> Bool {
-        if stockNotes[line.key] == .gone { return false }
+        if stockNotes[line.key] == .gone || stockNotes[line.key] == .removed { return false }
         guard let cap = stockCaps[line.key] else { return true }
         return line.qty + line.step <= cap + 0.0005
     }
@@ -161,6 +168,15 @@ struct CartView: View {
     private func keepLine(_ key: String, _ q: Double) {
         cart.setQty(key, q)
         stockNotes[key] = nil
+    }
+
+    /// Круг Д: «Убрать добавку» — строка пересобирается без недоступных добавок, цена — по ответу сервера.
+    private func dropMods(_ key: String) {
+        guard let n = stockNotes[key], case .modsGone(_, let ids, let label, let price) = n else { return }
+        if cart.replaceModifiers(key, keepIds: ids, keepLabel: label, price: price) {
+            stockNotes[key] = nil
+            stockCaps[key] = nil
+        }
     }
 
     private func removeLine(_ key: String) {
@@ -666,14 +682,16 @@ struct CartView: View {
                           note: stockNotes[key],
                           plusEnabled: plusEnabled(line),
                           onRemove: { removeLine(key) },
-                          onKeep: { q in keepLine(key, q) })
+                          onKeep: { q in keepLine(key, q) },
+                          onDropMods: { dropMods(key) })
     }
 
     /// Строка старого вида корзины — с той же сверкой, что новый вид.
     private func oldLine(_ line: CartLine) -> some View {
         let key = line.key
         return CartRow(line: line, note: stockNotes[key], plusEnabled: plusEnabled(line),
-                       onRemove: { removeLine(key) }, onKeep: { q in keepLine(key, q) })
+                       onRemove: { removeLine(key) }, onKeep: { q in keepLine(key, q) },
+                       onDropMods: { dropMods(key) })
     }
 
     /// «Цены обновились…» после сверки с магазином.
@@ -731,6 +749,7 @@ private struct CartRow: View {
     var plusEnabled: Bool = true
     var onRemove: () -> Void = {}
     var onKeep: (Double) -> Void = { _ in }
+    var onDropMods: () -> Void = {}
     @ObservedObject private var cart = Cart.shared
 
     // Как Cart.total и сервер: строка округляется до копейки отдельно,
@@ -743,7 +762,7 @@ private struct CartRow: View {
             mainRow
             if let n = note {
                 CartV2StockNoteRow(note: n, line: line, locked: cart.pendingOrder != nil,
-                                   onRemove: onRemove, onKeep: onKeep)
+                                   onRemove: onRemove, onKeep: onKeep, onDropMods: onDropMods)
             }
         }
     }

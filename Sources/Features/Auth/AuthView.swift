@@ -81,6 +81,7 @@ enum AuthLastUser {
             SearchHistoryStore.clear()
             CityFindHistory.clear()
             RecentStore.clear()
+            OrderChatDraft.clearAll()
             // Черновик оформления (комментарий, стол, промокод) прежнего
             // человека не должен достаться новому.
             CheckoutDraft.clear()

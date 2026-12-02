@@ -137,12 +137,14 @@ struct CartV2Line: View {
     var plusEnabled: Bool = true
     var onRemove: () -> Void = {}
     var onKeep: (Double) -> Void = { _ in }
+    /// Круг Д: «Убрать добавку» (продавец убрал добавку строки).
+    var onDropMods: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             mainRow
             if let n = note {
-                CartV2StockNoteRow(note: n, line: line, locked: locked, onRemove: onRemove, onKeep: onKeep)
+                CartV2StockNoteRow(note: n, line: line, locked: locked, onRemove: onRemove, onKeep: onKeep, onDropMods: onDropMods)
             }
         }
         .padding(YMForm.cardPadding)
@@ -195,6 +197,54 @@ enum CartV2StockNote: Equatable {
     case gone
     /// Есть меньше, чем в строке: остаток `left`, по шагу строки можно оставить `keep`.
     case short(left: Double, keep: Double)
+    /// Круг Д: товар удалён продавцом (сервер не вернул строку) — «Товар больше не продаётся» и «Убрать».
+    case removed
+    /// Круг Д: продавец убрал добавку (message — «Добавка «Сыр» больше недоступна»). «Убрать добавку»
+    /// пересобирает строку с keepIds / keepLabel и ценой сервера.
+    case modsGone(message: String, keepIds: [Int], keepLabel: String, price: ServerLinePrice?)
+}
+
+/// Круг Д (catalog №1-2): что сервер сделал со строками корзины, чего клиент сам не видит.
+enum CartModsDrop {
+    /// Ответ cart/validate разложен по номеру строки: если строки запроса в нём нет, товар удалён
+    /// (cartRecompute его пропускает). Пустой items при непустой корзине — тоже «все пропали».
+    static func layered(_ rows: [CartValidateLine]) -> Bool {
+        rows.allSatisfy { $0.row != nil }
+    }
+
+    /// Строка доступна, но сервер оставил только часть добавок (удалена/выключена/на стопе/отвязана).
+    static func note(line: CartLine, row: CartValidateLine) -> CartV2StockNote? {
+        let have = Set(line.modifierIds)
+        let serverMods: [CartValidateMod] = row.modifiers ?? []
+        let kept = Set(serverMods.compactMap { $0.id })
+        guard !have.isEmpty, kept != have, kept.isSubset(of: have) else { return nil }
+        let keepIds = line.modifierIds.filter { kept.contains($0) }
+        let lostIds = line.modifierIds.filter { !kept.contains($0) }
+        // Имена оставленных — от сервера; пропавшие = прежние имена из подписи строки минус оставленные
+        // (порядок modifierIds с порядком подписи не связан, по индексу нельзя).
+        let keepNames: [String] = serverMods.compactMap { m in
+            guard let id = m.id, kept.contains(id), let n = m.name, !n.isEmpty else { return nil }
+            return n
+        }
+        let keepLabel = keepNames.joined(separator: ", ")
+        let oldNames: [String] = line.modsLabel.isEmpty ? [] : line.modsLabel.components(separatedBy: ", ")
+        var rest = oldNames
+        for n in keepNames { if let i = rest.firstIndex(of: n) { rest.remove(at: i) } }
+        let unique = Set(oldNames).count == oldNames.count
+        let lost: [String] = (unique && keepNames.count == keepIds.count && rest.count == lostIds.count)
+            ? rest.map { "«\($0)»" } : []
+        var message = "Часть добавок больше недоступна"
+        if lost.count == lostIds.count, lost.count == 1 {
+            message = "Добавка \(lost[0]) больше недоступна"
+        } else if lost.count == lostIds.count, lost.count > 1 {
+            message = "Добавки \(lost.joined(separator: ", ")) больше недоступны"
+        }
+        var price: ServerLinePrice? = nil
+        if let lp = row.linePrice {
+            price = ServerLinePrice(unit: lp, retail: row.retailLinePrice, wholesale: row.wholesale)
+        }
+        return .modsGone(message: message, keepIds: keepIds, keepLabel: keepLabel, price: price)
+    }
 }
 
 /// Подпись «Нет в наличии / Осталось N» и кнопка «Убрать / Оставить N» под строкой корзины
@@ -205,17 +255,22 @@ struct CartV2StockNoteRow: View {
     let locked: Bool
     var onRemove: () -> Void
     var onKeep: (Double) -> Void
+    var onDropMods: () -> Void = {}
 
     private var text: String {
         switch note {
         case .gone: return "Нет в наличии"
         case .short(let left, _): return "Осталось \(fmtQty(left, line.unit))"
+        case .removed: return "Товар больше не продаётся"
+        case .modsGone(let message, _, _, _): return message
         }
     }
     private var buttonText: String {
         switch note {
         case .gone: return "Убрать"
         case .short(_, let keep): return "Оставить \(fmtQty(keep, line.unit))"
+        case .removed: return "Убрать"
+        case .modsGone: return "Убрать добавку"
         }
     }
 
@@ -252,6 +307,8 @@ struct CartV2StockNoteRow: View {
         switch note {
         case .gone: onRemove()
         case .short(_, let keep): onKeep(keep)
+        case .removed: onRemove()
+        case .modsGone: onDropMods()
         }
     }
 }

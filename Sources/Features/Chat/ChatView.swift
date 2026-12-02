@@ -113,6 +113,10 @@ private struct ChatListScreen: View {
             // Гость: обновление жестом слало запрос без входа (401).
             .refreshable { if session.isLoggedIn { await vm.load() } }
             .task { if session.isLoggedIn { await vm.firstLoad() } }
+            // Круг Д: пришёл push по заказу (в том числе сообщение чата) — строка и счётчик обновляются сразу.
+            .onReceive(NotificationCenter.default.publisher(for: .ymOrderPushed)) { _ in
+                if session.isLoggedIn { Task { await vm.load() } }
+            }
             // Вошли прямо отсюда — список грузим сразу, а не после переоткрытия.
             .onChange(of: session.isLoggedIn) { logged in
                 if logged { Task { await vm.firstLoad() } }
@@ -505,6 +509,8 @@ private struct ChatThreadScreen: View {
     init(orderId: Int) {
         self.orderId = orderId
         _vm = StateObject(wrappedValue: ChatThreadViewModel(orderId: orderId))
+        // Круг Д: черновик прошлого захода (по заказу и пользователю, до суток).
+        _draft = State(initialValue: OrderChatDraft.load(orderId))
     }
 
     var body: some View {
@@ -548,6 +554,7 @@ private struct ChatThreadScreen: View {
         // Пока сообщение в пути, поле уже пустое — без `vm.sending` шторку можно
         // было смахнуть, и при ошибке текст возвращался в закрытый экран.
         .interactiveDismissDisabled(!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.sending)
+        .onChange(of: draft) { text in OrderChatDraft.save(orderId, text) }
         // Свернули приложение — опрос не нужен; вернулись — сразу дозапрашиваем
         // новые сообщения, а не ждём до 6 с следующего тика.
         .onChange(of: scenePhase) { phase in

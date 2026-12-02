@@ -477,7 +477,11 @@ struct ParcelDetailView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Курьер · " + c.name).font(YMFont.headline).foregroundStyle(YMColor.text)
                     if !c.car.isEmpty { Text(c.car).font(YMFont.caption).foregroundStyle(YMColor.muted) }
-                    if let eta = c.etaMinutes, eta > 0, p.isLive {
+                    if p.status == "accepted", let at = p.arrivedAt, !ParcelFmt.time(at).isEmpty {
+                        // Круг Д: курьер нажал «Я на месте» — вместо «≈ N мин до вас».
+                        Text("Курьер на месте с \(ParcelFmt.time(at)) — выйдите к нему")
+                            .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                    } else if let eta = c.etaMinutes, eta > 0, p.isLive {
                         Text("≈ \(eta) мин " + (p.status == "picked" ? "до получателя" : "до вас"))
                             .font(YMFont.subhead).foregroundStyle(YMColor.accent)
                     }

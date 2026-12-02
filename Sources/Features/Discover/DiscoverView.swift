@@ -373,7 +373,10 @@ private struct SearchSection: View {
         // Экран поиска живёт всю сессию: историю и «недавно смотрели» читаем
         // при каждом появлении, иначе они не обновлялись (и после смены
         // аккаунта показывали чужие).
-        .onAppear { history = SearchHistoryStore.load(); recent = RecentStore.load() }
+        .onAppear {
+            history = SearchHistoryStore.load(); recent = RecentStore.load()
+            Task { await refreshRecent() }
+        }
         // Тот же запрос без пробелов по краям — новый поиск не нужен (после
         // ошибки — ищем снова, как раньше).
         // Новый текст запроса — категория сбрасывается (фасеты прежнего запроса не годятся).
@@ -578,9 +581,12 @@ private struct SearchSection: View {
                                 .frame(width: 44, height: 44)
                             Text(r.name).font(YMFont.body).foregroundStyle(YMColor.text).lineLimit(1)
                             Spacer(minLength: 8)
-                            Text(Money.format(Money.parse(r.price)))
-                                .font(.custom(YMFont.golosName(.semibold), fixedSize: 13))
-                                .foregroundStyle(YMColor.muted)
+                            // Круг Д: старую цену не выдаём за текущую — показываем только свежую.
+                            if RecentStore.priceIsFresh(r) {
+                                Text(Money.format(Money.parse(r.price)))
+                                    .font(.custom(YMFont.golosName(.semibold), fixedSize: 13))
+                                    .foregroundStyle(YMColor.muted)
+                            }
                         }
                         .padding(.horizontal, YMSpace.xl)
                         .padding(.vertical, 8)
@@ -917,6 +923,12 @@ private struct SearchSection: View {
         if Task.isCancelled || query != trimmed { return }
         serverSuggest = r.suggestions
         serverTargets = r.targets
+    }
+
+    /// Круг Д (catalog №5): «Недавно смотрели» — свежие цены; удалённый товар (404) уходит из списка.
+    private func refreshRecent() async {
+        await RecentStore.refreshStale()
+        await MainActor.run { recent = RecentStore.load() }
     }
 
     /// «Популярное» при пустом поле: q не передаём — сервер отдаёт только списки запросов.

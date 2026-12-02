@@ -124,6 +124,7 @@ final class OrgViewModel: ObservableObject {
             self.error = error.localizedDescription
         }
         loading = false
+        lastLoaded = Date()
         // Категории товаров магазина: отдельный запрос по shopId (паритет с Android
         // Repo.categories(shopId)). GET api/v1/categories?shop_id=<id> -> [Category].
         // Нужны для меню-табов и фильтра filteredProducts (product.categoryId == cat.id).
@@ -147,6 +148,37 @@ final class OrgViewModel: ObservableObject {
         Task { @MainActor in await loadFavState() }
         // Отзывы — в фоне, не задерживая показ карточки.
         Task { @MainActor in await loadReviews() }
+    }
+
+    /// Круг Д (catalog №3): когда меню и карточку последний раз читали (для тихого обновления при возврате).
+    private var lastLoaded = Date()
+
+    /// «Потянуть, чтобы обновить» и возврат из фона: тихо перечитываем карточку и меню — без экрана
+    /// загрузки и сброса прокрутки. force=false — не чаще раза в 60 с. Сбой сети ничего не стирает.
+    func refresh(force: Bool) async {
+        guard detail != nil, !loading, !slug.isEmpty else { return }
+        if !force, Date().timeIntervalSince(lastLoaded) < 60 { return }
+        lastLoaded = Date()
+        let fresh: ShopDetail? = try? await API.shared.get("api/v1/shops/\(slug)", fresh: true)
+        let first: (items: [Product], hasMore: Bool)? = try? await fetchShopMenu(slug: slug, pages: 1...1)
+        if let fresh = fresh { detail = fresh }
+        guard let first = first else { return }
+        let firstIds = Set(first.items.map(\.id))
+        productsError = nil
+        if first.hasMore {
+            // Хвост меню (стр. 2+) ещё не перечитан: прежний хвост остаётся, пока не придёт новый.
+            products = first.items + products.filter { !firstIds.contains($0.id) }
+            let s = slug
+            menuTask?.cancel()
+            menuTask = Task { @MainActor [weak self] in
+                let rest: (items: [Product], hasMore: Bool)? = try? await fetchShopMenu(slug: s, pages: 2...20)
+                // Не удалось — меню не урезаем.
+                guard !Task.isCancelled, let self, let rest else { return }
+                self.products = first.items + rest.items.filter { !firstIds.contains($0.id) }
+            }
+        } else {
+            products = first.items
+        }
     }
 
     /// «Повторить» под меню, когда карточка загрузилась, а меню — нет.
@@ -272,6 +304,7 @@ struct OrgView: View {
     @StateObject private var vm: OrgViewModel
     @StateObject private var cart = Cart.shared
     @EnvironmentObject private var coord: NavCoordinator
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
@@ -300,7 +333,9 @@ struct OrgView: View {
         quickTask = Task { @MainActor in
             let needs = await QuickAdd.needsCard(p)
             if Task.isCancelled { quickBusy = nil; return }
-            if needs == false, let d = await QuickAdd.detail(p.id), !QuickAdd.isWeighed(detail: d) {
+            // Круг Д: свежая карточка могла уйти на стоп / закончиться / категория выключена — тогда карточка товара.
+            if needs == false, let d = await QuickAdd.detail(p.id), !QuickAdd.isWeighed(detail: d),
+               d.stopped != true, d.outOfStock != true, d.categoryOff != true {
                 if Task.isCancelled { quickBusy = nil; return }
                 addQuick(d)
             } else { openProduct(p.id) }
@@ -386,6 +421,7 @@ struct OrgView: View {
                 errorState(e)
             } else {
                 content
+                    .refreshable { await vm.refresh(force: true) }
                 // Закреплённая лента разделов (появляется, когда своя ушла под верхние кнопки).
                 pinnedTabsBar
                 // Липкая корзина + чат-FAB поверх контента.
@@ -406,6 +442,10 @@ struct OrgView: View {
         )
         .onDisappear { quickTask?.cancel(); quickTask = nil; quickBusy = nil }
         .task { if vm.detail == nil { await vm.load() } }
+        // Круг Д (catalog №3): вернулись из фона — тихо перечитать меню (не чаще раза в 60 с).
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { Task { await vm.refresh(force: false) } }
+        }
         // Внутренние переходы флоу (организация → товар / услуга).
         // ОДИН navigationDestination на экран. Раньше их было два подряд —
         // SwiftUI оставляет в силе только один, а второй перестаёт закрываться

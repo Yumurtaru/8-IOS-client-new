@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if (info["type"] as? String) == "pool_account" { NotificationCenter.default.post(name: .ymCourierPushed, object: nil) }
         // А102: ответ поддержки — открытые «Мои обращения» и переписка перечитаются сразу.
         if (info["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(info)) }
+        if (info["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(info["gift_id"])) }
         // Круг Г: решение по возврату — открытый экран «Возвраты» перечитывается сразу.
         if (info["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
         // П-72 п.3: открытый экран общего заказа перечитывается сразу.
@@ -243,6 +244,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             if let id = Self.buyerOrderId(userInfo) { NotificationCenter.default.post(name: .ymOrderPushed, object: id) }
             if let id = Self.parcelId(userInfo) { NotificationCenter.default.post(name: .ymParcelPushed, object: id) }
             if (userInfo["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(userInfo)) }
+            if (userInfo["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(userInfo["gift_id"])) }
             if (userInfo["type"] as? String) == "return" { NotificationCenter.default.post(name: .ymReturnPushed, object: nil) }
             Self.postGroupCart(userInfo)
             Self.clearBadge()

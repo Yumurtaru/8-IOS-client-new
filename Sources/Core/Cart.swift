@@ -215,7 +215,7 @@ extension PendingOrder {
 
 /// O1: цена строки из ответа cart/validate. wholesale == true — unit уже по опту,
 /// retail — retail_line_price (розница единицы с добавками, может быть nil).
-struct ServerLinePrice {
+struct ServerLinePrice: Equatable {
     let unit: Decimal
     let retail: Decimal?
     let wholesale: Bool?
@@ -476,6 +476,41 @@ final class Cart: ObservableObject {
         lines[i].qty = (q * 1000).rounded() / 1000
         lines[i].serverWholesale = nil
         save()
+    }
+
+    /// Круг Д (catalog №1): продавец убрал добавку — «Убрать добавку»: строка пересобирается только
+    /// с добавками, что сервер ещё принимает; ключ строки пересчитывается, цена — по ответу сервера
+    /// (sp). Такая строка уже есть — количества складываются. false — корзина заперта / строки нет.
+    @discardableResult
+    func replaceModifiers(_ key: String, keepIds: [Int], keepLabel: String, price sp: ServerLinePrice?) -> Bool {
+        if checkLocked() { return false }
+        guard let i = lines.firstIndex(where: { $0.key == key }) else { return false }
+        let old = lines[i]
+        let newKey = "\(old.productId)-\(keepIds.sorted().map(String.init).joined(separator: ","))"
+        var unit: Decimal = old.unitPrice
+        var retailU: Decimal? = old.retailUnit
+        if let sp = sp {
+            let retail: Decimal? = sp.retail ?? (sp.wholesale == true ? nil : sp.unit)
+            if let r = retail { retailU = r }
+            let hasTiers = !Wholesale.steps(for: old).isEmpty
+            unit = (hasTiers ? retail : sp.unit) ?? old.unitPrice
+        }
+        if let j = lines.firstIndex(where: { $0.key == newKey }), j != i {
+            let sum: Double = ((lines[j].qty + old.qty) * 1000).rounded() / 1000
+            lines[j].qty = sum
+            lines[j].serverWholesale = nil
+            lines.remove(at: i)
+        } else {
+            let line = CartLine(key: newKey, productId: old.productId, name: old.name, unitPrice: unit,
+                                qty: old.qty, modifierIds: keepIds, modsLabel: keepLabel,
+                                photo: old.photo, photoThumb: old.photoThumb, unit: old.unit,
+                                qtyFractional: old.qtyFractional, qtyPresets: old.qtyPresets,
+                                qtyStep: old.qtyStep, priceTiers: old.priceTiers,
+                                retailBase: old.retailBase, retailUnit: retailU, serverWholesale: nil)
+            lines[i] = line
+        }
+        save()
+        return true
     }
 
     /// Решение владельца №1: город в шапке меняется на newCity. Если в корзине товары,

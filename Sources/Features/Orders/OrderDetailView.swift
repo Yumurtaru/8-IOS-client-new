@@ -686,7 +686,7 @@ struct OrderDetailView: View {
             Button("Не сейчас", role: .cancel) {}
             Button("Отменить заказ", role: .destructive) { Task { await vm.cancel() } }
         } message: {
-            Text("Заказ №\(navNumber) будет отменён. Действие необратимо.")
+            Text(cancelAlertText)
         }
         // Ссылка YooKassa — открываем во внешнем браузере (SafariView-эквивалент).
         .sheet(item: $vm.payLink, onDismiss: { vm.startPaymentRefresh() }) { link in SafariSheet(url: link.url) }
@@ -721,6 +721,19 @@ struct OrderDetailView: View {
         let d = DateFmt.short(o.createdAt)
         if !d.isEmpty { parts.append(d) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Круг Д (promo №8): что вернётся при отмене — баллы и промокод.
+    private var cancelAlertText: String {
+        var s = "Заказ №\(navNumber) будет отменён."
+        if let o = vm.order {
+            let hasPoints = (o.pointsSpent ?? 0) > 0
+            let hasPromo = !(o.promoCode ?? "").isEmpty
+            if hasPoints && hasPromo { s += " Баллы и промокод вернутся." }
+            else if hasPoints { s += " Списанные баллы вернутся на счёт заведения." }
+            else if hasPromo { s += " Промокод вернётся." }
+        }
+        return s + " Действие необратимо."
     }
 
     private var navNumber: String {
@@ -1102,7 +1115,18 @@ struct OrderDetailView: View {
             if let d = o.discount, d > 0 {
                 sumRow(o.promoCode.map { "Скидка (\($0))" } ?? "Скидка", d, negative: true, green: true)
             }
-            if let ps = o.pointsSpent, ps > 0 { sumRow("Оплачено баллами", ps, negative: true, green: true) }
+            if let ps = o.pointsSpent, ps > 0 {
+                // Круг Д (promo №8): в отменённом заказе баллы вернулись на счёт заведения.
+                if OrderFlow.isCancelled(shownStatus(o)) { sumRow("Баллы возвращены", ps, green: true) }
+                else { sumRow("Оплачено баллами", ps, negative: true, green: true) }
+            }
+            // Круг Д (promo №7): в выполненном заказе — сколько баллов начислено (кешбэк + баллы акций).
+            if OrderFlow.normalize(shownStatus(o)) == "done" {
+                // Как сервер: cashback_amount + (points_credited ? points_earned : 0).
+                let promoPts: Decimal = o.pointsCredited == true ? (o.pointsEarned ?? 0) : 0
+                let earned: Decimal = (o.cashbackAmount ?? 0) + promoPts
+                if earned > 0 { sumRow("Начислено баллами", earned, green: true) }
+            }
             HStack {
                 Text("Итого").font(YMFont.headline).foregroundStyle(YMColor.text)
                 Spacer()

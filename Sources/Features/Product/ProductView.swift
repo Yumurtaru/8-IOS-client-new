@@ -85,6 +85,8 @@ final class ProductViewModel: ObservableObject {
                                               price: d.price, shopId: d.shopId, shopName: d.shopName))
             } catch is CancellationError {
             } catch {
+                // Круг Д (catalog №5): товара больше нет — убираем из «Недавно смотрели».
+                if (error as? APIError)?.rejectStatus == 404 { RecentStore.remove(id) }
                 self.error = error.localizedDescription
             }
             // Похожие товары грузим отдельно: ошибка/пусто не мешает карточке товара.

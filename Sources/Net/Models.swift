@@ -745,6 +745,10 @@ struct OrderDetail: Codable, Identifiable {
     @LenientDecimal var tip: Decimal?; @LenientDecimal var discount: Decimal?; let promoCode: String?
     // Баллы по заказу (points_spent / points_earned маппятся через .convertFromSnakeCase).
     @LenientDecimal var pointsSpent: Decimal?; @LenientDecimal var pointsEarned: Decimal?
+    /// Круг Д (promo №7): кешбэк выполненного заказа (cashback_amount, строкой "0.00" или числом). Нет — nil.
+    @LenientDecimal var cashbackAmount: Decimal?
+    /// Баллы акций зачислены (points_credited): только тогда points_earned — начисленные, а не ожидаемые.
+    @LenientBool var pointsCredited: Bool?
     /// Тип организации: shop | cafe | service (аддитивно, см. Order.shopType).
     let shopType: String?
     /// Ревизия состава и история правок (аддитивно). Пусто — заказ не правили.

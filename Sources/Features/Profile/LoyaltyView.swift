@@ -68,9 +68,13 @@ struct LoyaltyView: View {
                     Text(nameOr(i.level?.name, "Новичок"))
                         .font(YMFont.title3)
                         .foregroundStyle(YMColor.onAccent)
-                    Text("Кэшбэк \(i.level?.cashback ?? 0)%")
+                    Text("Кэшбэк от \(i.level?.cashback ?? 0)%")
                         .font(YMFont.callout)
                         .foregroundStyle(YMColor.onAccent.opacity(0.9))
+                    // Круг Д (promo №5): уровень — нижняя граница, кешбэк начисляют только заведения, где он включён.
+                    Text("в заведениях, где включён кешбэк")
+                        .font(YMFont.caption)
+                        .foregroundStyle(YMColor.onAccent.opacity(0.8))
                 }
             }
 
@@ -80,6 +84,11 @@ struct LoyaltyView: View {
                     .font(YMFont.subhead)
                     .foregroundStyle(YMColor.onAccent)
                     .padding(.top, YMSpace.md)
+                // Баллы тратятся только в том заведении, где начислены; разбивка — в «Бонусах» профиля.
+                Text("Баллы копятся и тратятся в каждом заведении отдельно — разбивка в разделе «Бонусы»")
+                    .font(YMFont.caption)
+                    .foregroundStyle(YMColor.onAccent.opacity(0.8))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // Прогресс до следующего уровня.

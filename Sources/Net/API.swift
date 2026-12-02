@@ -503,7 +503,10 @@ final class API {
             guard let (data, resp) = try? await self.session.data(for: req) else { return .unavailable }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code >= 500 || code == 0 || code == 429 { return .unavailable }
-            guard code == 200 else { return .rejected }
+            // Круг Д (auth №5): отказ продления — только 401 (так отвечает сервер). Любой другой код
+            // (403/404 страницы хостинга, Wi-Fi со страницей входа) — сбой связи: токены не трогаем.
+            if code == 401 { return .rejected }
+            guard code == 200 else { return .unavailable }
             // 200, но не наш JSON (страница техработ хостинга, Wi-Fi со страницей входа) — это сбой
             // связи, а не отказ: токены не трогаем (паритет с Android, Network.kt).
             guard let env = try? self.decoder.decode(APIEnvelope<RefreshResp>.self, from: data) else { return .unavailable }

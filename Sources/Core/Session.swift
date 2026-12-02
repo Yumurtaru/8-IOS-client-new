@@ -28,6 +28,8 @@ final class Session: ObservableObject {
     /// Растёт при каждом входе и выходе: экраны кладут его в ключ загрузки, чтобы данные
     /// прежнего аккаунта (лента «Мой город», лайки, «На проверке») не пережили смену человека.
     @Published private(set) var accountEpoch = 0
+    /// Круг Д: вход слетел по 401 — корень показывает «Сессия истекла — войдите снова» (SessionExpiredHost).
+    @Published var sessionExpired = false
 
     private init() {
         TokenStore.prepareInstall()   // новая установка — стереть вход прежней (Keychain переживает удаление)
@@ -44,7 +46,7 @@ final class Session: ObservableObject {
             guard self?.token != nil else { return }
             let wasLoggedIn = self?.token != nil
             self?.signOut()
-            if wasLoggedIn { Push.shared.unregisterSilently() }
+            if wasLoggedIn { self?.sessionExpired = true; Push.shared.unregisterSilently() }
         }
         // Запуск в фоне до первой разблокировки после перезагрузки (push, прогрев
         // iOS): Keychain и настройки ещё закрыты, токен читался как nil — и до
@@ -102,6 +104,7 @@ final class Session: ObservableObject {
     /// refresh — токен продления (30 дней): API тихо обновляет access при 401 (security-аудит).
     func signIn(_ token: String, refresh: String? = nil) {
         signedOutExplicitly = false
+        sessionExpired = false
         // Вошли — отложенная отвязка push прежнего выхода больше не нужна (иначе отвязала бы нового человека).
         Push.shared.clearPendingUnbind()
         accountEpoch += 1
@@ -122,6 +125,7 @@ final class Session: ObservableObject {
     /// оставляет на телефоне по uid (беззвучные комнаты «Чата города»).
     func signOut(clearLocalData: Bool = false, accountDeleted: Bool = false) {
         signedOutExplicitly = true
+        if clearLocalData { sessionExpired = false }
         let wasLoggedIn = token != nil
         if clearLocalData { PendingOrderPush.clear() }
         OfflineCache.shared.clearAll()   // списки и профиль прежнего аккаунта не должны пережить выход
@@ -189,6 +193,7 @@ final class Session: ObservableObject {
                 SearchHistoryStore.clear()
                 CityFindHistory.clear()
                 RecentStore.clear()
+                OrderChatDraft.clearAll()
                 // Комментарий к заказу и номер стола прежнего человека (черновик
                 // оформления) не должны подставиться следующему.
                 CheckoutDraft.clear()

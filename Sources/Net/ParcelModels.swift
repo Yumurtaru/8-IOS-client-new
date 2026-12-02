@@ -398,6 +398,8 @@ struct Parcel: Decodable, Identifiable, Hashable {
     let sizeLabel: String
     /// А81: своя жалоба на курьера (nil — не жаловались или старый сервер).
     let complaint: ParcelComplaint?
+    /// Круг Д (parcels №3): когда курьер нажал «Я на месте» (arrived_at; nil — не приехал / старый сервер).
+    let arrivedAt: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -438,12 +440,14 @@ struct Parcel: Decodable, Identifiable, Hashable {
         size = c.pStr(.size)
         sizeLabel = c.pStr(.sizeLabel) ?? ""
         complaint = try? c.decodeIfPresent(ParcelComplaint.self, forKey: .complaint)
+        arrivedAt = c.pStr(.arrivedAt)
     }
     private enum CodingKeys: String, CodingKey {
         case id, status, statusLabel, pickupAddress, dropAddress, pickupAt, fee, feeBy, distanceKm, createdAt, expiresAt
         case failReason, cancelReason, rating, offeredTo, comment, can, courier, target
         case vehicleClass, vehicleLabel, cargoKg, loaders, trip, destCityId, destCity
         case pickupName, pickupPhone, recipientName, recipientPhone, description, size, sizeLabel, complaint
+        case arrivedAt
     }
 
     /// Посылка в пути — карточку и список опрашиваем раз в 15 с.
