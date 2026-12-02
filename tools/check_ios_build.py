@@ -416,6 +416,24 @@ for f, text in src.items():
         if _unterminated(ln.rstrip('\r')):
             add('ЛИТЕРАЛ', f, i, 'строка "…" не закрыта — перевод строки внутри литерала? писать \\n')
 
+# 14. ГЛОБАЛЬНАЯ ФУНКЦИЯ: min(…)/max(…) без «Swift.» внутри extension Array/Collection/Sequence/Set/Dictionary —
+#     имя находит метод Sequence.min()/max() и Xcode 27 падает «use of 'min' refers to instance method»
+#     (продавец iOS, Codemagic сборка 13, дерево категорий). Писать Swift.min / Swift.max.
+_EXT_SEQ = re.compile(r'^\s*(?:public |private |fileprivate |internal )?extension\s+(?:Array|Collection|Sequence|Set|Dictionary|RandomAccessCollection|BidirectionalCollection|MutableCollection|RangeReplaceableCollection|ArraySlice|ContiguousArray)\b')
+for f, text in src.items():
+    depth = 0
+    ext_at = None
+    for i, ln in enumerate(text.split('\n'), 1):
+        code = ln.split('//')[0]
+        if ext_at is None and _EXT_SEQ.match(code):
+            ext_at = depth
+        if ext_at is not None:
+            for m in re.finditer(r'(?<![\.\w])(min|max)\(', code):
+                add('ГЛОБ.ФУНКЦИЯ', f, i, f'{m.group(1)}(…) внутри extension коллекции — писать Swift.{m.group(1)}(…)')
+        depth += code.count('{') - code.count('}')
+        if ext_at is not None and depth <= ext_at and '}' in code:
+            ext_at = None
+
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:
     print(f'{kind:12} {f}:{line}  {msg}')

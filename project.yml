@@ -46,7 +46,7 @@ targets:
         #   90186 «ветка 1.1 закрыта для новых сборок».
         # Поднимать нужно ИМЕННО этот ключ (и MARKETING_VERSION ниже, чтобы
         # локальная сборка в Xcode не расходилась).
-        CFBundleShortVersionString: "1.6"
+        CFBundleShortVersionString: "1.7"
         NSLocationWhenInUseUsageDescription: "Нужно, чтобы определить ваш город и адрес доставки, найти товары и заведения рядом, показать вас на карте города и отметить место в записи"
         # «Живая карта города»: «Как дойти» предлагает Яндекс Карты / Навигатор / 2ГИС, если они установлены.
         LSApplicationQueriesSchemes: [yandexmaps, yandexnavi, dgis]
@@ -114,7 +114,7 @@ targets:
         # Держим в том же значении, что CFBundleShortVersionString выше —
         # для локальной сборки в Xcode. На публикацию влияет именно ключ
         # в info.properties, а не эта настройка.
-        MARKETING_VERSION: "1.6"
+        MARKETING_VERSION: "1.7"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
