@@ -570,6 +570,8 @@ struct Product: Codable, Identifiable, Hashable {
     @LenientBool var stopped: Bool?
     /// Избранное: товар закончился на складе (06_favorites out_of_stock, круг И). Нет поля — nil.
     @LenientBool var outOfStock: Bool?
+    /// Тип позиции меню (product | dish | service; дополнение к разделу 126). Нет поля — nil.
+    var type: String?
     /// Платное продвижение товара (аддитивно, 1 = показать бейдж «Реклама»).
     /// Сервер ставит продвинутые товары в начало выдачи поиска — подъём обязан
     /// быть помечен, иначе это неотмеченная реклама.

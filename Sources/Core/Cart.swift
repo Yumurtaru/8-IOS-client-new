@@ -231,6 +231,11 @@ struct ServerLinePrice: Equatable {
 }
 
 final class Cart: ObservableObject {
+    /// Тип позиции для подписи комментария: из карточки товара, иначе из меню (seed); пусто — nil.
+    static func itemType(_ detail: String?, _ seed: String?) -> String? {
+        for t in [detail, seed] { if let v = t?.trimmingCharacters(in: .whitespaces), !v.isEmpty { return v } }
+        return nil
+    }
     static let shared = Cart()
     @Published private(set) var lines: [CartLine] = []
     @Published private(set) var shopId: Int?
@@ -441,7 +446,7 @@ final class Cart: ObservableObject {
             line.priceTiers = product.priceTiers
             line.retailBase = product.price
             line.retailUnit = freshPrice
-            if let t = product.type, !t.isEmpty { line.itemType = t }
+            if let t = Cart.itemType(product.type, seed?.type) { line.itemType = t }
             lines[idx] = line
         } else {
             lines.append(CartLine(key: key, productId: product.id, name: product.name ?? "",
@@ -452,7 +457,7 @@ final class Cart: ObservableObject {
                 qtyStep: product.qtyStep,
                 priceTiers: product.priceTiers, retailBase: product.price,
                 retailUnit: (product.price ?? 0) + modPrice,
-                itemType: (product.type?.isEmpty ?? true) ? nil : product.type))
+                itemType: Cart.itemType(product.type, seed?.type)))
         }
         // Аналитика (AppMetrica) — не расчёт денег: Double допустим только здесь.
         Track.addToCart(id: product.id, name: product.name, price: Money.toDouble(product.price), qty: 1)
