@@ -230,6 +230,12 @@ private struct NotifEntry: Decodable, Identifiable {
         // вели в кошелёк и на главную по типу самой строки — так и оставляем.
         if feedType == "wallet_topup", d["screen"] == nil { d["screen"] = "wallet" }
         if feedType == "campaign", d["type"] == nil { d["type"] = "campaign" }
+        // Круг Л (П-102 п. 2): сообщение заведения в чате заказа — строка ленты order_chat; тап — чат этого заказа (order_id).
+        // Лента — покупателя, поэтому shop_id (признак push продавцу) не учитываем.
+        if feedType == "order_chat" {
+            if d["type"] == nil { d["type"] = "order_chat" }
+            d["shop_id"] = nil
+        }
         userInfo = d
     }
 
