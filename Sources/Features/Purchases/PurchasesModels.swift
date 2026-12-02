@@ -122,6 +122,8 @@ struct Purchase: Decodable {
     var fiscal: PurchaseFiscal?
     var receiptQr: String?
     var ofdUrl: String?
+    /// Ссылка проверки чека в ФНС от сервера (fns_check_url); нет — запасной адрес в карточке.
+    var fnsCheckUrl: String?
     @LossyList var returns: [PurchaseReturn]?
     @LenientBool var canRepeat: Bool?
     @LenientBool var canReview: Bool?

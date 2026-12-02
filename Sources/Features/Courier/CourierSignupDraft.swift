@@ -19,6 +19,29 @@ struct CourierSignupDraftData: Codable, Equatable {
     var noPassengers = false
 }
 
+/// Терпимое чтение: синтезированный init(from:) требует КАЖДЫЙ ключ даже у полей со значением по умолчанию —
+/// черновик прежней версии (без нового поля или с другим типом значения) не читался бы и анкета пропадала.
+/// Недостающее или не того типа поле берёт значение по умолчанию. Формат записи не меняется.
+extension CourierSignupDraftData {
+    enum CodingKeys: String, CodingKey {
+        case fullName, cityId, cityName, carModel, carColor, carPlate
+        case selfEmployed, consentPd, consentRules, noPassengers
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func str(_ k: CodingKeys) -> String { (try? c.decode(String.self, forKey: k)) ?? "" }
+        func flag(_ k: CodingKeys) -> Bool { (try? c.decode(Bool.self, forKey: k)) ?? false }
+        fullName = str(.fullName)
+        cityId = (try? c.decode(Int.self, forKey: .cityId)) ?? 0
+        cityName = str(.cityName)
+        carModel = str(.carModel); carColor = str(.carColor); carPlate = str(.carPlate)
+        selfEmployed = flag(.selfEmployed); consentPd = flag(.consentPd)
+        consentRules = flag(.consentRules); noPassengers = flag(.noPassengers)
+    }
+}
+
 private struct CourierSignupDraftEnvelope: Codable {
     let savedAt: Double
     let data: CourierSignupDraftData

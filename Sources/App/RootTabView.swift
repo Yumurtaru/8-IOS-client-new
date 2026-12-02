@@ -139,6 +139,8 @@ struct RootTabView: View {
             else if let t = router.requestedTab { tab = t; router.requestedTab = nil }
             presentReferralIfPossible()
         }
+        // После выгрузки приложения системой вкладка восстанавливается без «Главной» — флаги площадки читаем на корне (раз в минуту).
+        .task { await FeaturesStore.shared.refresh() }
         .onChange(of: router.referralCode) { _ in presentReferralIfPossible() }
         // Гость перешёл по ссылке — код ждёт входа.
         .onChange(of: session.isLoggedIn) { _ in

@@ -219,7 +219,7 @@ struct PurchaseDetailView: View {
             Button { openLink(u) } label: { Text("Открыть чек") }
                 .buttonStyle(YMPrimaryButtonStyle())
         }
-        if let u = URL(string: Self.fnsURL) {
+        if let u = PurchasesLogic.httpsURL(p.fnsCheckUrl) ?? URL(string: Self.fnsURL) {
             Button { openLink(u) } label: { Text("Проверить чек в ФНС") }
                 .buttonStyle(YMSecondaryButtonStyle())
         }

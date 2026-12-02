@@ -178,6 +178,9 @@ struct PendingOrder: Codable {
     let shownTotal: String
     var unknown: Bool
     let at: TimeInterval
+    /// Запись на услугу (карточка заведения была на экране при оформлении): повтор после
+    /// обрыва не запускает Live Activity шкалы заказа. nil — запись прежней версии.
+    var isService: Bool? = nil
 }
 
 /// 25-BI-3: терпимое чтение записи с диска. Нужны только body и key (по ним повторяется
@@ -185,7 +188,7 @@ struct PendingOrder: Codable {
 /// любое расхождение давало nil — запись о неотвеченном заказе терялась молча, и человек
 /// мог оформить его второй раз.
 extension PendingOrder {
-    enum CodingKeys: String, CodingKey { case body, key, lines, shopName, summary, shownTotal, unknown, at }
+    enum CodingKeys: String, CodingKey { case body, key, lines, shopName, summary, shownTotal, unknown, at, isService }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -198,6 +201,7 @@ extension PendingOrder {
         self.shownTotal = (try? c.decodeIfPresent(String.self, forKey: .shownTotal)) ?? ""
         self.unknown = (try? c.decodeIfPresent(Bool.self, forKey: .unknown)) ?? true
         self.at = (try? c.decodeIfPresent(Double.self, forKey: .at)) ?? Date().timeIntervalSince1970
+        self.isService = try? c.decodeIfPresent(Bool.self, forKey: .isService)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -210,6 +214,7 @@ extension PendingOrder {
         try c.encode(shownTotal, forKey: .shownTotal)
         try c.encode(unknown, forKey: .unknown)
         try c.encode(at, forKey: .at)
+        try c.encodeIfPresent(isService, forKey: .isService)
     }
 }
 

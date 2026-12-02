@@ -149,21 +149,34 @@ final class OrderDetailViewModel: ObservableObject {
             Haptics.error(); toast = (error as? LocalizedError)?.errorDescription ?? "Не удалось отменить заказ"
             // Ответ не дошёл (обрыв связи, таймаут, 5xx): отмена могла пройти. «Не удалось»
             // как окончательное вводило в заблуждение — перечитываем заказ и просим сверить статус.
+            var reloaded = false
             if let a = error as? APIError, a.isUnknownOutcome, a.rejectStatus == nil {
                 var maybeDone = false
                 switch a {
-                case .timeout: maybeDone = true
+                case .timeout, .network, .server: maybeDone = true
                 case .http(let code): maybeDone = code >= 500
                 default: break
                 }
                 if maybeDone {
                     toast = "Нет ответа от сервера — отмена могла пройти. Проверьте статус заказа"
                     await reload()
+                    reloaded = true
                 }
             }
             // П-20.3: 422 «Заказ уже отменён» / «уже готовится» — статус на экране
             // устарел: перечитываем заказ, чтобы кнопка «Отменить» ушла.
-            if let s = (error as? APIError)?.rejectStatus, s == 409 || s == 422 { await reload() }
+            if !reloaded, let s = (error as? APIError)?.rejectStatus, s == 409 || s == 422 { await reload(); reloaded = true }
+            // Любая другая ошибка, кроме входа: статус на экране мог устареть — перечитываем (как Android).
+            if !reloaded {
+                var needLogin = false
+                if let a = error as? APIError {
+                    switch a {
+                    case .unauthorized, .guestNeedsLogin, .notConnected: needLogin = true
+                    default: break
+                    }
+                }
+                if !needLogin { await reload() }
+            }
         }
     }
 

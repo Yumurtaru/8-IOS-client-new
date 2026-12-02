@@ -969,6 +969,9 @@ final class RetryKeys {
         // .notConnected — как .network: ключ держим (AT-3, раньше эти URLError давали .network).
         case .network, .notConnected, .timeout: return true
         case .http(let c):       return c >= 500
+        // 5xx с JSON-телом приходит как .server, ответ не разобрался — .decoding: запись на сервере могла
+        // пройти (apiIdemFinish помнит ответ), поэтому ключ держим — повтор тем же ключом не даст дубль (как Android IdemKey.settle).
+        case .server, .decoding: return true
         default:                 return e.idempotencyCode == "idempotency_in_progress"
         }
     }

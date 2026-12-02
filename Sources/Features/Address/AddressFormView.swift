@@ -500,7 +500,9 @@ struct AddressFormView: View {
         case .otherCity(let c):
             geoNote = "Вы сейчас в городе \(c), а адрес нужен в городе \(displayCity) — введите его вручную"
         case .notFound:
-            geoNote = "Не нашли адрес по вашему месту — введите его вручную"
+            geoNote = NetworkMonitor.isOnlineNow
+                ? "Не нашли адрес по вашему месту — введите его вручную"
+                : "Нет связи — адрес по точке не определить, введите улицу и дом"
         case .found(let street, let house):
             suggestTask?.cancel()
             suggestions = []

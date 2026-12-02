@@ -342,7 +342,7 @@ struct CityChatBubble: View, Equatable {
                     .overlay(Capsule().strokeBorder(r.mine ? YMColor.accent : YMColor.hairline, lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .disabled(!info.canReact)
+            .disabled(!info.canReact && !r.mine)
             .accessibilityLabel(reactionLabel(r))
         }
     }

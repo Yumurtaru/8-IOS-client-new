@@ -224,8 +224,14 @@ struct CheckoutView: View {
     @State private var byTime = false
     /// Выбранное время: "YYYY-MM-DD HH:MM" по Москве или nil.
     @State private var preorderAt: String?
+    /// Время из черновика на диске: подставляем только когда карточка заведения загружена и
+    /// слот ещё в будущем и в графике (вчерашнее «Ко времени 19:00» не должно висеть мёртвым).
+    @State private var draftByTime: Bool?
+    @State private var draftPreorderAt: String?
     @State private var placing = false
     @Environment(\.scenePhase) private var scenePhase
+    /// Возврат сети: загрузки, оборвавшиеся без связи (условия заведения, адреса, доставка), повторяем сами.
+    @ObservedObject private var net = NetworkMonitor.shared
     /// Когда приложение ушло в фон (для перепроверки условий после долгого перерыва).
     @State private var backgroundedAt: Date?
     @State private var errorText: String?
@@ -614,7 +620,7 @@ struct CheckoutView: View {
         do {
             let loaded: ShopDetail = try await API.shared.get("api/v1/shops/\(slug)", fresh: true)
             // Пока грузили, корзина перешла к другому заведению — чужие условия не кладём.
-            await MainActor.run { if cart.shopSlug == slug { shop = loaded; shopLoadError = nil } }
+            await MainActor.run { if cart.shopSlug == slug { shop = loaded; shopLoadError = nil; applyDraftTime() } }
         } catch is CancellationError {
         } catch {
             await MainActor.run { shopLoadError = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить условия заведения" }
@@ -733,6 +739,9 @@ struct CheckoutView: View {
             if phase == .background { backgroundedAt = Date() }
             else if phase == .active { refreshAfterLongBackground() }
         }
+        .onChange(of: net.online) { on in
+            if on { reloadAfterReconnect() }
+        }
         // checkout №10: пока нужно время — раз в минуту пересчитываем слоты, протухшее время снимаем.
         .task(id: needTime) { await preorderTicker() }
         // checkout №6 / stab №2–3: черновик полей — на диск при каждом изменении.
@@ -809,6 +818,24 @@ struct CheckoutView: View {
         pricesCheckedFor = nil
         Task { await reloadAfterLongBackground() }
         refreshPromo()
+    }
+
+    /// Сеть вернулась: перезапускаем только то, что осталось с ошибкой (карточка заведения, адреса, расчёт доставки).
+    private func reloadAfterReconnect() {
+        guard !placing, !cart.isEmpty else { return }
+        let needShop: Bool = shop == nil && shopLoadError != nil
+        let needAddresses: Bool = addresses.isEmpty && addressesError != nil
+        let needQuote: Bool = quoteError != nil
+        guard needShop || needAddresses || needQuote else { return }
+        let slug: String? = cart.shopSlug
+        Task { @MainActor in
+            if needShop, let slug = slug {
+                await loadShop(slug)
+                applyShopMethods()
+            }
+            if needAddresses { await loadAddresses(andQuote: false) }
+            await quoteDelivery()
+        }
     }
 
     private func reloadAfterLongBackground() async {
@@ -2147,7 +2174,8 @@ struct CheckoutView: View {
         cart.beginOrder(PendingOrder(
             body: data, key: body.idempotencyKey, lines: cart.lines, shopName: cart.shopName,
             summary: summary, shownTotal: Money.format(grandTotal),
-            unknown: false, at: Date().timeIntervalSince1970
+            unknown: false, at: Date().timeIntervalSince1970,
+            isService: shop.map { $0.mode == "service" }
         ))
         send(body, retry: false)
     }
@@ -2180,6 +2208,14 @@ struct CheckoutView: View {
         send(body, retry: true)
     }
 
+    /// Признак услуги для Live Activity: у повтора — из записи неотвеченного оформления (карточка
+    /// могла ещё не загрузиться); записи прежней версии и нет карточки — не знаем, активность не запускаем.
+    private func serviceFlagForSend(retry: Bool) -> Bool {
+        if retry, let known = cart.pendingOrder?.isService { return known }
+        if let s = shop { return s.mode == "service" }
+        return retry
+    }
+
     /// Отправка заказа. Task не привязан к экрану: ответ доходит и после ухода.
     private func send(_ body: OrderBody, retry: Bool) {
         placing = true; errorText = nil
@@ -2190,6 +2226,7 @@ struct CheckoutView: View {
         let bg = CheckoutBgTask(name: "order")
         // Решение владельца №3: адрес успешного заказа с доставкой — выбор по умолчанию в следующий раз.
         let usedAddressId: Int? = body.deliveryType == "delivery" ? selectedAddress?.id : nil
+        let isServiceOrder: Bool = serviceFlagForSend(retry: retry)
         Task {
             do {
                 let r: OrderCreateResult = try await API.shared.post(apiPath, body: body)
@@ -2204,7 +2241,7 @@ struct CheckoutView: View {
                     Push.shared.requestAuthorization()
                     // Статус заказа на экране блокировки (Live Activity); без расширения — пустой ход.
                     OrderLiveActivity.startAfterCheckout(result: r, shopName: cart.shopName,
-                                                         deliveryType: body.deliveryType, isService: shop?.mode == "service")
+                                                         deliveryType: body.deliveryType, isService: isServiceOrder)
                     // Корзину чистим, только если это ответ на СВОЮ запись (ключ совпал).
                     if cart.pendingOrder?.key == key {
                         CheckoutDraft.clear()
@@ -2220,12 +2257,17 @@ struct CheckoutView: View {
                 await MainActor.run {
                     bg.end()
                     Haptics.error()
-                    let keep = Self.outcomeUnknown(error) || (retry && Self.beforeDupCheck(error))
+                    // Общий заказ: 409 busy — первое оформление ещё держит замок и может создать заказ.
+                    let groupBusy: Bool = gcode != nil && (error as? APIError)?.rejectStatus == 409
+                        && (error as? APIError)?.errorCode == "busy"
+                    let keep = groupBusy || Self.outcomeUnknown(error) || (retry && Self.beforeDupCheck(error))
                     if keep { cart.markOrderUnknown(key: key) } else { cart.dropPendingOrder(key: key); GroupCheckoutMemo.clear(key) }
-                    errorText = error.localizedDescription
+                    errorText = groupBusy ? "Заказ ещё оформляется — подождите и нажмите «Повторить»" : error.localizedDescription
                     placing = false
                     let api = error as? APIError
-                    if api?.isOrderPriceChanged == true {
+                    if groupBusy {
+                        // Исход неизвестен: перечитываем «Мои заказы» сами не нужно — повтор тем же ключом даст duplicate.
+                    } else if api?.isOrderPriceChanged == true {
                         // А113: цены в магазине изменились — заказ НЕ создан (сервер
                         // проверяет сумму до записи). Текст сервера уже на экране;
                         // перечитываем пересчёт и цены строк заново, корзина
@@ -2633,8 +2675,9 @@ extension CheckoutView {
             dishComments = dc.filter { keys.contains($0.key) }
         }
         if let raw = d.payment, let p = Payment.allCases.first(where: { $0.rawValue == raw }) { payment = p }
-        if let b = d.byTime { byTime = b }
-        if preorderAt == nil, let p = d.preorderAt { preorderAt = p }
+        draftByTime = d.byTime
+        draftPreorderAt = d.preorderAt
+        applyDraftTime()
         if let t = d.tipChoice { tipChoice = t }
         if tipCustom.isEmpty { tipCustom = d.tipCustom ?? "" }
         if let l = d.leaveAtDoor { leaveAtDoor = l }
@@ -2644,6 +2687,19 @@ extension CheckoutView {
             promoInput = c
             Task { await applyCode(c) }
         }
+    }
+
+    /// Время из черновика: после загрузки карточки; не подошло по графику или уже прошло — «Как можно скорее».
+    fileprivate func applyDraftTime() {
+        guard shop != nil, draftByTime != nil || draftPreorderAt != nil else { return }
+        let b: Bool = draftByTime ?? false
+        let p: String? = draftPreorderAt
+        draftByTime = nil
+        draftPreorderAt = nil
+        guard preorderAt == nil, let p = p, b || shopClosed,
+              PreorderSlots.contains(allPreorderDaysV2, p) else { return }
+        byTime = b
+        preorderAt = p
     }
 
     /// checkout №6 / stab №2–3: то, что сейчас на экране, — для черновика на диске.

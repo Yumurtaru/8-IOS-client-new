@@ -28,20 +28,31 @@ extension Notification.Name {
 /// Последний открытый общий заказ — чтобы вернуться к нему из корзины.
 /// Хранится с id вошедшего («uid:КОД»): другой человек на этом телефоне не увидит
 /// «Открыть текущий общий заказ» чужой группы, а тот же после выхода по 401 (сессия
-/// истекла) снова войдёт и вернётся к своему. Запись прежних версий без id не показываем.
+/// истекла) снова войдёт и вернётся к своему. Запись прежней версии без id читается как своя, когда id вошедшего известен.
 enum GroupCartMemory {
     private static let key = "groupCartLastCode"
     private static var currentUid: Int { UserDefaults.standard.integer(forKey: AuthLastUser.key) }
     static var lastCode: String? {
         get {
             guard let s = UserDefaults.standard.string(forKey: key) else { return nil }
+            // Запись версии из App Store — «голый» код без id: при известном вошедшем читаем как свою
+            // (прежняя версия показывала её любому вошедшему) и сразу переписываем в новом формате.
+            // Id неизвестен (0) — ключ не трогаем: определится после первого чтения id.
+            if !s.contains(":") {
+                let uid = currentUid
+                guard uid > 0, !s.isEmpty else { return nil }
+                UserDefaults.standard.set("\(uid):\(s)", forKey: key)
+                return s
+            }
             let p = s.split(separator: ":", maxSplits: 1).map(String.init)
             guard p.count == 2, let uid = Int(p[0]), uid > 0, uid == currentUid, !p[1].isEmpty else { return nil }
             return p[1]
         }
         set {
             let uid = currentUid
-            if let v = newValue, !v.isEmpty, uid > 0 {
+            // Id вошедшего неизвестен — ничего не пишем и не стираем (раньше ключ удалялся).
+            guard uid > 0 else { return }
+            if let v = newValue, !v.isEmpty {
                 UserDefaults.standard.set("\(uid):\(v)", forKey: key)
             } else {
                 UserDefaults.standard.removeObject(forKey: key)

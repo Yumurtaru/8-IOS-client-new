@@ -220,9 +220,16 @@ struct MyReservationsView: View {
 
     /// П-94: «Депозит 500 ₽ — ждёт оплаты» и кнопка «Оплатить депозит».
     @ViewBuilder private func depositBlock(_ r: MyReservation) -> some View {
-        if let d = r.deposit, d.required == true, !MyReservationsLogic.isCancelled(r.status) {
+        // У отменённой брони — только явно отданный сервером статус «оплачен» (человек видит, что депозит был внесён);
+        // без явного статуса и «ждёт оплаты» у отменённой не показываем.
+        if let d = r.deposit, d.required == true {
             let amount: String = d.amount.map { " " + Money.format($0) } ?? ""
-            if MyReservationsLogic.depositToPay(d) {
+            if MyReservationsLogic.isCancelled(r.status) {
+                if MyReservationsLogic.depositPaid(d) {
+                    Text("Депозит\(amount) — оплачен")
+                        .font(YMFont.callout).foregroundStyle(YMColor.muted)
+                }
+            } else if MyReservationsLogic.depositToPay(d) {
                 Text("Депозит\(amount) — ждёт оплаты")
                     .font(YMFont.callout).foregroundStyle(YMColor.text)
                 if let url = API.imageURL(d.url) {
