@@ -1130,7 +1130,17 @@ struct OrgView: View {
             .onPreferenceChange(SubHeadOffsetKey.self) { offs in syncActiveSub(offs) }
         }
         .onChange(of: activeCat) { _ in activeSub = 0 }
+        .onChange(of: vm.products.count) { _ in fixActiveCategory() }
         }
+    }
+
+    /// Меню перезагрузилось (скрытые без остатка товары ушли): активной вкладки больше нет среди
+    /// видимых — выбираем первую видимую (или «Всё меню», если разделов нет).
+    private func fixActiveCategory() {
+        guard activeCat != 0 else { return }
+        let visible = categories
+        if visible.contains(where: { $0.id == activeCat }) { return }
+        activeCat = visible.first?.id ?? 0
     }
 
     // MARK: Category tab (золотое подчёркивание)
