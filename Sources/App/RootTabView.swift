@@ -174,7 +174,7 @@ struct RootTabView: View {
                 Group {
                     if let slug = coord.pendingOrgSlug, !slug.isEmpty {
                         // id: второй push/ссылка на другое заведение показывали прежнее.
-                        OrgView(shopSlug: slug).orgNoAutoScroll().id(slug)
+                        OrgView(shopSlug: slug, source: coord.pendingOrgFrom.source, campaign: coord.pendingOrgFrom.campaign).orgNoAutoScroll().id(slug)
                     } else {
                         EmptyView()
                     }

@@ -359,9 +359,9 @@ private struct SearchSection: View {
                 get: { route != nil }, set: { if !$0 { route = nil } }
             )) {
                 switch route {
-                case .shop(let s):     OrgView(shop: s)
-                case .orgSlug(let slug): OrgView(shopSlug: slug)
-                case .product(let id): ProductView(id: id)
+                case .shop(let s):     OrgView(shop: s, source: "search", searchQuery: q)
+                case .orgSlug(let slug): OrgView(shopSlug: slug, source: "search", searchQuery: q)
+                case .product(let id): ProductView(id: id, source: "search", searchQuery: q)
                 case .cityFind:        CityFindView()
                 case .categories:      CategoriesSection(embedded: true)
                 default:               EmptyView()

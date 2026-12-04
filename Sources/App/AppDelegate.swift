@@ -417,7 +417,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let nav = NavCoordinator.shared
         // П-24 №5 (А62): shop_reopened несёт slug, как new_shop, — открываем заведение.
         if type == "new_shop" || type == "shop_reopened", !orgSlug.isEmpty {
-            return { nav.openOrg(slug: orgSlug) }
+            return { nav.openOrg(slug: orgSlug, from: VisitFrom(source: "push")) }
         }
         // E1: «Вышла новая версия» (type=app_update, url — страница в магазине):
         // открываем ссылку (только http/https). Нет годной ссылки — обычное уведомление.
@@ -546,6 +546,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             return {
                 nav.revealForPush(closeAll: true) {
                     DeepLinkRouter.shared.requestedTab = 0
+                    nav.pendingProductFrom = VisitFrom(source: "push")
                     nav.pendingProductId = pid
                 }
             }

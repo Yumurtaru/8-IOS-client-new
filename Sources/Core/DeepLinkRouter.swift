@@ -87,7 +87,7 @@ final class DeepLinkRouter: ObservableObject {
            parts[idx - 1] == slug {
             let ps = parts[idx + 1]
             if Self.validSlug(slug), Self.validSlug(ps) {
-                Self.openProductLink(shop: slug, product: ps)
+                Self.openProductLink(shop: slug, product: ps, from: Visits.linkFrom(url))
                 return true
             }
         }
@@ -96,7 +96,8 @@ final class DeepLinkRouter: ObservableObject {
         // пробелом раньше меняла адрес запроса или роняла приложение.
         // Круг Г: слаг заведения до ~190 знаков (колонка slug) — лимит 200, как на Android.
         if let slug = shopSlug, slug.range(of: "^[A-Za-z0-9_-]{1,200}$", options: .regularExpression) != nil {
-            DispatchQueue.main.async { NavCoordinator.shared.openOrg(slug: slug) }
+            let from = Visits.linkFrom(url)
+            DispatchQueue.main.async { NavCoordinator.shared.openOrg(slug: slug, from: from) }
             return true
         }
         if shopSlug != nil { return false }
@@ -145,7 +146,7 @@ final class DeepLinkRouter: ObservableObject {
     /// или повторная доставка той же ссылки не открывает карточку/браузер дважды.
     private static var productLinkBusy = Set<String>()
 
-    private static func openProductLink(shop: String, product: String) {
+    private static func openProductLink(shop: String, product: String, from: VisitFrom) {
         DispatchQueue.main.async {
             let key = "\(shop)/\(product)"
             if productLinkBusy.contains(key) { return }
@@ -154,7 +155,7 @@ final class DeepLinkRouter: ObservableObject {
                 let id = await fetchProductId(shop: shop, product: product)
                 DispatchQueue.main.async {
                     productLinkBusy.remove(key)
-                    finishProductLink(id: id, shop: shop, product: product)
+                    finishProductLink(id: id, shop: shop, product: product, from: from)
                 }
             }
         }
@@ -181,11 +182,12 @@ final class DeepLinkRouter: ObservableObject {
         }
     }
 
-    private static func finishProductLink(id: Int?, shop: String, product: String) {
+    private static func finishProductLink(id: Int?, shop: String, product: String, from: VisitFrom) {
         if let pid = id, pid > 0 {
             let nav = NavCoordinator.shared
             nav.revealForPush(closeAll: true) {
                 DeepLinkRouter.shared.requestedTab = 0
+                nav.pendingProductFrom = from
                 nav.pendingProductId = pid
             }
             return

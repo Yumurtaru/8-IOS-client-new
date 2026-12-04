@@ -87,7 +87,9 @@ struct YumurtaApp: App {
                     if let url = activity.webpageURL { router.handleIncoming(url) }
                 }
                 .onChange(of: scenePhase) { phase in
+                    if phase == .background { Visits.backgrounded() }
                     if phase == .active {
+                        Visits.foreground()
                         AppDelegate.clearBadge()
                         AppUpdateStore.shared.onForeground()
                         // Виджеты и Live Activity заказа берут свежие данные при возврате в приложение
@@ -104,6 +106,8 @@ struct YumurtaApp: App {
                 .task {
                     // П-52: в фоне, запуск не ждёт (не чаще раза в 6 часов).
                     await MainActor.run { AppUpdateStore.shared.onForeground() }
+                    // П-106: холодный старт — onChange(scenePhase) не срабатывает, хвост очереди досылаем здесь.
+                    Visits.foreground()
                     await Push.shared.registerIfPossible()
                 }
         }

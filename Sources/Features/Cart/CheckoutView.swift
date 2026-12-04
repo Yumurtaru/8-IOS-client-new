@@ -199,6 +199,8 @@ struct CheckoutView: View {
     /// при открытом оформлении — на экране оставались адреса прежнего.
     @ObservedObject private var session = Session.shared
     @State private var showAuth = false
+    /// П-106: checkout_start — один раз за открытие экрана оформления (а не на каждый onAppear).
+    @State private var checkoutStartSent = false
     /// Промокод, применённый до выхода из аккаунта: после входа проверяем его заново.
     @State private var reapplyCode: String?
     /// Выбранный до выхода адрес: тот же человек вошёл снова — выбираем его же
@@ -754,7 +756,7 @@ struct CheckoutView: View {
         .onChange(of: cart.shopId) { _ in reloadForShop() }
         .onChange(of: session.token) { _ in resetForAccount() }
         // AT-3: неотвеченное оформление старше суток снимаем (корзина скажет, что проверить).
-        .onAppear { cart.expireStalePending(); restoreDraft(); Track.checkoutStarted(items: cart.lines.count) }
+        .onAppear { cart.expireStalePending(); restoreDraft(); Track.checkoutStarted(items: cart.lines.count); sendCheckoutStartOnce() }
         // Один параметр в onChange: двухпараметрический вариант — iOS 17, цель 16.0.
         .onChange(of: cart.lines.count) { _ in refreshPromo() }
         .onChange(of: cart.total) { _ in
@@ -2688,6 +2690,12 @@ extension CheckoutView {
     /// Ушли в корзину поправить количество и вернулись (или iOS выгрузила приложение в
     /// фоне) — комментарий, стол, промокод, комментарии к блюдам, оплата, время, чаевые и
     /// получатель раньше пропадали: экран создаётся заново, черновик жил только в памяти.
+    private func sendCheckoutStartOnce() {
+        guard !checkoutStartSent else { return }
+        checkoutStartSent = true
+        Visits.checkoutStart(shopId: cart.shopId)
+    }
+
     fileprivate func restoreDraft() {
         let d = CheckoutDraft.state
         guard let sid = d.shopId, sid == cart.shopId else { return }

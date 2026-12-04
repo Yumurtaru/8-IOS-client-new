@@ -224,15 +224,32 @@ struct ProductView: View {
     /// Фото товара во весь экран с зумом (тап по фото в галерее).
     @State private var photoViewer: ShopPhotoViewerItem?
 
-    init(id: Int) { _vm = StateObject(wrappedValue: ProductViewModel(id: id)) }
-    init(product: Product) { _vm = StateObject(wrappedValue: ProductViewModel(product: product)) }
+    /// П-106: откуда открыли карточку (home/search/menu/map/feed/push/link/promo/other) и поисковый запрос.
+    private var visitSource: String = "other"
+    private var visitQuery: String?
+    private var visitCampaign: String?
+
+    init(id: Int, source: String = "other", searchQuery: String? = nil, campaign: String? = nil) {
+        _vm = StateObject(wrappedValue: ProductViewModel(id: id))
+        visitSource = source; visitQuery = searchQuery; visitCampaign = campaign
+    }
+    init(product: Product, source: String = "other", searchQuery: String? = nil, campaign: String? = nil) {
+        _vm = StateObject(wrappedValue: ProductViewModel(product: product))
+        visitSource = source; visitQuery = searchQuery; visitCampaign = campaign
+    }
     init(service: ServiceItem, shopName: String?) {
         _vm = StateObject(wrappedValue: ProductViewModel(service: service, shopName: shopName))
     }
 
     private let heroHeight: CGFloat = 360
 
-    var body: some View { AnyView(rootScreenBody) }
+    /// П-106: счётчик посещений — только карточка товара (услуга — nil, не считаем).
+    private var visitTracker: VisitViewTracker {
+        let t: VisitViewTracker.Target? = (vm.mode == .product) ? vm.productId.map { VisitViewTracker.Target.product(id: $0) } : nil
+        return VisitViewTracker(target: t, source: visitSource, searchQuery: visitQuery, campaign: visitCampaign)
+    }
+
+    var body: some View { AnyView(rootScreenBody).modifier(visitTracker) }
 
     // Стирание типа корня (как в ProfileView, 4847301): глубокий тип View переполнял стек.
     @ViewBuilder private var rootScreenBody: some View {

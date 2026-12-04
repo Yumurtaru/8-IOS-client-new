@@ -235,7 +235,7 @@ struct CityMapView: View {
 
     @ViewBuilder private var routeView: some View {
         switch route {
-        case .shop(let slug): OrgView(shopSlug: slug)
+        case .shop(let slug): OrgView(shopSlug: slug, source: "map")
         case .post(let id): CityPostScreen(postId: id)
         case .none: EmptyView()
         }

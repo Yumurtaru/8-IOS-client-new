@@ -302,6 +302,8 @@ struct HomeView: View {
         case shop(Shop)
         case orgSlug(String)
         case product(Int)
+        case orgPromo(String)             // П-106: «Акции в городе» -> source promo
+        case productFrom(Int, VisitFrom)  // П-106: товар из push/ссылки — источник с переходом
         case listing(orgType: String, title: String)
         case becomeSeller
         case about
@@ -427,7 +429,7 @@ struct HomeView: View {
 
                     // kM_ios_promos: вместо баннера «О Yumurta» — акции заведений города
                     // («О Yumurta» теперь в Профиле).
-                    CityPromosBlock(cityId: session.cityId, onOpenShop: { go(.orgSlug($0)) })
+                    CityPromosBlock(cityId: session.cityId, onOpenShop: { go(.orgPromo($0)) })
 
                     if vm.loading {
                         loadingSkeleton
@@ -509,9 +511,11 @@ struct HomeView: View {
                 get: { route != nil }, set: { if !$0 { route = nil } }
             )) {
                 switch route {
-                case .shop(let s):                   OrgView(shop: s)
-                case .orgSlug(let slug):             OrgView(shopSlug: slug)
-                case .product(let id):               ProductView(id: id)
+                case .shop(let s):                   OrgView(shop: s, source: "home")
+                case .orgSlug(let slug):             OrgView(shopSlug: slug, source: "home")
+                case .orgPromo(let slug):            OrgView(shopSlug: slug, source: "promo")
+                case .product(let id):               ProductView(id: id, source: "home")
+                case .productFrom(let id, let from): ProductView(id: id, source: from.source, campaign: from.campaign)
                 case .listing(let type, let title):  ListingView(orgType: type, title: title, cityId: session.cityId)
                 case .becomeSeller:                  BecomeSellerView()
                 case .about:                         AboutView()
@@ -948,8 +952,10 @@ struct HomeView: View {
 
     private func openPendingProduct(_ id: Int?) {
         guard let id, id > 0 else { return }
+        let from = coord.pendingProductFrom
         coord.pendingProductId = nil
-        go(.product(id))
+        coord.pendingProductFrom = VisitFrom()
+        go(.productFrom(id, from))
     }
 
     // MARK: Fav bindings (с сервером, откат при ошибке)

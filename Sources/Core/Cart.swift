@@ -396,6 +396,7 @@ final class Cart: ObservableObject {
         lines[i].qty = snapCartQty(lines[i], lines[i].qty + qty)
         lines[i].serverWholesale = nil
         save()
+        Visits.addToCart(productId: productId, shopId: self.shopId, qty: qty)
         return true
     }
 
@@ -461,6 +462,7 @@ final class Cart: ObservableObject {
         }
         // Аналитика (AppMetrica) — не расчёт денег: Double допустим только здесь.
         Track.addToCart(id: product.id, name: product.name, price: Money.toDouble(product.price), qty: 1)
+        Visits.addToCart(productId: product.id, shopId: shopId, qty: qty)
         save()
         return true
     }

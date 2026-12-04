@@ -77,6 +77,7 @@ enum AppRoute: Equatable {
         case .product(let id):
             nav.revealForPush(closeAll: true) {
                 router.requestedTab = 0
+                nav.pendingProductFrom = VisitFrom(source: "other")
                 nav.pendingProductId = id
             }
         }

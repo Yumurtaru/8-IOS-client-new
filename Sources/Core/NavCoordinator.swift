@@ -32,6 +32,8 @@ final class NavCoordinator: ObservableObject {
     /// navigationDestination (см. предупреждение в HomeView), поэтому втиснуть
     /// туда ещё один маршрут нельзя.
     @Published var pendingOrgSlug: String?
+    /// П-106: откуда пришёл переход (push / ссылка / QR ...) — выставляется вместе со slug.
+    var pendingOrgFrom = VisitFrom()
 
     /// Показать раздел «Жильё» (поиск → карточка объекта → мои поездки).
     /// Как и корзина, он открывается ПОВЕРХ активного таба: вход — чип «Жильё»
@@ -49,6 +51,8 @@ final class NavCoordinator: ObservableObject {
     /// type). Раньше тап открывал приложение и ничего не показывал. Главная
     /// открывает карточку и сбрасывает значение.
     @Published var pendingProductId: Int?
+    /// П-106: источник перехода к товару — выставляется ДО pendingProductId.
+    var pendingProductFrom = VisitFrom()
 
     /// Общий заказ (П-72 п.3): код из ссылки /g/{code}, yumurta://g/{code}, push
     /// group_cart или кнопки в корзине. GroupCartPresenter показывает экран поверх вкладок.
@@ -77,7 +81,7 @@ final class NavCoordinator: ObservableObject {
     func openCart() { showCart = true }
     func openLodging() { showLodging = true }
     /// Слаг из ссылки или push идёт в путь запроса к API — только «правильные» символы.
-    func openOrg(slug: String) {
+    func openOrg(slug: String, from: VisitFrom = VisitFrom()) {
         guard slug.range(of: "^[A-Za-z0-9_-]{1,200}$", options: .regularExpression) != nil else { return }
         // Открыты корзина или чат — сначала закрываем их: с одной вьюхи SwiftUI
         // не покажет вторую шторку, и организация из пуша не открылась бы.
@@ -90,9 +94,11 @@ final class NavCoordinator: ObservableObject {
             showLodging = false
             profileOpen = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.pendingOrgFrom = from
                 self?.pendingOrgSlug = slug
             }
         } else {
+            pendingOrgFrom = from
             pendingOrgSlug = slug
         }
     }

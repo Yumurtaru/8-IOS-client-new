@@ -487,10 +487,26 @@ struct OrgView: View {
     /// Версия без авто-прокрутки: вход по deeplink / push.
     func orgNoAutoScroll() -> OrgView { var c = self; c.allowAutoScroll = false; return c }
 
-    init(shop: Shop) { _vm = StateObject(wrappedValue: OrgViewModel(shop: shop)) }
-    init(shopSlug: String) { _vm = StateObject(wrappedValue: OrgViewModel(shopSlug: shopSlug)) }
+    /// П-106: откуда открыли заведение (home/search/menu/map/feed/push/link/promo/other) и поисковый запрос.
+    private var visitSource: String = "other"
+    private var visitQuery: String?
+    private var visitCampaign: String?
 
-    var body: some View { AnyView(rootScreenBody) }
+    init(shop: Shop, source: String = "other", searchQuery: String? = nil, campaign: String? = nil) {
+        _vm = StateObject(wrappedValue: OrgViewModel(shop: shop))
+        visitSource = source; visitQuery = searchQuery; visitCampaign = campaign
+    }
+    init(shopSlug: String, source: String = "other", searchQuery: String? = nil, campaign: String? = nil) {
+        _vm = StateObject(wrappedValue: OrgViewModel(shopSlug: shopSlug))
+        visitSource = source; visitQuery = searchQuery; visitCampaign = campaign
+    }
+
+    /// П-106: счётчик посещений — показ экрана от 1 с, при уходе событие shop_view.
+    private var visitTracker: VisitViewTracker {
+        VisitViewTracker(target: vm.slug.isEmpty ? nil : .shop(slug: vm.slug), source: visitSource, searchQuery: visitQuery, campaign: visitCampaign)
+    }
+
+    var body: some View { AnyView(rootScreenBody).modifier(visitTracker) }
 
     // Стирание типа корня (как в ProfileView, 4847301): глубокий тип View переполнял стек.
     @ViewBuilder private var rootScreenBody: some View {
@@ -540,7 +556,7 @@ struct OrgView: View {
             get: { pushedProduct != nil || pushedService != nil },
             set: { if !$0 { pushedProduct = nil; pushedService = nil } }
         )) {
-            if let id = pushedProduct { ProductView(id: id) }
+            if let id = pushedProduct { ProductView(id: id, source: "menu") }
             else if let s = pushedService { ProductView(service: s, shopName: vm.detail?.name) }
         }
         // Вход для гостя при попытке записи на услугу (self-contained шит).
