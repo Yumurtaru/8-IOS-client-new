@@ -655,7 +655,7 @@ struct OrgView: View {
 
     /// Меню загружено и без ошибок / паузы: можно один раз показать, что товары ниже.
     private var autoScrollReady: Bool {
-        allowAutoScroll && vm.detail != nil && vm.error == nil && vm.productsError == nil
+        OrgAutoScroll.enabled && allowAutoScroll && vm.detail != nil && vm.error == nil && vm.productsError == nil
             && !vm.isService && !vm.products.isEmpty && !isPaused
     }
 
@@ -2129,6 +2129,8 @@ extension Money {
 
 /// Заведения, где первая авто-прокрутка к меню уже была (UserDefaults, массив Int, не больше 500).
 enum OrgAutoScroll {
+    /// Владелец 04.12: «убери автоматическое движение вниз» — выключено (код оставлен).
+    static let enabled = false
     private static let key = "org_autoscroll_seen"
     static func seen(_ id: Int) -> Bool {
         (UserDefaults.standard.array(forKey: key) as? [Int] ?? []).contains(id)
