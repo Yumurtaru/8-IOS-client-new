@@ -1354,6 +1354,32 @@ struct OrgView: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 54)   // под кнопками «‹ ↗ ♡» (8 + 38 + зазор)
+        // Лента закреплена — под кнопками и строкой состояния сплошной фон с названием заведения,
+        // иначе товары просвечивали за «‹ ↗ ♡» и часами (жалоба владельца 04.12).
+        .background(alignment: .top) {
+            if tabsPinned && !categories.isEmpty && !menuSearching {
+                pinnedHeaderBackdrop
+            }
+        }
+    }
+
+    /// Сплошная «шапка» за кнопками и закреплённой лентой: от верха экрана до низа ленты.
+    private var pinnedHeaderBackdrop: some View {
+        ZStack(alignment: .top) {
+            YMColor.bg
+            if let name = vm.detail?.name, !name.isEmpty {
+                Text(name)
+                    .font(YMFont.headline)
+                    .foregroundStyle(YMColor.text)
+                    .lineLimit(1)
+                    .padding(.horizontal, 128)   // между «‹» слева и «QR ↗ ♡» справа
+                    .padding(.top, 17)           // по центру строки кнопок (8 + 38/2 − половина строки)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 54 + 48)
+        .ignoresSafeArea(edges: .top)
+        .transition(.opacity)
     }
 
     /// Строка поиска по меню.
