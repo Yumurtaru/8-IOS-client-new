@@ -108,6 +108,13 @@ targets:
         com.apple.developer.associated-domains:
           - applinks:yumurta.ru
           - webcredentials:yumurta.ru
+        # П-110: «Вход с Apple». Строку ниже РАСКОММЕНТИРОВАТЬ только после того, как
+        # у App ID ru.marketplace.client.premium включён Sign In with Apple
+        # (developer.apple.com) и профиль yumurta_appstore перевыпущен в Codemagic —
+        # иначе подпись .ipa упадёт. Пока строки нет, нативный вход вернёт ошибку;
+        # кнопка скрыта, пока сервер не пришлёт apple_signin: true.
+        # ОДНОВРЕМЕННО поставить AppleSignIn.enabledInBuild = true в Sources/Core/AppleSignIn.swift.
+        # com.apple.developer.applesignin: [Default]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ru.marketplace.client.premium

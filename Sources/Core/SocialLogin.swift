@@ -25,6 +25,15 @@ struct SocialProvider: Decodable {
 
 struct SocialConfig: Decodable {
     let providers: [SocialProvider]?
+    /// П-110: сервер включил «Вход с Apple» (apple_signin; bool/0/1/строка). Нет поля — кнопки нет.
+    let appleSignin: Bool?
+
+    private enum K: String, CodingKey { case providers, appleSignin }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        providers = try? c.decodeIfPresent([SocialProvider].self, forKey: .providers)
+        appleSignin = (try? c.decodeIfPresent(LenientBool.self, forKey: .appleSignin))?.wrappedValue
+    }
 }
 
 /// Чистая логика: PKCE, адрес старта, разбор возврата.

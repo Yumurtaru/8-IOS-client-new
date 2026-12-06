@@ -20,6 +20,7 @@
 
 import SwiftUI
 import UIKit
+import AuthenticationServices
 
 // MARK: - DTO (полезная нагрузка `data` конверта v1)
 
@@ -151,6 +152,12 @@ struct AuthView: View {
     @State private var providers: [SocialProvider] = []
     @State private var socialBusy = false
     @State private var social = SocialLoginSession()
+    /// П-110: сервер включил «Вход с Apple» (apple_signin) + сырой nonce текущей попытки.
+    @State private var appleEnabled = false
+    @State private var appleNonce = ""
+    /// Идёт вход с Apple (от onRequest до onCompletion): второй onRequest nonce не перезаписывает.
+    @State private var appleInFlight = false
+    @Environment(\.colorScheme) private var colorScheme
 
     @FocusState private var focused: Field?
     private enum Field { case login, password, name, phone, email, newPassword, code }
@@ -311,12 +318,14 @@ struct AuthView: View {
 
     @ViewBuilder
     private var socialButtons: some View {
-        if !providers.isEmpty {
+        if !providers.isEmpty || appleEnabled {
             VStack(spacing: YMSpace.sm) {
                 Text("Или войти через")
                     .font(YMFont.caption)
                     .foregroundStyle(YMColor.muted)
                     .frame(maxWidth: .infinity)
+                // П-110: «Вход с Apple» — выше остальных (правило App Store 4.8).
+                if appleEnabled { appleButton }
                 ForEach(providers, id: \.stableId) { p in
                     Button {
                         Haptics.light()
@@ -347,8 +356,92 @@ struct AuthView: View {
         do {
             let cfg: SocialConfig = try await API.shared.get("api/v1/auth/social/config")
             providers = (cfg.providers ?? []).filter { $0.isUsable }
+            appleEnabled = AppleSignIn.enabledInBuild && cfg.appleSignin == true
         } catch {
             providers = []
+            appleEnabled = false
+        }
+    }
+
+    // MARK: П-110 Вход с Apple
+
+    private var appleButton: some View {
+        SignInWithAppleButton(.signIn) { request in
+            // Сырой nonce храним у себя, в Apple уходит его SHA-256.
+            if !appleInFlight || appleNonce.isEmpty {
+                appleNonce = AppleSignIn.newNonce()
+                appleInFlight = true
+            }
+            let raw = appleNonce
+            request.requestedScopes = [.fullName, .email]
+            request.nonce = AppleSignIn.sha256Hex(raw)
+        } onCompletion: { result in
+            handleApple(result)
+        }
+        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+        .id(colorScheme)
+        .frame(height: 48)
+        .clipShape(RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+        .allowsHitTesting(pdChecked && !busy && !socialBusy)
+        .opacity(pdChecked ? 1 : 0.55)
+        // Без галочки ПДн нажатие не доходит до Apple — показываем ту же подсказку, что у соцсетей.
+        .overlay {
+            if !pdChecked && !busy && !socialBusy {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { pdError = true; Haptics.error() }
+            }
+        }
+        .accessibilityLabel("Войти с Apple")
+    }
+
+    @MainActor
+    private func handleApple(_ result: Result<ASAuthorization, Error>) {
+        // Ответ без нашего запроса (или второй на тот же nonce) — игнорируем.
+        guard appleInFlight else { return }
+        appleInFlight = false
+        // Уже идёт вход — молча.
+        if busy || socialBusy { return }
+        switch result {
+        case .failure(let err):
+            if let e = err as? ASAuthorizationError, e.code == .canceled { return }
+            error = AppleSignIn.textFailed; Haptics.error()
+        case .success(let auth):
+            guard let cred = auth.credential as? ASAuthorizationAppleIDCredential,
+                  var json = AppleSignIn.body(cred, nonce: appleNonce) else {
+                error = AppleSignIn.textFailed; Haptics.error()
+                return
+            }
+            guard PdConsent.allowed(pdChecked) else { pdError = true; Haptics.error(); return }
+            json.merge(PdConsent.fields(PdConsent.now())) { _, new in new }
+            socialBusy = true; busy = true; error = nil
+            sendApple(json, appleUserId: cred.user)
+        }
+    }
+
+    private func sendApple(_ json: [String: Any], appleUserId: String) {
+        Task { @MainActor in
+            defer { socialBusy = false }
+            do {
+                let t: AuthTokens = try await API.shared.postJSON("api/v1/auth/apple", json: json)
+                finish(t, social: true)
+                // Запоминаем только после успешного входа (finish выше сам не стирает id).
+                if session.isLoggedIn { AppleSignInState.remember(appleUserId) }
+            } catch {
+                busy = false
+                if error is CancellationError { return }
+                if let api = error as? APIError {
+                    switch api {
+                    case .http(let s) where s == 404:
+                        self.error = AppleSignIn.textUnavailable; Haptics.error(); return
+                    case .rejected(let status, _, _) where status == 404:
+                        self.error = AppleSignIn.textUnavailable; Haptics.error(); return
+                    default:
+                        break
+                    }
+                }
+                fail(error, fallback: AppleSignIn.textFailed)
+            }
         }
     }
 

@@ -110,6 +110,7 @@ final class Session: ObservableObject {
     func signIn(_ token: String, refresh: String? = nil) {
         signedOutExplicitly = false
         sessionExpired = false
+        AppleSignInState.forget()   // П-110: новый вход — Apple id прежнего стираем (AuthView запомнит свой после finish)
         // Вошли — отложенная отвязка push прежнего выхода больше не нужна (иначе отвязала бы нового человека).
         Push.shared.clearPendingUnbind()
         accountEpoch += 1
@@ -137,6 +138,7 @@ final class Session: ObservableObject {
         accountEpoch += 1
         token = nil
         TokenStore.clear()
+        AppleSignInState.forget()   // П-110: Apple user id прежнего входа не переживает выход
         CardSecretStore.clear()   // К-57: секрет одноразового QR карты — из Keychain
         BonusCardCache.code = nil; BonusCardCache.balance = nil
         API.clearCookies()   // cookie прежних версий не должны пережить выход

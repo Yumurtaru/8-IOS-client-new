@@ -101,6 +101,8 @@ struct YumurtaApp: App {
                         // разрешение включили в Настройках). Уже отправленная связка повторно не уходит.
                         AppDelegate.registerIfAuthorizedNow()
                         Task { await Push.shared.registerIfPossible() }
+                        // П-110: вход был через Apple и доступ отозван в настройках Apple ID — выходим (не чаще раза в час).
+                        Task { await AppleSignInState.verifyIfNeeded() }
                     }
                 }
                 .task {
@@ -109,6 +111,8 @@ struct YumurtaApp: App {
                     // П-106: холодный старт — onChange(scenePhase) не срабатывает, хвост очереди досылаем здесь.
                     Visits.foreground()
                     await Push.shared.registerIfPossible()
+                    // П-110: холодный старт — scenePhase не срабатывает; лимит «раз в час» внутри.
+                    await AppleSignInState.verifyIfNeeded()
                 }
         }
     }
