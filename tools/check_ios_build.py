@@ -434,6 +434,22 @@ for f, text in src.items():
         if ext_at is not None and depth <= ext_at and '}' in code:
             ext_at = None
 
+# 15. СКЛЕЕННЫЕ СТРОКИ: правка съела перевод строки — «self.a = x                    self.b = y» или
+#     «self.order = o                    }». Компилятор: «Consecutive statements on a line must be separated by ';'»
+#     (покупатель iOS, круг Ц, OrderDetailView:302 — нашло только ревью). Признак: присваивание или вызов,
+#     затем 6+ пробелов и начало новой инструкции или «}» в той же строке (выровненные case … return не трогаем).
+_GLUED = re.compile(r'^\s*(?!case\b|default\b)[^/"]*?[\w\)\]\?!"](\s{6,})(self\.\w|let\s|var\s|guard\s|if\s|await\s|return\b|try\s|\}\s*$)')
+for f, text in src.items():
+    for i, ln in enumerate(text.split('\n'), 1):
+        code = ln.rstrip('\r')
+        if code.lstrip().startswith('//'):
+            continue
+        code = code.split(' //')[0]
+        if '=' not in code and '(' not in code:
+            continue
+        if _GLUED.match(code):
+            add('СКЛЕЙКА', f, i, 'две инструкции в одной строке через пробелы — пропал перевод строки')
+
 out.sort(key=lambda p: (p[0], p[1], p[2]))
 for kind, f, line, msg in out:
     print(f'{kind:12} {f}:{line}  {msg}')
