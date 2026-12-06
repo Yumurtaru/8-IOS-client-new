@@ -189,6 +189,8 @@ struct CheckoutView: View {
     var onBack: () -> Void = {}
     /// AT-3: исход оформления неизвестен — «Проверить мои заказы».
     var onOpenOrders: () -> Void = {}
+    /// П-112: заведение заблокировано для посетителя — корзина очищена, уходим на главную.
+    var onShopBlocked: () -> Void = {}
     /// П-72 п.3: оформление общего заказа (владелец) — то же тело, но на
     /// api/v1/group-carts/{code}/checkout. nil — обычный заказ.
     var groupCode: String? = nil
@@ -239,6 +241,8 @@ struct CheckoutView: View {
     @State private var errorText: String?
     /// AT-3: «Изменить заказ» при неизвестном исходе — только после предупреждения.
     @State private var askAbandon = false
+    /// П-112: ответ 403 shop_blocked — сообщение «Заведение недоступно», потом очистка корзины.
+    @State private var shopBlockedAlert = false
     /// AT-2: «Цены обновились: было X, стало Y» — над кнопкой.
     @State private var priceNote: String?
     /// AT-2: сверяем цены строк с магазином — итог ещё может смениться.
@@ -625,7 +629,14 @@ struct CheckoutView: View {
             await MainActor.run { if cart.shopSlug == slug { shop = loaded; shopLoadError = nil; applyDraftTime() } }
         } catch is CancellationError {
         } catch {
-            await MainActor.run { shopLoadError = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить условия заведения" }
+            await MainActor.run {
+                if (error as? APIError)?.isShopBlocked == true {
+                    // Пока грузили, корзина перешла к другому заведению — чужую корзину не трогаем.
+                    if cart.shopSlug == slug { shopBlockedHit() }
+                    return
+                }
+                shopLoadError = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить условия заведения"
+            }
         }
     }
 
@@ -711,6 +722,11 @@ struct CheckoutView: View {
             }
         }
         .navigationBarHidden(true)
+        .background(
+            Color.clear.alert("Заведение недоступно", isPresented: $shopBlockedAlert) {
+                Button("На главную") { finishShopBlocked() }
+            }
+        )
         .alert("Изменить заказ?", isPresented: $askAbandon) {
             Button("Всё равно изменить", role: .destructive) {
                 cart.abandonPendingOrder()
@@ -2294,7 +2310,10 @@ struct CheckoutView: View {
                     errorText = groupBusy ? "Заказ ещё оформляется — подождите и нажмите «Повторить»" : error.localizedDescription
                     placing = false
                     let api = error as? APIError
-                    if groupBusy {
+                    if api?.isShopBlocked == true {
+                        // П-112: заведение недоступно — без повторов, сообщение и очистка корзины.
+                        shopBlockedHit()
+                    } else if groupBusy {
                         // Исход неизвестен: перечитываем «Мои заказы» сами не нужно — повтор тем же ключом даст duplicate.
                     } else if api?.isOrderPriceChanged == true {
                         // А113: цены в магазине изменились — заказ НЕ создан (сервер
@@ -2322,6 +2341,22 @@ struct CheckoutView: View {
                 }
             }
         }
+    }
+
+    /// П-112: показать «Заведение недоступно»; черновик и корзина чистятся по кнопке (пустая корзина закрыла бы экран раньше).
+    private func shopBlockedHit() {
+        errorText = nil
+        shopBlockedAlert = true
+    }
+
+    /// П-112: корзина этого заведения и черновик заказа удаляются, возврат на главную.
+    private func finishShopBlocked() {
+        // Общий заказ живёт на отдельной корзине группы — личную не трогаем.
+        if groupCode == nil {
+            CheckoutDraft.clear()
+            cart.clear()
+        }
+        onShopBlocked()
     }
 
     /// Отказ оформления, который не разобран выше (price_changed, paused, idempotency_key_reused).

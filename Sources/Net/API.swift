@@ -21,6 +21,9 @@ enum APIError: LocalizedError {
     /// П-23: отказ 4xx с кодом и details. Текст тот же, что у .server, но экран
     /// может различить 409 «отзыв уже оставлен», 422 need=email_code, 429.
     case rejected(status: Int, message: String, details: [String: String]?)
+    /// П-112: 403 с errors.code == "shop_blocked" — заведение недоступно этому посетителю.
+    /// Окончательный ответ: не повторяем, причину не показываем.
+    case shopBlocked
     var errorDescription: String? {
         switch self {
         case .server(let m): return m
@@ -33,7 +36,13 @@ enum APIError: LocalizedError {
         case .guestNeedsLogin: return "Войдите, чтобы продолжить"
         case .decoding:      return "Ошибка ответа сервера — обновите приложение"
         case .walletShortage(_, _, _, let m): return m
+        case .shopBlocked: return "Заведение недоступно"
         }
+    }
+    /// П-112: заведение заблокировано для этого посетителя.
+    var isShopBlocked: Bool {
+        if case .shopBlocked = self { return true }
+        return false
     }
     /// Текст для 4xx без сообщения сервера (страница nginx, пустое тело).
     /// Раньше человек видел «Ошибка 413» или «Ошибка 404».
@@ -166,7 +175,7 @@ enum APIError: LocalizedError {
         switch self {
         case .network, .timeout, .http, .server, .decoding: return true
         case .rejected(let status, _, _): return status == 408 || idempotencyCode == "idempotency_in_progress"
-        case .unauthorized, .guestNeedsLogin, .walletShortage, .notConnected: return false
+        case .unauthorized, .guestNeedsLogin, .walletShortage, .notConnected, .shopBlocked: return false
         }
     }
 }
@@ -298,6 +307,11 @@ final class API {
         if !value.isEmpty { req.setValue(value, forHTTPHeaderField: "X-App-Version") }
         req.setValue("buyer", forHTTPHeaderField: "X-Client")
         req.setValue("ios", forHTTPHeaderField: "X-Platform")
+        // П-112: идентификатор установки — во всех запросах к нашему API (сервер хранит только HMAC).
+        // Уже выставленный явно (events) не трогаем; нет id — заголовок не ставим.
+        if req.value(forHTTPHeaderField: "X-Device-Id") == nil, let d = InstallInfo.deviceId, !d.isEmpty {
+            req.setValue(d, forHTTPHeaderField: "X-Device-Id")
+        }
     }
 
     private func makeRequest(_ method: String, _ path: String, query: [String: String] = [:], body: Encodable? = nil) throws -> URLRequest {
@@ -440,6 +454,10 @@ final class API {
 
         do {
             let env = try decoder.decode(APIEnvelope<T>.self, from: data)
+            // П-112: 403 shop_blocked — отдельная ошибка (errors может быть [] — тогда code nil).
+            if status == 403, env.errors?.code == "shop_blocked" || env.error?.code == "shop_blocked" {
+                throw APIError.shopBlocked
+            }
             // 409 с суммами need/balance/missing — это «не хватает на кошельке».
             // Разбираем ДО общей ветки success == false, иначе экран получил бы
             // только текст и не смог бы дать кнопку «Пополнить».

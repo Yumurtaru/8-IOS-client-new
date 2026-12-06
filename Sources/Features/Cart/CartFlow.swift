@@ -63,6 +63,11 @@ struct CartFlow: View {
                             NavCoordinator.shared.revealForPush(closeAll: true) {
                                 DeepLinkRouter.shared.requestedTab = 3
                             }
+                        },
+                        // П-112: заведение заблокировано — корзина уже очищена, закрываем флоу.
+                        onShopBlocked: {
+                            path.removeAll()
+                            onClose()
                         }
                     )
                 case .success:

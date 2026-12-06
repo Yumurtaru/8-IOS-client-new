@@ -12,6 +12,8 @@ struct APIEnvelope<T: Decodable>: Decodable { let success: Bool?; let data: T?; 
 struct SiteFieldErrors: Decodable {
     /// Первый непустой текст каждого поля (поля по алфавиту — порядок стабилен).
     let messages: [String]
+    /// П-112: машинный код (`errors.code`, например shop_blocked); нет — nil.
+    let code: String?
     private struct Key: CodingKey {
         var stringValue: String
         var intValue: Int?
@@ -19,7 +21,8 @@ struct SiteFieldErrors: Decodable {
         init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
     }
     init(from decoder: Decoder) throws {
-        guard let c = try? decoder.container(keyedBy: Key.self) else { messages = []; return }
+        guard let c = try? decoder.container(keyedBy: Key.self) else { messages = []; code = nil; return }
+        code = Key(stringValue: "code").flatMap { try? c.decode(String.self, forKey: $0) }
         var found: [(String, String)] = []
         for k in c.allKeys {
             if let s = try? c.decode(String.self, forKey: k), !s.isEmpty {

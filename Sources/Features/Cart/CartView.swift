@@ -45,6 +45,8 @@ struct CartView: View {
     @State private var stockNotes: [String: CartV2StockNote] = [:]
     @State private var stockCaps: [String: Double] = [:]
     @State private var priceNote: String?
+    /// П-112: сверка корзины получила 403 shop_blocked — сообщение, затем очистка корзины и на главную.
+    @State private var shopBlockedAlert = false
 
     private var serviceFee: Decimal { Fees.service(subtotal: cart.total, shop: feeShop) }
     private var cartGrand: Decimal { cart.total + serviceFee }
@@ -99,7 +101,16 @@ struct CartView: View {
         let body = CartValidateBody(shopId: sid, items: sent.map {
             PromoCartItem(productId: $0.productId, qty: $0.qty, modifiers: $0.modifierIds)
         })
-        let v: CartValidateResult? = try? await API.shared.post("api/cart/validate", body: body)
+        let v: CartValidateResult?
+        do {
+            v = try await API.shared.post("api/cart/validate", body: body)
+        } catch {
+            v = nil
+            if (error as? APIError)?.isShopBlocked == true, !Task.isCancelled {
+                await MainActor.run { shopBlockedAlert = true }
+                return
+            }
+        }
         if Task.isCancelled { return }
         await MainActor.run { applyValidation(v, sent: sent, sig: sig) }
     }
@@ -219,6 +230,13 @@ struct CartView: View {
             }
         }
         .navigationBarHidden(true)
+        .alert("Заведение недоступно", isPresented: $shopBlockedAlert) {
+            Button("На главную") {
+                CheckoutDraft.clear()
+                cart.clear()
+                onClose()
+            }
+        }
         .task(id: cart.shopSlug) { await loadFeeShop() }
         // cart №3: сверка состава с магазином (остатки, стоп-лист, цены).
         .task(id: validateSig) { await validateCart(validateSig) }

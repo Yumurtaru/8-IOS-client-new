@@ -276,6 +276,7 @@ struct GroupCartView: View {
                                     DeepLinkRouter.shared.requestedTab = 3
                                 }
                             },
+                            onShopBlocked: { path.removeAll() },
                             groupCode: code
                         )
                     case .success:

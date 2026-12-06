@@ -188,6 +188,8 @@ final class OrgViewModel: ObservableObject {
     /// (try?), и меню показывало «В этом разделе пока пусто» без «Повторить».
     @Published var productsError: String?
     @Published var productsReloading = false
+    /// П-112: сервер ответил 403 shop_blocked — вместо содержимого заглушка, без повторов.
+    @Published var blocked = false
     /// ♥ не сохранилось (нет связи, нужно войти, отказ сервера): раньше
     /// сердечко молча возвращалось назад — теперь причина коротким сообщением.
     @Published var favError: String?
@@ -230,6 +232,7 @@ final class OrgViewModel: ObservableObject {
 
     func load() async {
         guard !slug.isEmpty else { error = "Нет данных заведения"; loading = false; return }
+        if blocked { return }
         loading = true; error = nil
         do {
             // П-95: ETag/If-None-Match — 304 (не изменилось) отдаёт сохранённую карточку.
@@ -263,15 +266,19 @@ final class OrgViewModel: ObservableObject {
                 }
             } catch is CancellationError {
             } catch {
+                if (error as? APIError)?.isShopBlocked == true { blocked = true }
                 productsError = error.localizedDescription
             }
         } catch is CancellationError {
             // отмена — молча
         } catch {
+            if (error as? APIError)?.isShopBlocked == true { blocked = true }
             self.error = error.localizedDescription
         }
         loading = false
         lastLoaded = Date()
+        // П-112: заведение недоступно — остальное (категории, услуги, избранное, отзывы) не грузим.
+        if blocked { return }
         // Категории товаров магазина: отдельный запрос по shopId (паритет с Android
         // Repo.categories(shopId)). GET api/v1/categories?shop_id=<id> -> [Category].
         // Нужны для меню-табов и фильтра filteredProducts (product.categoryId == cat.id).
@@ -306,7 +313,7 @@ final class OrgViewModel: ObservableObject {
     /// «Потянуть, чтобы обновить» и возврат из фона: тихо перечитываем карточку и меню — без экрана
     /// загрузки и сброса прокрутки. force=false — не чаще раза в 60 с. Сбой сети ничего не стирает.
     func refresh(force: Bool) async {
-        guard detail != nil, !loading, !slug.isEmpty else { return }
+        guard detail != nil, !loading, !blocked, !slug.isEmpty else { return }
         if !force, Date().timeIntervalSince(lastLoaded) < 60 { return }
         lastLoaded = Date()
         let fresh: ShopDetail? = try? await API.shared.getConditional("api/v1/shops/\(slug)", fresh: true)
@@ -333,7 +340,7 @@ final class OrgViewModel: ObservableObject {
 
     /// «Повторить» под меню, когда карточка загрузилась, а меню — нет.
     func reloadProducts() async {
-        guard !productsReloading else { return }
+        guard !productsReloading, !blocked else { return }
         productsReloading = true
         do {
             products = try await fetchShopMenu(slug: slug).items
@@ -628,7 +635,9 @@ struct OrgView: View {
         ZStack(alignment: .top) {
             YMColor.bg.ignoresSafeArea()
 
-            if vm.loading && vm.detail == nil {
+            if vm.blocked {
+                ShopBlockedView { Haptics.light(); dismiss() }
+            } else if vm.loading && vm.detail == nil {
                 loadingState
             } else if let e = vm.error, vm.detail == nil {
                 errorState(e)
@@ -641,7 +650,7 @@ struct OrgView: View {
                 bottomBar
             }
 
-            topControls
+            if !vm.blocked { topControls }
         }
         .navigationBarHidden(true)
         // «Дыхание» обложки включает/гасит сама обложка (onAppear/onDisappear у hero) и прокрутка (heroVisible).

@@ -29,6 +29,8 @@ final class ProductViewModel: ObservableObject {
     @Published var slots: [Slot] = []
     @Published var loading = true
     @Published var error: String?
+    /// П-112: 403 shop_blocked — заглушка «Заведение недоступно», без повторов.
+    @Published var blocked = false
     @Published var booked = false
     /// Запрос записи в пути — кнопка «Записаться» неактивна.
     @Published var booking = false
@@ -69,6 +71,7 @@ final class ProductViewModel: ObservableObject {
     }
 
     func load() async {
+        if blocked { return }
         loading = true; error = nil
         switch mode {
         case .product:
@@ -87,8 +90,10 @@ final class ProductViewModel: ObservableObject {
             } catch {
                 // Круг Д (catalog №5): товара больше нет — убираем из «Недавно смотрели».
                 if (error as? APIError)?.rejectStatus == 404 { RecentStore.remove(id) }
+                if (error as? APIError)?.isShopBlocked == true { blocked = true }
                 self.error = error.localizedDescription
             }
+            if blocked { loading = false; return }
             // Похожие товары грузим отдельно: ошибка/пусто не мешает карточке товара.
             await loadRecommended()
             if let v: [ProductVideo] = try? await API.shared.list("api/v1/products/\(id)/videos") { videos = v }
@@ -261,7 +266,9 @@ struct ProductView: View {
         ZStack(alignment: .top) {
             YMUi.screenBg.ignoresSafeArea()
 
-            if vm.loading && vm.detail == nil && vm.mode == .product {
+            if vm.blocked {
+                ShopBlockedView { Haptics.light(); dismiss() }
+            } else if vm.loading && vm.detail == nil && vm.mode == .product {
                 loadingState
             } else if let e = vm.error, vm.detail == nil, vm.mode == .product {
                 errorState(e)
@@ -269,7 +276,7 @@ struct ProductView: View {
                 content
                 bottomBar
             }
-            topControls
+            if !vm.blocked { topControls }
         }
         .navigationBarHidden(true)
         // Причина отказа ♥ — над нижней кнопкой «В корзину».
@@ -305,7 +312,7 @@ struct ProductView: View {
         .task {
             // Товар и рекомендации — один раз; избранное — при каждом появлении.
             if vm.detail == nil { await vm.load() }
-            else if vm.recommended.isEmpty { await vm.loadRecommended() }
+            else if vm.recommended.isEmpty, !vm.blocked { await vm.loadRecommended() }
             syncQtyDefaults()
             preselectRequired()
             await loadFav()
