@@ -212,6 +212,7 @@ struct GiftDetailView: View {
         .refreshable { await load() }
         .onAppear { onScreen = true; syncBrightness() }
         .onDisappear { onScreen = false; restoreBrightness() }
+        .sensitiveContent()   // Круг Х: QR подарка скрыт в переключателе и при записи экрана
         // Круг Д (gifts №4): push по подарку (выдан / возвращён) — открытый QR перечитывается сразу.
         .onReceive(NotificationCenter.default.publisher(for: .ymGiftPushed)) { n in
             if let id = n.object as? Int, id != giftId { return }

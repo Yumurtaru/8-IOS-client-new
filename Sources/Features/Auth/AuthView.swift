@@ -82,6 +82,8 @@ enum AuthLastUser {
             CityFindHistory.clear()
             RecentStore.clear()
             OrderChatDraft.clearAll()
+            ThreadOutbox.clearAll()
+            PDExportFile.purge()
             // Черновик оформления (комментарий, стол, промокод) прежнего
             // человека не должен достаться новому.
             CheckoutDraft.clear()

@@ -112,8 +112,10 @@ enum CityJSON {
         let sec = Int(Date().timeIntervalSince(d))
         if sec < 60 { return "только что" }
         if sec < 3600 { return "\(sec / 60) мин назад" }
-        if sec < 86400 { return "\(sec / 3600) ч назад" }
-        if sec < 172800 { return "вчера" }
+        // Круг Х: «вчера» — по календарному дню, а не по 24–48 часам (в 00:30 запись 22:00 — уже «вчера»).
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "\(sec / 3600) ч назад" }
+        if cal.isDateInYesterday(d) { return "вчера" }
         return agoDateFormatter.string(from: d)
     }
 

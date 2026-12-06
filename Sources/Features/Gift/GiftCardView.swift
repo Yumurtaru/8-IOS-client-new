@@ -25,6 +25,11 @@ struct GiftCardView: View {
     @State private var activateResult: (text: String, ok: Bool)?
     /// Круг Д (gifts №2): сертификаты, привязанные к аккаунту (GET api/profile/bonuses → gift_cards).
     @State private var myCards: [MineGiftCard] = []
+    /// Круг Х: код сертификата в списке скрыт маской; «Показать» — на 30 с.
+    @State private var revealedId: String?
+    /// Круг Х: код строки списка, проверяемый без показа в поле ввода (если код не открыт кнопкой «Показать»).
+    @State private var hiddenCheckCode: String?
+    private var effectiveCode: String { hiddenCheckCode ?? code }
 
     private var canCheck: Bool {
         code.trimmingCharacters(in: .whitespaces).count >= 4 && !loading
@@ -65,6 +70,12 @@ struct GiftCardView: View {
         .navigationTitle("Подарочная карта")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: session.isLoggedIn) { await loadMyCards() }
+        .task(id: revealedId) {
+            guard revealedId != nil else { return }
+            try? await Task.sleep(nanoseconds: GiftCodeMask.revealSeconds * 1_000_000_000)
+            if !Task.isCancelled { revealedId = nil }
+        }
+        .sensitiveContent()
     }
 
     // MARK: - Мои сертификаты (привязанные к аккаунту)
@@ -83,28 +94,36 @@ struct GiftCardView: View {
         let left = Money.format(c.balance ?? 0)
         let until: String = (c.expiresAt ?? "").isEmpty ? "бессрочно" : "до \(DateFmt.short(c.expiresAt ?? ""))"
         let shop: String = (c.shopName ?? "").isEmpty ? "" : "Где потратить: \(c.shopName ?? "")"
-        return Button {
-            Haptics.light()
-            code = c.code
-            check()
-        } label: {
-            HStack(spacing: YMSpace.md) {
+        let shown = revealedId == c.code
+        let codeText = GiftCodeMask.text(c.code, revealed: shown)
+        return HStack(spacing: YMSpace.sm) {
+            Button {
+                Haptics.light()
+                if shown {
+                    hiddenCheckCode = nil
+                    code = c.code
+                } else {
+                    // Круг Х: проверяем по коду, не выводя его в поле ввода.
+                    hiddenCheckCode = c.code
+                }
+                check()
+            } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(c.code).font(YMFont.headline).foregroundStyle(YMColor.text)
+                    Text(codeText).font(YMFont.headline).foregroundStyle(YMColor.text)
                     Text("Остаток \(left) · \(until)").font(YMFont.caption).foregroundStyle(YMColor.muted)
                     if !shop.isEmpty { Text(shop).font(YMFont.caption).foregroundStyle(YMColor.muted) }
                 }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.right").ymIcon(13, weight: .semibold).foregroundStyle(YMColor.muted)
-                    .accessibilityHidden(true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(YMSpace.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("Сертификат \(codeText), остаток \(left), \(until)\(shop.isEmpty ? "" : ", " + shop)")
+            Button(shown ? "Скрыть" : "Показать") { revealedId = shown ? nil : c.code }
+                .font(YMFont.callout).foregroundStyle(YMColor.accent)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Сертификат \(c.code), остаток \(left), \(until)\(shop.isEmpty ? "" : ", " + shop)")
+        .padding(YMSpace.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
     }
 
     /// Круг У: список — из api/v1/profile/gift-cards (там есть заведение «Где потратить»,
@@ -168,7 +187,7 @@ struct GiftCardView: View {
                 .frame(height: 54)
                 .background(YMColor.surface2,
                             in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
-                .onChange(of: code) { _ in error = nil; card = nil; activateResult = nil }
+                .onChange(of: code) { _ in error = nil; card = nil; activateResult = nil; hiddenCheckCode = nil }
 
             if !loading, !code.trimmingCharacters(in: .whitespaces).isEmpty, !canCheck {
                 Text("Код карты — не короче 4 символов")
@@ -304,13 +323,13 @@ struct GiftCardView: View {
     // MARK: - Данные
 
     private func check() {
-        let input = code.trimmingCharacters(in: .whitespaces)
+        let input = effectiveCode.trimmingCharacters(in: .whitespaces)
         guard input.count >= 4, !loading else { return }
         loading = true; error = nil; card = nil
         Task {
             // Код правят, пока идёт проверка: ответ по прежнему коду раньше
             // ложился под новый («Карта найдена» с чужим балансом).
-            var stillSame: Bool { code.trimmingCharacters(in: .whitespaces) == input }
+            var stillSame: Bool { effectiveCode.trimmingCharacters(in: .whitespaces) == input }
             do {
                 // «/» в коде не должен менять путь запроса.
                 var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/")
@@ -337,21 +356,21 @@ struct GiftCardView: View {
 
     /// П-27.12: привязать карту к аккаунту. Конверт сайта {ok, data:{balance, amount}}.
     private func activate() {
-        let input = code.trimmingCharacters(in: .whitespaces)
+        let input = effectiveCode.trimmingCharacters(in: .whitespaces)
         guard !activating, input.count >= 4 else { return }
         activating = true; activateResult = nil
         Task {
             do {
                 let _: GiftActivateResp = try await API.shared.post("api/profile/giftcard/activate",
                                                                     body: ["code": input])
-                if code.trimmingCharacters(in: .whitespaces) == input {
+                if effectiveCode.trimmingCharacters(in: .whitespaces) == input {
                     Haptics.success()
                     activateResult = ("Карта привязана к вашему аккаунту. Она сохранена здесь, в «Мои сертификаты»", true)
                     await loadMyCards()
                 }
             } catch is CancellationError {
             } catch {
-                if code.trimmingCharacters(in: .whitespaces) == input {
+                if effectiveCode.trimmingCharacters(in: .whitespaces) == input {
                     Haptics.error()
                     activateResult = ((error as? LocalizedError)?.errorDescription ?? "Не удалось привязать карту", false)
                 }

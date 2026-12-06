@@ -84,6 +84,8 @@ final class GiftCardsMineModel: ObservableObject {
 struct GiftCardsMineView: View {
     @StateObject private var vm = GiftCardsMineModel()
     @ObservedObject private var session = Session.shared
+    /// Круг Х: код показан открыто только у одной карты и только 30 с.
+    @State private var revealedId: String?
 
     var body: some View {
         ScrollView {
@@ -114,6 +116,12 @@ struct GiftCardsMineView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: session.isLoggedIn) { if session.isLoggedIn { await vm.load() } else { vm.loading = false } }
         .refreshable { await vm.load() }
+        .task(id: revealedId) {
+            guard revealedId != nil else { return }
+            try? await Task.sleep(nanoseconds: GiftCodeMask.revealSeconds * 1_000_000_000)
+            if !Task.isCancelled { revealedId = nil }
+        }
+        .sensitiveContent()
     }
 
     private var activateBlock: some View {
@@ -149,7 +157,15 @@ struct GiftCardsMineView: View {
 
     private func cardRow(_ c: MineGiftCard) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(c.code).font(YMFont.headline).foregroundStyle(YMColor.text)
+            HStack {
+                Text(GiftCodeMask.text(c.code, revealed: revealedId == c.code))
+                    .font(YMFont.headline).foregroundStyle(YMColor.text)
+                Spacer(minLength: 8)
+                Button(revealedId == c.code ? "Скрыть" : "Показать") {
+                    revealedId = revealedId == c.code ? nil : c.code
+                }
+                .font(YMFont.callout).foregroundStyle(YMColor.accent)
+            }
             Text("Остаток \(Money.format(c.balance ?? 0))").font(YMFont.body).foregroundStyle(YMColor.accent)
             if let n = c.shopName, !n.isEmpty {
                 Text("Можно потратить: \(n)").font(YMFont.caption).foregroundStyle(YMColor.muted)

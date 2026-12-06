@@ -536,6 +536,10 @@ private struct ChatThreadScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Переписка на экране (для паузы опроса в фоне).
     @State private var visible = false
+    /// Круг Х: сколько сообщений было при прошлой смене списка (для объявления входящих).
+    @State private var announcedCount = 0
+    /// Круг Х: первая загрузка истории завершена (база для объявлений, в том числе в пустой переписке).
+    @State private var announceBaselineSet = false
     @State private var nearBottom = true   // последние 2 строки на экране (по умолчанию да - первая загрузка)
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -703,8 +707,23 @@ private struct ChatThreadScreen: View {
             // Поле многострочное: «Ввод» — это новая строка, и клавиатуру было
             // не убрать вовсе — она закрывала половину переписки. Теперь жестом.
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: vm.messages.count) { _ in
+            .onChange(of: vm.loading) { isLoading in
+                if !isLoading && !announceBaselineSet {
+                    announceBaselineSet = true
+                    announcedCount = vm.messages.count
+                }
+            }
+            .onChange(of: vm.messages.count) { newCount in
                 guard let last = vm.messages.last else { return }
+                // Круг Х: новое входящее в открытом чате объявляется (не историю при первой загрузке).
+                let prevCount = announcedCount
+                announcedCount = newCount
+                let wasBaseline = announceBaselineSet
+                announceBaselineSet = true
+                if wasBaseline, newCount > prevCount, last.mine != true, last.localState == nil {
+                    let t = (last.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    A11yAnnounce.post(t.isEmpty ? "Новое сообщение от заведения: фото" : "Новое сообщение от заведения: \(t)")
+                }
                 // Только если человек и так внизу или пишет сам; чтение истории не сдёргиваем (паритет с Android).
                 guard nearBottom || last.mine == true else { return }
                 withAnimation(YMMotion.adaptive(YMMotion.spring, reduceMotion: reduceMotion)) {
@@ -934,6 +953,8 @@ private struct ChatBubble: View {
             .font(YMFont.body)
             .foregroundStyle(mine ? YMColor.onAccent : YMColor.text)
             .tint(mine ? YMColor.onAccent : YMColor.accent)
+            // Круг Х: автор — в подписи (не только в подсказке): «Вы: …» / «Заведение: …».
+            .accessibilityLabel(Text(verbatim: "\(mine ? "Вы" : "Заведение"): \(message.message ?? "")"))
             .accessibilityHint(mine ? "Ваше сообщение" : "Сообщение заведения")
         if message.localState == "failed", !hasImage, onRetry != nil {
             // Круг Т: неотправленный текст — нажатие повторяет отправку.

@@ -11,8 +11,8 @@
 //    • GET  api/v1/support/tickets            → [{id, subject, status, created_at}], до 100, новые сверху;
 //    • GET  api/v1/support/tickets/{id}       → {…, messages: [{sender_id, sender_name, mine, message, created_at}]};
 //    • POST api/v1/support/tickets/{id}/reply {message} → {sent:true}; до 2000 знаков (mb_strlen после
-//      trim), обращение снова «open». Ключа повтора ручка не принимает (v1IdemReplay не вызывает):
-//      вторую отправку закрывают кнопка и поле, пока запрос идёт; поле очищается только после
+//      trim), обращение снова «open». Ручка принимает ключ повтора (v1IdemReplay('support.reply'), П-99 №9) —
+//      Круг Х: клиент шлёт retryKey; вторую отправку закрывают кнопка и поле, пока запрос идёт; поле очищается только после
 //      успеха — ответ не ушёл, текст остаётся в поле.
 //    • POST api/v1/support {subject?, message} → {ticket_id} — «Новое обращение» (тема ≤190 необязательна,
 //      текст 5–4000 знаков; тот же текст и тема за 2 минуты — тот же ticket_id, второго обращения нет).
@@ -168,9 +168,9 @@ enum SupportTicketsAPI {
     static func ticket(_ id: Int) async throws -> SupportTicketDetail {
         try await API.shared.get("api/v1/support/tickets/\(id)")
     }
-    /// Без retryKey: ручка ключ повтора не принимает.
+    /// Круг Х (idem Х4): с ключом повтора — сервер принимает его с П-99 №9 (v1IdemReplay), повтор после таймаута не даёт второго сообщения.
     static func reply(_ id: Int, _ text: String) async throws -> SupportReplyResp {
-        try await API.shared.post("api/v1/support/tickets/\(id)/reply", body: SupportReplyBody(message: text))
+        try await API.shared.post("api/v1/support/tickets/\(id)/reply", body: SupportReplyBody(message: text), retryKey: true)
     }
     /// Новое обращение. Ключа повтора ручка не принимает — повтор того же текста сервер сводит к тому же ticket_id.
     static func create(subject: String?, message: String) async throws -> SupportNewResp {

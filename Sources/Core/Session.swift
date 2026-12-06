@@ -202,6 +202,8 @@ final class Session: ObservableObject {
                 CityFindHistory.clear()
                 RecentStore.clear()
                 OrderChatDraft.clearAll()
+                ThreadOutbox.clearAll()
+                PDExportFile.purge()
                 // Комментарий к заказу и номер стола прежнего человека (черновик
                 // оформления) не должны подставиться следующему.
                 CheckoutDraft.clear()

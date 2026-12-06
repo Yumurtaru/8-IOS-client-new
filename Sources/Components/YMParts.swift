@@ -6,6 +6,14 @@ import SwiftUI
  решает экран, как и раньше (те же вызовы корзины). Зеркало Android — ui/components/YMParts.kt.
 */
 
+/// Круг Х: объявление для VoiceOver (ничего не делает при выключенном VoiceOver).
+enum A11yAnnounce {
+    static func post(_ text: String) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+}
+
 /// Счётчик количества «− 1 +» в серой круглой рамке. `qtyText` — уже отформатированное количество.
 /// `onMinus` при количестве 1 — удаление из корзины (так ведёт себя существующая корзина; логики тут нет).
 /// `height` — 34 в плитке, 48 в нижней полосе карточки товара.
@@ -16,6 +24,12 @@ struct QtyStepper: View {
     /// Название позиции и признак «последняя штука» — только для VoiceOver (вид не меняют).
     var itemName: String? = nil
     var isLast: Bool = false
+    /// Круг Х: степпер только что заменил «+» — фокус VoiceOver переходит на него.
+    var focusOnAppear: Bool = false
+    /// Круг Х: сообщает плитке, что фокус уже отдан — флаг сбрасывается, чтобы ленивая плитка
+    /// не уводила фокус при каждом возврате на экран.
+    var onFocusConsumed: () -> Void = {}
+    @AccessibilityFocusState private var countFocused: Bool
     let onMinus: () -> Void
     let onPlus: () -> Void
 
@@ -31,19 +45,33 @@ struct QtyStepper: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            key("minus", label: minusLabel, enabled: true) { Haptics.selection(); onMinus() }
+            key("minus", label: minusLabel, enabled: true) {
+                Haptics.selection()
+                // Круг Х: последняя штука — позиция исчезнет, степпер пропадёт; говорим об этом сразу.
+                if isLast { A11yAnnounce.post("Удалено из корзины") }
+                onMinus()
+            }
             Text(qtyText)
                 .ymText(YMText.cardPrice)
                 .foregroundStyle(YMUi.text)
                 .lineLimit(1)
                 .frame(minWidth: 18)
                 .accessibilityLabel("Количество \(qtyText)")
+                .accessibilityFocused($countFocused)
             key("plus", label: nameSuffix("Добавить ещё одну"), enabled: plusEnabled) { Haptics.selection(); onPlus() }
         }
         // minHeight: при крупном шрифте (AX-размеры) капсула растёт вместе с цифрой и
         // значками, а не обрезает их и не наезжает на соседние строки (паритет с Android heightIn).
         .frame(minHeight: height)
         .background(YMUi.stepperBg, in: Capsule())
+        // Круг Х: смена количества объявляется («Количество 3»).
+        .onChange(of: qtyText) { new in A11yAnnounce.post("Количество \(new)") }
+        .onAppear {
+            if focusOnAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { countFocused = true }
+                onFocusConsumed()
+            }
+        }
     }
 
     private func key(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {

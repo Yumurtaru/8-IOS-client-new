@@ -530,7 +530,11 @@ struct OrgView: View {
         let ok = Cart.shared.add(product: d, modifierIds: [], options: [],
                                  shopId: d.shopId ?? 0, shopName: d.shopName,
                                  qty: 1)
-        if ok { Haptics.success() } else { Haptics.warning(); openProduct(d.id) }
+        if ok {
+            Haptics.success()
+            // Круг Х: добавление объявляется VoiceOver.
+            A11yAnnounce.post("Добавлено: \(d.name ?? "товар"), в корзине \(Cart.shared.count)")
+        } else { Haptics.warning(); openProduct(d.id) }
     }
 
     /// Открыть товар как go() на Главной: если экран товара сняли, не вызвав
@@ -575,6 +579,8 @@ struct OrgView: View {
     @State private var pinSlotBottom: CGFloat = 150
     /// Круг Т: верх и высота самого ScrollView (в .global): шторки («Избранное», «Жильё») сдвигают его от верха экрана.
     @State private var scrollTopY: CGFloat = 0
+    /// Круг Х: после нажатия вкладки меню фокус VoiceOver уходит на заголовок раздела.
+    @AccessibilityFocusState private var focusedSection: Int?
     @State private var scrollH: CGFloat = UIScreen.main.bounds.height
     /// Низ закреплённой ленты в координатах ScrollView.
     private var pinBottomInScroll: CGFloat { pinSlotBottom - scrollTopY }
@@ -1319,6 +1325,7 @@ struct OrgView: View {
                 }
             )
             .accessibilityAddTraits(.isHeader)
+            .accessibilityFocused($focusedSection, equals: sec.id)
             .id("sec-\(sec.id)")
     }
 
@@ -1452,6 +1459,10 @@ struct OrgView: View {
             withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) { activeCat = id }
             // Круг Т: тап по вкладке — прокрутка к заголовку раздела в общей ленте.
             requestScroll("sec-\(id)", hv: 48)
+            if UIAccessibility.isVoiceOverRunning {
+                // Ждём, пока прокрутка дойдёт до заголовка (ленивый стек создаёт его на подходе).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { focusedSection = id }
+            }
         } label: {
             Text(title)
                 .ymFont(14.5, weight: active ? .heavy : .semibold)
@@ -1958,8 +1969,16 @@ struct ProductTile: View {
     var onPlus: () -> Void = {}
     var onMinus: () -> Void = {}
     var onInc: () -> Void = {}
+    /// Круг Х: «+» только что нажали — степпер, который его заменит, получит фокус VoiceOver.
+    @State private var plusTapped = false
 
     private var unavailable: Bool { product.stopped == true }
+
+    /// Круг Х: «Добавить <товар>» вместо безымянного «Добавить в корзину».
+    private func nameLabel(_ base: String) -> String {
+        if let n = product.name, !n.isEmpty { return "\(base) \(n)" }
+        return "\(base) в корзину"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -2021,10 +2040,12 @@ struct ProductTile: View {
                         if let l = line {
                             QtyStepper(qtyText: fmtQty(l.qty, l.isFractional ? l.unit : nil),
                                        itemName: product.name, isLast: l.qty - l.step <= 0,
+                                       focusOnAppear: plusTapped,
+                                       onFocusConsumed: { plusTapped = false },
                                        onMinus: onMinus, onPlus: onInc)
                                 .transition(.opacity)
                         } else {
-                            Button(action: onPlus) {
+                            Button(action: { plusTapped = true; onPlus() }) {
                                 ZStack {
                                     if busy {
                                         ProgressView().controlSize(.small).tint(YMUi.text)
@@ -2040,7 +2061,7 @@ struct ProductTile: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(busy)
-                            .accessibilityLabel("Добавить в корзину")
+                            .accessibilityLabel(nameLabel("Добавить"))
                             .transition(.opacity)
                         }
                     }

@@ -1631,6 +1631,9 @@ struct CheckoutView: View {
             Text(e).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                // Круг Х: ошибка оформления объявляется VoiceOver (появление и смена текста).
+                .onAppear { A11yAnnounce.post(e) }
+                .onChange(of: errorText) { new in if let new { A11yAnnounce.post(new) } }
         }
         if !session.isLoggedIn && !placing {
             // Сессия истекла (или вышли из аккаунта в профиле), а оформление

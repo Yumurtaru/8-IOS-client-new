@@ -690,6 +690,12 @@ struct OrderDetailView: View {
         }
         .onDisappear { visible = false; vm.stopTracking() }
         .onAppear { visible = true }
+        // Круг Х: смена статуса на открытом экране объявляется VoiceOver.
+        .onChange(of: vm.order?.statusTitle ?? vm.order?.status ?? "") { new in
+            guard !new.isEmpty else { return }
+            if let prev = announcedStatus, prev != new, visible { A11yAnnounce.post("Статус заказа: \(new)") }
+            announcedStatus = new
+        }
         // Просьба оценить приложение: заказ получен и отзыв 4–5 или возврат к доставленному заказу.
         .reviewPrompt(orderId: id, isDone: OrderFlow.isDone(vm.order?.status),
                       goodReview: vm.reviewSent && reviewRating >= 4)
@@ -734,6 +740,8 @@ struct OrderDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Экран заказа виден (для перечитывания при возврате из фона).
     @State private var visible = false
+    /// Круг Х: последний объявленный статус (первую загрузку не объявляем).
+    @State private var announcedStatus: String?
     @State private var reviewRating = 5
     @State private var reviewText = ""
     @State private var reviewFood = 0
@@ -1219,7 +1227,11 @@ struct OrderDetailView: View {
         let note = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if note.isEmpty { return nil }
         let digitsOnly = note.allSatisfy { ($0.isASCII && $0.isNumber) || $0 == " " }
-        if digitsOnly { return "Сдача с " + note + " ₽" }
+        // Круг Х: сумма — общим форматтером денег («5 000 ₽»), а не склейкой строки.
+        if digitsOnly {
+            let n = note.replacingOccurrences(of: " ", with: "")
+            return "Сдача с \(Money.format(Money.parse(n)))"
+        }
         return "Сдача: " + note
     }
 

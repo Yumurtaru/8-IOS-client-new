@@ -76,6 +76,7 @@ struct BonusCodeSheet: View {
             .ymReadableWidth()
         }
         .ymSheetChrome()
+        .sensitiveContent()   // Круг Х: код/карта скрыты в переключателе и при записи экрана
         .onAppear { onScreen = true; raiseBrightness() }
         .onDisappear { onScreen = false; restoreBrightness() }
         .task { await model.load() }

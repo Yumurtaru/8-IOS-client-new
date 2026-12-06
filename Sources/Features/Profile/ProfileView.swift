@@ -412,7 +412,7 @@ struct ProfileView: View {
                     .ymText(YMText.sectionTitle)
                     .foregroundStyle(YMUi.onHeader).lineLimit(1)
                 if let phone = profile?.phone, !phone.isEmpty {
-                    Text(phone).ymText(YMText.description).foregroundStyle(YMUi.onHeader.opacity(0.7))
+                    Text(AdPhoneFmt.pretty(phone)).ymText(YMText.description).foregroundStyle(YMUi.onHeader.opacity(0.7))
                 }
                 if let city = session.cityName, !city.isEmpty {
                     Text("📍 \(city)").ymText(YMText.caption).foregroundStyle(YMUi.onHeader.opacity(0.7))

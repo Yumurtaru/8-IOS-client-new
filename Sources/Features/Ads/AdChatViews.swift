@@ -245,14 +245,16 @@ final class AdChatRoomModel: ObservableObject {
         self.threadId = threadId
         self.thread = initial
         self.input = OrderChatDraft.load(thread: "ad-\(threadId)")
+        // Круг Х: недоставленные прошлых заходов (очередь на диске) — пузырями «Не отправлено · Повторить», тот же clientId.
+        self.pending = ThreadOutbox.load("ad-\(threadId)").map {
+            AdPending(clientId: $0.clientId, text: $0.text, failed: true, note: "Не отправлено")
+        }
     }
 
-    /// Круг Ф: при выходе недоставленные сообщения возвращаются в черновик (чтобы не потерять текст).
+    /// Круг Х: черновик — только то, что набрано в поле. Недоставленные живут в ThreadOutbox
+    /// (со своим clientId) и в черновик не склеиваются.
     func stashDraft() {
-        let undelivered = pending.filter { $0.failed }.map { $0.text }
-        let back = undelivered.joined(separator: "\n")
-        // Круг Ф: пишем всегда, чтобы на диске не оставался устаревший текст.
-        OrderChatDraft.save(thread: draftKey, back.isEmpty ? input : (input.isEmpty ? back : back + "\n" + input))
+        OrderChatDraft.save(thread: draftKey, input)
     }
 
     var canWrite: Bool { thread?.canWrite ?? true }
@@ -270,7 +272,11 @@ final class AdChatRoomModel: ObservableObject {
         messages = byId.values.sorted { $0.id < $1.id }
         // Свои сообщения, дошедшие до сервера, больше не «отправляются».
         let sent = Set(items.compactMap { $0.mine ? $0.clientId : nil })
-        if !sent.isEmpty { pending.removeAll { sent.contains($0.clientId) } }
+        if !sent.isEmpty {
+            pending.removeAll { sent.contains($0.clientId) }
+            // Круг Х: сервер уже принял (ответ потерялся) — запись очереди на диске не нужна.
+            ThreadOutbox.remove(draftKey, clientIds: sent)
+        }
         if grew { scrollTick &+= 1 }
     }
 
@@ -386,8 +392,10 @@ final class AdChatRoomModel: ObservableObject {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canWrite else { return }
         if text.count > 2000 { toast = "Сообщение не длиннее 2000 знаков"; return }
-        input = ""
         let p = AdPending(clientId: UUID().uuidString.lowercased(), text: text)
+        // Круг Х: сначала на диск (с clientId), потом очищаем поле и идём в сеть.
+        ThreadOutbox.add(draftKey, clientId: p.clientId, text: text)
+        input = ""
         // Старые неотправленные встают в очередь раньше нового (как «Повторить»).
         for i in pending.indices where pending[i].failed {
             pending[i].failed = false
@@ -396,6 +404,12 @@ final class AdChatRoomModel: ObservableObject {
         pending.append(p)
         scrollTick &+= 1
         Task { @MainActor in await self.pump() }
+    }
+
+    /// Круг Х: «Убрать» — недоставленное снимается из ленты и из очереди на диске.
+    func discard(_ clientId: String) {
+        pending.removeAll { $0.clientId == clientId && $0.failed }
+        ThreadOutbox.remove(draftKey, clientId: clientId)
     }
 
     /// «Повторить»: все не доставленные (в прежнем порядке) снова встают в очередь, ключи те же.
@@ -454,6 +468,7 @@ final class AdChatRoomModel: ObservableObject {
         do {
             let r = try await AdChatAPI.send(threadId: threadId, text: p.text, clientId: cid)
             pending.removeAll { $0.clientId == cid }
+            ThreadOutbox.remove(draftKey, clientId: cid)
             if let m = r.message { merge([m]) }
             if let t = r.thread { thread = t }
             return .sent
@@ -487,6 +502,7 @@ final class AdChatRoomModel: ObservableObject {
             return .closed
         }
         pending.removeAll { $0.clientId == cid }
+        ThreadOutbox.remove(draftKey, clientId: cid)   // Круг Х: окончательный отказ — сообщение не создано
         return .rejected
     }
 
@@ -723,10 +739,15 @@ struct AdChatRoomView: View {
                         .font(YMFont.caption2).foregroundStyle(YMColor.statusCancel)
                         .multilineTextAlignment(.trailing)
                 } else if p.failed {
-                    Button { vm.retry(p.clientId) } label: {
-                        Text(p.note.map { "\($0). Повторить" } ?? "Не отправлено. Повторить")
-                            .font(YMFont.caption2).foregroundStyle(YMColor.statusCancel)
-                            .multilineTextAlignment(.trailing)
+                    HStack(spacing: 12) {
+                        Button { vm.discard(p.clientId) } label: {
+                            Text("Убрать").font(YMFont.caption2).foregroundStyle(YMColor.muted)
+                        }
+                        Button { vm.retry(p.clientId) } label: {
+                            Text(p.note.map { "\($0). Повторить" } ?? "Не отправлено. Повторить")
+                                .font(YMFont.caption2).foregroundStyle(YMColor.statusCancel)
+                                .multilineTextAlignment(.trailing)
+                        }
                     }
                 } else {
                     Text("Отправляется…").font(YMFont.caption2).foregroundStyle(YMColor.muted)

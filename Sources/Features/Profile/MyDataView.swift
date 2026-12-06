@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 //
 //  MyDataView.swift — «Мои данные» (152-ФЗ, П-95). Профиль → «Мои данные»; push pd_request_* открывает этот экран.
@@ -311,10 +312,11 @@ struct MyDataView: View {
                 .buttonStyle(YMSecondaryButtonStyle())
                 .disabled(exporting)
             if let url = exportURL {
-                ShareLink(item: url) {
+                Button { shareExport(url) } label: {
                     Label("Поделиться файлом", systemImage: "square.and.arrow.up")
                         .font(YMFont.body).foregroundStyle(YMColor.accent)
                 }
+                .buttonStyle(.plain)
             }
             if let e = exportError {
                 Text(e).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
@@ -474,6 +476,7 @@ struct MyDataView: View {
         exporting = true
         exportError = nil
         exportURL = nil
+        PDExportFile.purge()   // Круг Х: прежние выгрузки не копим
         defer { exporting = false }
         do {
             let r = try await API.shared.raw("GET", "api/v1/pd/export", json: nil)
@@ -481,12 +484,29 @@ struct MyDataView: View {
                 exportError = PDLogic.errorText(r.status, r.data)
                 return
             }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("yumurta-my-data.json")
+            let url = try PDExportFile.newURL()
             try PDLogic.exportBody(r.data).write(to: url, options: .atomic)
             exportURL = url
         } catch {
             exportError = error.userMessage ?? "Не удалось подготовить файл"
         }
+    }
+
+    /// Круг Х (Х-S3): системное «Поделиться»; файл с ПДн удаляется, как только окно закрыто.
+    private func shareExport(_ url: URL) {
+        let av = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        av.completionWithItemsHandler = { _, _, _, _ in
+            PDExportFile.purge()
+            DispatchQueue.main.async { exportURL = nil }
+        }
+        var top = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }?
+            .rootViewController
+        while let p = top?.presentedViewController { top = p }
+        av.popoverPresentationController?.sourceView = top?.view
+        top?.present(av, animated: true)
     }
 
     private func load() async {
@@ -502,5 +522,25 @@ struct MyDataView: View {
             if error is CancellationError { return }
             if me == nil { loadError = error.userMessage ?? "Не удалось загрузить раздел" }
         }
+    }
+}
+
+/// Круг Х (Х-S3): выгрузка «Мои данные» лежит в своей подпапке tmp под уникальным именем с временем;
+/// удаляется после закрытия «Поделиться», перед новой выгрузкой и при выходе из аккаунта.
+enum PDExportFile {
+    private static var dir: URL { FileManager.default.temporaryDirectory.appendingPathComponent("pd_export", isDirectory: true) }
+
+    static func newURL() throws -> URL {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return dir.appendingPathComponent("yumurta-my-data-\(f.string(from: Date())).json")
+    }
+
+    static func purge() {
+        try? FileManager.default.removeItem(at: dir)
+        // Файл прежней версии приложения (лежал прямо в tmp).
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("yumurta-my-data.json"))
     }
 }

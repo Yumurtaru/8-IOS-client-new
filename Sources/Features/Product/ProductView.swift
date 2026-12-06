@@ -934,6 +934,7 @@ struct ProductView: View {
                     .strokeBorder(active ? YMColor.accent : YMColor.hairline, lineWidth: active ? 1.5 : 1))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])   // Круг Х: выбранный вес
     }
 
     // MARK: Похожие товары
@@ -1315,6 +1316,14 @@ struct ProductView: View {
         }
     }
 
+    /// Круг Х: «Выберите: <группа>» — только когда кнопка неактивна из-за обязательной группы.
+    private var missingGroupHint: String {
+        guard tapHintsRequired, effectiveQty > 0,
+              let g = (vm.detail?.modifierGroups ?? []).first(where: { isGroupMissing($0) }) else { return "" }
+        let n = (g.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? "Выберите обязательный вариант" : "Выберите: \(n)"
+    }
+
     private var addA11y: String {
         if isOutOfStock { return "Закончился" }
         if isStopped { return "Нет в наличии" }
@@ -1359,6 +1368,13 @@ struct ProductView: View {
                 // оформлении («Часть товаров закончилась»), без указания позиции.
                 .disabled(vm.detail == nil || !requiredChosen || added || isStopped || isShopPaused || effectiveQty <= 0 || stockAllInCart)
                 .accessibilityLabel(addA11y)
+                // Круг Х: серая кнопка из-за невыбранной группы — VoiceOver слышит причину и может перейти к группе.
+                .accessibilityHint(missingGroupHint)
+                .accessibilityActions {
+                    if missingGroupHint != "" {
+                        Button("Перейти к обязательному выбору") { flashRequired() }
+                    }
+                }
                 .overlay {
                     // Неактивная из-за невыбранной группы: тап подсвечивает группу и прокручивает к ней.
                     if tapHintsRequired && missingRequiredGroupId != nil && effectiveQty > 0 {
@@ -1725,6 +1741,8 @@ struct ProductView: View {
         }
         added = true
         Haptics.success()
+        // Круг Х: добавление объявляется VoiceOver (экран закроется через 0,7 с).
+        A11yAnnounce.post("Добавлено: \(d.name ?? "товар"), в корзине \(Cart.shared.count)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { dismiss() }
     }
 
