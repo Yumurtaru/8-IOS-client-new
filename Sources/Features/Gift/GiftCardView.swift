@@ -5,7 +5,7 @@
 //  Токены YM.*, light+dark, Dynamic Type, Reduce Motion. Состояния: idle / загрузка / результат / ошибка+Повторить.
 //
 //  ПРИВЯЗКА К API (как в старом GiftCardView + Android-аналог):
-//    • GET api/v1/gift-cards/{code} → GiftCard { code, balance, status, expiresAt }
+//    • POST api/v1/gift-cards/check {code} (запасной GET api/v1/gift-cards/{code}) → GiftCard { code, balance, status, expiresAt }
 //
 //  ДЕНЬГИ: GiftCard.balance форматируем ТОЛЬКО через Money.format(Decimal). Никогда не Double напрямую.
 //  Пушится в NavigationStack профиля → системная кнопка «Назад» (как AddressesView/BookingsView).
@@ -331,10 +331,17 @@ struct GiftCardView: View {
             // ложился под новый («Карта найдена» с чужим балансом).
             var stillSame: Bool { effectiveCode.trimmingCharacters(in: .whitespaces) == input }
             do {
-                // «/» в коде не должен менять путь запроса.
-                var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/")
-                let path = "api/v1/gift-cards/\(input.addingPercentEncoding(withAllowedCharacters: allowed) ?? input)"
-                let c: GiftCard = try await API.shared.get(path)
+                // П-109: код — в теле POST (не в URL и не в логах сервера). Старый сервер (404/405) —
+                // запасной GET по адресу с кодом.
+                let c: GiftCard
+                do {
+                    c = try await API.shared.post("api/v1/gift-cards/check", body: ["code": input])
+                } catch let e as APIError where e.rejectStatus == 405 || e.rejectStatus == 404 {
+                    // «/» в коде не должен менять путь запроса.
+                    var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/")
+                    let path = "api/v1/gift-cards/\(input.addingPercentEncoding(withAllowedCharacters: allowed) ?? input)"
+                    c = try await API.shared.get(path)
+                }
                 if stillSame { Haptics.success(); card = c }
             } catch is CancellationError {
             } catch {

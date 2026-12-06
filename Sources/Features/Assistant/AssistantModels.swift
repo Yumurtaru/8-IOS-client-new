@@ -141,8 +141,21 @@ enum AssistantAPI {
     /// разбираем сами — общий разбор теряет details.chat_id у 502.
     static func ask(chatId: String?, text: String) async throws -> AssistantAskResp {
         let body = try API.encoder.encode(AssistantAskBody(chatId: chatId, text: text, audience: audience, page: page))
-        let r = try await API.shared.raw("POST", "api/v1/assistant/messages", json: body, long: true)
-        return try decodeAsk(status: r.status, data: r.data)
+        // П-109: вошедший шлёт Idempotency-Key — повтор того же вопроса после обрыва не спишет лимит дважды.
+        // Гостю ключ не нужен (сервер его не принимает).
+        let keyed = TokenStore.access != nil
+        let slot = RetryKeys.shared.take(path: "/api/v1/assistant/messages", body: body)
+        do {
+            let r = try await API.shared.raw("POST", "api/v1/assistant/messages", json: body,
+                                             headers: keyed ? ["Idempotency-Key": slot.key] : [:], long: true)
+            let res = try decodeAsk(status: r.status, data: r.data)
+            RetryKeys.shared.finish(slot)
+            return res
+        } catch {
+            // Ответа нет (сеть, таймаут, отмена) — ключ держим для повтора; ответ сервера — забываем.
+            if !RetryKeys.keepAfter(error) { RetryKeys.shared.finish(slot) }
+            throw error
+        }
     }
 
     /// Разбор ответа на вопрос (отдельно — проверяется без сети).

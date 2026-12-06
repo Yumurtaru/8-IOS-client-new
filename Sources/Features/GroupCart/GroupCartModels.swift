@@ -145,7 +145,8 @@ enum GroupCartAPI {
     }
 
     static func create(shopId: Int) async throws -> GroupCartCreated {
-        try await API.shared.post("api/v1/group-carts", body: GroupCartCreateBody(shopId: shopId))
+        // П-109: ключ повтора — повтор после обрыва не создаст второй общий заказ.
+        try await API.shared.post("api/v1/group-carts", body: GroupCartCreateBody(shopId: shopId), retryKey: true)
     }
     static func get(_ code: String) async throws -> GroupCart {
         try await API.shared.get(path(code), fresh: true)

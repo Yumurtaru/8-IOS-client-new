@@ -625,7 +625,7 @@ final class API {
     /// idempotency_in_progress — первый запрос ещё идёт: ждём 2 с и повторяем
     /// один раз. 422 idempotency_key_reused — обычная ошибка с текстом сервера.
     /// Старый сервер заголовок не знает и работает как раньше.
-    private func sendKeyed<T: Decodable>(_ req: URLRequest, as type: T.Type) async throws -> T {
+    private func sendKeyed<T: Decodable>(_ req: URLRequest, as type: T.Type, upload: Bool = false) async throws -> T {
         let slot = RetryKeys.shared.take(path: req.url?.path ?? "", body: req.httpBody)
         var keyed = req
         keyed.setValue(slot.key, forHTTPHeaderField: "Idempotency-Key")
@@ -634,10 +634,10 @@ final class API {
         do {
             let value: T
             do {
-                value = try await send(final, as: type)
+                value = try await send(final, as: type, upload: upload)
             } catch let e as APIError where e.idempotencyCode == "idempotency_in_progress" {
                 try await Task.sleep(nanoseconds: 2_000_000_000)
-                value = try await send(final, as: type)
+                value = try await send(final, as: type, upload: upload)
             }
             RetryKeys.shared.finish(slot)
             return value
@@ -820,7 +820,11 @@ final class API {
 
     /// Одна фотография объявления: POST api/v1/ads/{id}/photos, поле "photo".
     func uploadAdPhoto(adId: Int, jpeg: Data) async throws -> AdPhoto? {
-        let boundary = "Boundary-\(UUID().uuidString)"
+        // П-109: фото уходит с ключом повтора. Граница — от содержимого фото (FNV-1a), а не случайная:
+        // повтор того же фото после обрыва даёт те же байты тела и тот же ключ, дубля в объявлении не будет.
+        var h: UInt64 = 14695981039346656037
+        for b in jpeg { h = (h ^ UInt64(b)) &* 1099511628211 }
+        let boundary = "Boundary-" + String(h, radix: 16)
         var req = URLRequest(url: URL(string: API.base + "/api/v1/ads/\(adId)/photos")!)
         req.httpMethod = "POST"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -832,7 +836,7 @@ final class API {
         body.append(jpeg)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
-        let r: AdPhotoUploadedResponse = try await send(req, as: AdPhotoUploadedResponse.self, upload: true)
+        let r: AdPhotoUploadedResponse = try await sendKeyed(req, as: AdPhotoUploadedResponse.self, upload: true)
         return r.photo
     }
 
