@@ -249,6 +249,11 @@ struct ProductView: View {
         return VisitViewTracker(target: t, source: visitSource, searchQuery: visitQuery, campaign: visitCampaign)
     }
 
+    /// Кнопка «В корзину» недоступна — одно свойство вместо длинного выражения в body (проверка типов Xcode).
+    private var addDisabled: Bool {
+        vm.detail == nil || !requiredChosen || added || isStopped || isShopPaused || effectiveQty <= 0 || stockAllInCart
+    }
+
     var body: some View { AnyView(rootScreenBody).modifier(visitTracker) }
 
     // Стирание типа корня (как в ProfileView, 4847301): глубокий тип View переполнял стек.
@@ -1366,7 +1371,7 @@ struct ProductView: View {
                 // isStopped — позиция в стоп-листе или выключена продавцом: раньше
                 // кнопка работала, корзина набиралась, а отказ приходил только на
                 // оформлении («Часть товаров закончилась»), без указания позиции.
-                .disabled(vm.detail == nil || !requiredChosen || added || isStopped || isShopPaused || effectiveQty <= 0 || stockAllInCart)
+                .disabled(addDisabled)
                 .accessibilityLabel(addA11y)
                 // Круг Х: серая кнопка из-за невыбранной группы — VoiceOver слышит причину и может перейти к группе.
                 .accessibilityHint(missingGroupHint)

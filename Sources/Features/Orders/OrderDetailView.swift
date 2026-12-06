@@ -621,6 +621,9 @@ struct OrderDetailView: View {
         return c
     }
 
+    /// Круг Х: ключ смены статуса для VoiceOver — отдельным свойством, чтобы не утяжелять проверку типов body.
+    private var statusKey: String { vm.order?.statusTitle ?? vm.order?.status ?? "" }
+
     var body: some View { AnyView(rootScreenBody) }
 
     // Стирание типа корня (как в ProfileView, 4847301): глубокий тип View переполнял стек.
@@ -691,7 +694,7 @@ struct OrderDetailView: View {
         .onDisappear { visible = false; vm.stopTracking() }
         .onAppear { visible = true }
         // Круг Х: смена статуса на открытом экране объявляется VoiceOver.
-        .onChange(of: vm.order?.statusTitle ?? vm.order?.status ?? "") { new in
+        .onChange(of: statusKey) { new in
             guard !new.isEmpty else { return }
             if let prev = announcedStatus, prev != new, visible { A11yAnnounce.post("Статус заказа: \(new)") }
             announcedStatus = new
