@@ -128,7 +128,8 @@ final class ListingViewModel: ObservableObject {
     /// Фильтры, которые считает только клиент: у /organizations нет параметра
     /// rating, поэтому «4.5+» не перезапрашивает список (раньше — скелетон, сброс
     /// прокрутки и догруженных страниц ради фильтра по уже загруженному).
-    private static let localOnlyFilters: Set<String> = ["4.5+"]
+    /// Круг У: «4.5+» теперь серверный (rating=4.5, П-94 №12) — локальный проход остаётся страховкой.
+    private static let localOnlyFilters: Set<String> = []
     /// Серверные фильтры, с которыми запрошена текущая выборка заведений.
     private var requestedServerFilters: Set<String>?
 
@@ -187,6 +188,7 @@ final class ListingViewModel: ObservableObject {
                 if let g = geo { q["lat"] = String(g.lat); q["lng"] = String(g.lng) }
                 if activeFilters.contains("Открыто") { q["open"] = "1" }
                 if activeFilters.contains("Бесплатная доставка") { q["free_delivery"] = "1" }
+                if activeFilters.contains("4.5+") { q["rating"] = "4.5" }
                 if orgType == "all" {
                     orgsPath = "api/v1/shops"
                 } else {

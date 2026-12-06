@@ -268,9 +268,17 @@ enum LodgingText {
             // Невозвратный тариф — только когда объект и правда вправе удержать.
             if t.penaltyNowValue > 0 { s += " " + nonRefundable + "." }
         } else if let dl = t.cancelDeadline, !dl.isEmpty {
-            s += today > dl
-                ? " Срок бесплатной отмены прошёл."
-                : " Бесплатная отмена до " + LodgingDate.human(dl) + "."
+            // Круг У: «срок прошёл» берём с сервера (penalty_now считан по часам города объекта);
+            // свою дату по Москве — только если penalty_now не пришёл (старый сервер).
+            let late: Bool = t.penaltyNow != nil ? t.penaltyNowValue > 0 : today > dl
+            if late {
+                s += " Срок бесплатной отмены прошёл."
+            } else if t.penaltyNow != nil, today > dl {
+                // Дата уже прошла, а удержания нет (например, бронь не подтверждена) — прошлую дату не обещаем.
+                s += " Отмена без удержания."
+            } else {
+                s += " Бесплатная отмена до " + LodgingDate.human(dl) + "."
+            }
         }
         return s
     }

@@ -133,7 +133,8 @@ struct GiveawaysView: View {
 
     private var content: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            // Круг У: LazyVStack — дозагрузка по onAppear идёт при прокрутке, а не всеми страницами сразу.
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 if !vm.ongoing.isEmpty {
                     Text("Идут сейчас").font(YMFont.title3).foregroundStyle(YMColor.text)
                     ForEach(vm.ongoing) { ongoingCard($0) }

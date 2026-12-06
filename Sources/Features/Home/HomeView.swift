@@ -25,6 +25,8 @@ final class HomeViewModel: ObservableObject {
     /// Тихое обновление поверх показанного («потянуть», смена чипа, возврат из фона):
     /// скелетон не ставим, прежние блоки остаются на месте до ответа.
     @Published var refreshing = false
+    /// Круг У: растёт при каждой повторной загрузке Главной того же города.
+    @Published var loadTick = 0
     @Published var error: String?
     /// Раздел, по которому сейчас на экране список заведений и «Популярное».
     /// Пока идёт смена чипа, заголовок и «Все» держатся за него, а не за новый чип.
@@ -78,10 +80,12 @@ final class HomeViewModel: ObservableObject {
     }
 
     /// Итог выборки: снимаем индикаторы, запоминаем, что на экране и когда загружено.
-    private func finishLoad(_ myGen: Int, session: Session) {
+    private func finishLoad(_ myGen: Int, session: Session, bumpStories: Bool = false) {
         guard myGen == gen else { return }
         loading = false
         refreshing = false
+        // Круг У: повторная загрузка того же города («потянуть», возврат из фона) — лента сторис перечитывается.
+        if bumpStories, shownCityId != nil, shownCityId == session.cityId { loadTick += 1 }
         shownCityId = session.cityId
         shownKind = kind
         // Ответ из офлайн-кэша «свежим» не считаем — возврат из фона перечитает.
@@ -122,7 +126,7 @@ final class HomeViewModel: ObservableObject {
         async let last: Void = loadLastOrder(session: session)
         await loadShops(session: session, myGen: myGen)
         _ = await (rec, sec, last)
-        finishLoad(myGen, session: session)
+        finishLoad(myGen, session: session, bumpStories: true)
         // Флаг нужен только на момент подстановки; не даём ему залипнуть.
         autoPickedCityId = nil
     }
@@ -384,7 +388,7 @@ struct HomeView: View {
 
                     // Сторис-лента (баннеры города). Пусто/ошибка → сама рисует EmptyView.
                     // Отступ сверху (6) перенесён внутрь StoriesView — только при баннерах.
-                    StoriesView(cityId: session.cityId)
+                    StoriesView(cityId: session.cityId, reloadTick: vm.loadTick)
 
                     // А5453/А5454: «Мой город» и «Найти товар в городе» — только при features.city_feed / city_find.
                     CityHomeCards(onFeed: { go(.cityFeed) })

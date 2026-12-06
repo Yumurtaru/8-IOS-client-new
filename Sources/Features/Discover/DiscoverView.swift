@@ -395,8 +395,10 @@ private struct SearchSection: View {
         .errorToast($favError)
         .onAppear {
             voice.onText = { text in q = text }
+            // Круг У: надиктованный запрос — в историю поиска (как Android); частичные не пишем.
+            voice.onFinal = { text in q = text; recordHistory() }
         }
-        .onDisappear { voice.stop() }
+        .onDisappear { voice.stop(silent: true) }
         // Отказ в доступе к микрофону / распознаванию — понятным сообщением.
         .onChange(of: voice.message) { text in
             if let text = text {

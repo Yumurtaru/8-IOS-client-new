@@ -28,6 +28,11 @@ import SwiftUI
 struct StoriesView: View {
     /// Город для выборки баннеров. По умолчанию — текущий город сессии.
     var cityId: Int? = Session.shared.cityId
+    /// Круг У: номер обновления Главной — вырос, значит перечитать ленту (тот же город).
+    var reloadTick: Int = 0
+    @State private var seenTick = 0
+
+    private struct StoriesLoadKey: Hashable { let city: Int?; let tick: Int }
 
     @State private var banners: [Banner] = []
     @State private var openIndex: Int?
@@ -36,7 +41,7 @@ struct StoriesView: View {
     @State private var loadedCity: Int?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             // Пусто → ничего не рисуем (без пустого места и без краша).
             if banners.isEmpty {
                 // Не EmptyView: на «ничего» .task ниже не срабатывает — лента,
@@ -60,7 +65,7 @@ struct StoriesView: View {
                 .padding(.top, 6)
             }
         }
-        .task(id: cityId) { await load() }
+        .task(id: StoriesLoadKey(city: cityId, tick: reloadTick)) { await load() }
         .fullScreenCover(item: Binding(
             get: { openIndex.map { StoryStart(index: $0) } },
             set: { if $0 == nil { openIndex = nil } }
@@ -77,7 +82,13 @@ struct StoriesView: View {
         // показанную ленту. Теперь тот же город не перезапрашиваем, а при
         // ошибке оставляем прежнее (другой город — убираем, он не наш).
         let city = cityId
-        if loaded && loadedCity == city { return }
+        // Круг У: «потянуть» / возврат из фона > 10 мин на Главной меняют reloadTick — перечитываем.
+        let tick = reloadTick
+        let force = seenTick != tick
+        await MainActor.run { seenTick = tick }
+        if loaded && loadedCity == city && !force { return }
+        // Круг У: другой город — истории прежнего скрываем сразу, до ответа.
+        if loadedCity != city { await MainActor.run { banners = [] } }
         var query: [String: String] = [:]
         if let c = city, c > 0 { query["city_id"] = String(c) }
         do {
@@ -202,10 +213,19 @@ private struct StoriesPlayer: View {
 
             // Тап-зоны: слева — назад, справа — вперёд.
             HStack(spacing: 0) {
+                // Круг У: для VoiceOver зоны — кнопки «Предыдущая / Следующая история».
                 Color.clear.contentShape(Rectangle()).onTapGesture { back() }
                     .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 60, pressing: { setPaused($0) }, perform: {})
+                    .accessibilityElement()
+                    .accessibilityLabel("Предыдущая история")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { back() }
                 Color.clear.contentShape(Rectangle()).onTapGesture { advance() }
                     .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 60, pressing: { setPaused($0) }, perform: {})
+                    .accessibilityElement()
+                    .accessibilityLabel("Следующая история")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { advance() }
             }
             .ignoresSafeArea()
 
@@ -261,6 +281,13 @@ private struct StoriesPlayer: View {
             .padding(.top, YMSpace.sm)
         }
         .gesture(DragGesture().onEnded { if $0.translation.height > 100 { close() } })
+        // Круг У: VoiceOver — листание тремя пальцами (влево — вперёд, вправо — назад).
+        .accessibilityScrollAction { edge in
+            switch edge {
+            case .trailing, .bottom: advance()
+            default: back()
+            }
+        }
         .onAppear { startTimer() }
         // Страховка (как Android: delay(2000) → frameReady): картинка не ответила — через 2 с кадр считается готовым.
         .task(id: index) {

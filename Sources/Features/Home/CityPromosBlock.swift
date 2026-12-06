@@ -14,11 +14,14 @@ struct CityPromosBlock: View {
 
     @ObservedObject private var features = FeaturesStore.shared
     @State private var items: [CityPromoItem] = []
+    /// Круг У: город, для которого лежат items.
+    @State private var itemsCity: Int?
 
     private var taskKey: String { "\(cityId ?? 0)" }
 
     var body: some View {
-        Group {
+        // Круг У: VStack, а не Group — .task один на контейнер, смена ветки не перезапускает загрузку.
+        VStack(spacing: 0) {
             if items.isEmpty {
                 // Не пусто: на «ничего» .task не срабатывает — блок так и не грузился бы.
                 Color.clear.frame(height: 0)
@@ -120,10 +123,13 @@ struct CityPromosBlock: View {
 
     private func load() async {
         let cid = cityId
+        // Круг У: другой город — акции прежнего скрываем сразу, до ответа.
+        if itemsCity != cid { items = [] }
         // Новая лёгкая ручка; nil — старый сервер / сбой → прежний путь через карту.
         if let fresh = await CityPromosAPI.fetch(cityId: cid, limit: 12) {
             if Task.isCancelled { return }
             items = fresh
+            itemsCity = cid
             return
         }
         if Task.isCancelled { return }
@@ -131,9 +137,11 @@ struct CityPromosBlock: View {
             let d = try await CityMapAPI.fetch(cityId: cid, layers: "promos")
             if Task.isCancelled { return }
             items = Self.pick(d.shops)
+            itemsCity = cid
         } catch {
             if Task.isCancelled { return }
             items = []
+            itemsCity = cid
         }
     }
 

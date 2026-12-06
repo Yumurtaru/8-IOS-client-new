@@ -669,7 +669,7 @@ struct OrderDetailView: View {
             } else if let e = vm.loadError {
                 // Ошибка загрузки — с повтором, а не «Заказ не найден».
                 ErrorRetryView(message: e) {
-                    Task { await vm.load(); vm.startTrackingIfActive() }
+                    Task { await vm.load(); if visible { vm.startTrackingIfActive() } }   // Круг У: ушли с экрана во время загрузки — слежение не запускаем
                 }
                 .padding(.top, 60)
             } else {

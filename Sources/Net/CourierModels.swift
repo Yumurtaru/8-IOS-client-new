@@ -95,6 +95,8 @@ struct AppFeatures: Equatable {
     var otpLogin: Bool = false
     /// П-101: upload_limits.post_max_bytes — предел тела запроса. nil — сервер не сообщил, 0 — без предела.
     var uploadPostMaxBytes: Int?
+    /// Круг У: upload_limits.file_max_bytes — предел одного файла. nil — не сообщил, 0 — без предела.
+    var uploadFileMaxBytes: Int?
 
     static let unknown = AppFeatures(parcels: nil, courierSignup: nil, ads: nil, courierApp: nil)
 
@@ -125,7 +127,14 @@ struct AppFeatures: Equatable {
                            supportEmail: supportEmailOf((d["support"] as? [String: Any])?["email"]),
                            sellerApp: sellerLinks(d["seller_app"]),
                            otpLogin: JSONLenient.bool(d["otp_login"]) ?? false,
-                           uploadPostMaxBytes: uploadPostMax(d["upload_limits"]))
+                           uploadPostMaxBytes: uploadPostMax(d["upload_limits"]),
+                           uploadFileMaxBytes: uploadFileMax(d["upload_limits"]))
+    }
+
+    /// Круг У: upload_limits.file_max_bytes >= 0 или nil.
+    static func uploadFileMax(_ v: Any?) -> Int? {
+        guard let o = v as? [String: Any], let n = JSONLenient.int(o["file_max_bytes"]), n >= 0 else { return nil }
+        return n
     }
 
     /// upload_limits {post_max_bytes, file_max_bytes}: post_max_bytes >= 0 или nil (нет данных / мусор).

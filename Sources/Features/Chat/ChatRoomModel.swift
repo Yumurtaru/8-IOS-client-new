@@ -435,7 +435,12 @@ final class ChatRoomModel: ObservableObject {
         // Старше N дней в кэш не кладём (кроме закрепа): при следующем входе их не должно быть видно.
         var list = ChatLogic.dropAged(messages, days: limits.visibleDays, keepId: room.pinned?.id)
         var more = hasMore
-        if list.count < messages.count { more = false }   // отбросили старые — дальше в прошлое грузить нечего
+        // Круг У: устаревшие убираем и из открытой ленты (как Android saveCache) — иначе ответ/реакция на них дают отказ по кругу.
+        if list.count < messages.count {
+            messages = list
+            hasMore = false
+            more = false
+        }   // отбросили старые — дальше в прошлое грузить нечего
         if list.count > CityChatCache.keepMessages {
             list = Array(list.suffix(CityChatCache.keepMessages))
             more = true
@@ -1280,9 +1285,9 @@ final class ChatRoomModel: ObservableObject {
         composer.persistDraftNow()
     }
 
-    private func restoreToComposer(_ o: ChatOutgoing) {
+    private func restoreToComposer(_ o: ChatOutgoing, dropReply: Bool = false) {
         var reply: CityChatMessage?
-        if let rid = o.replyToId { reply = messages.first(where: { $0.id == rid && !$0.isGone }) }
+        if !dropReply, let rid = o.replyToId { reply = messages.first(where: { $0.id == rid && !$0.isGone }) }
         // П-90: упоминания возвращаются вместе с текстом — иначе «@Имя» без id сервер примет за чужой «@ник».
         for m in o.mentions where !composer.pickedMentions.contains(where: { $0.id == m.id }) {
             composer.pickedMentions.append(m)
@@ -1471,7 +1476,10 @@ final class ChatRoomModel: ObservableObject {
         // Остальные отказы — сообщение не создано: вернуть текст (и ответ) в поле, показать причину сервера.
         outbox.removeAll { $0.clientId == o.clientId }
         flushEchoes(forText: o.text, clientId: o.clientId)
-        restoreToComposer(o)
+        // Круг У: 422 «сообщение, на которое отвечаете, не найдено» — ответ не возвращаем (иначе отказ по кругу), сообщение убираем из ленты.
+        let replyGone = e.code == "validation" && o.replyToId != nil && e.message.contains("не найден")
+        if replyGone, let rid = o.replyToId { messages.removeAll { $0.id == rid && $0.id != room.pinned?.id } }
+        restoreToComposer(o, dropReply: replyGone)
         // П-90: отклонено проверкой — к тексту сервера добавляем подсказку, как переписать.
         if e.code == "ai_rejected", let hint = e.aiHint {
             toast = "\(e.message) \(hint)"
@@ -1588,7 +1596,9 @@ final class ChatRoomModel: ObservableObject {
             } catch let e as CityError {
                 guard ep == epoch else { return }
                 toast = e.message
-                if e.code == "edit_window_closed", composer.editing?.id == m.id { cancelEdit() }
+                // Круг У: сообщение скрыто/удалено — выйти из правки (вернуть черновик) и убрать его из ленты.
+                if e.code == "message_not_found" { messages.removeAll { $0.id == m.id }; saveCache() }
+                if e.code == "edit_window_closed" || e.code == "message_not_found", composer.editing?.id == m.id { cancelEdit() }
             } catch {
                 guard ep == epoch else { return }
                 toast = CityAPI.message(error)
@@ -1658,7 +1668,11 @@ final class ChatRoomModel: ObservableObject {
                     refreshOverviewThrottled()
                 }
             } catch {
-                if let i = messages.firstIndex(where: { $0.id == mid }) { messages[i].reactions = before }
+                if let ce = error as? CityError, ce.code == "message_not_found" {
+                    // Круг У: сообщение удалено или старше окна — убрать из ленты.
+                    messages.removeAll { $0.id == mid }
+                    saveCache()
+                } else if let i = messages.firstIndex(where: { $0.id == mid }) { messages[i].reactions = before }
                 toast = CityAPI.message(error)
             }
         }
@@ -1837,6 +1851,11 @@ final class ChatRoomModel: ObservableObject {
             toast = "Жалоба отправлена. Спасибо, мы проверим"
             return true
         } catch {
+            // Круг У: сообщение удалено или старше окна — убрать из ленты и кэша.
+            if let ce = error as? CityError, ce.code == "message_not_found" {
+                messages.removeAll { $0.id == messageId }
+                saveCache()
+            }
             toast = CityAPI.message(error)
             return false
         }

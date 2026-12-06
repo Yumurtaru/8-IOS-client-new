@@ -624,12 +624,18 @@ struct CityComposeView: View {
         for item in items {
             if photos.count + pending.count >= CityComposeView.maxPhotos { break }
             guard let raw = try? await item.loadTransferable(type: Data.self) else { unreadable += 1; continue }
-            let data = await Task.detached(priority: .userInitiated) { ImageUpload.jpeg(from: raw) ?? raw }.value
+            // Круг У: не удалось сжать — пережимаем сильнее; исходник шлём, только если он не больше 8 МБ (предел сервера), иначе отказ.
+            let prepared: Data? = await Task.detached(priority: .userInitiated) {
+                if let d = ImageUpload.jpeg(from: raw) { return d }
+                if let d = ImageUpload.jpeg(from: raw, maxSide: 1280, quality: 0.6) { return d }
+                return raw.count <= 8 * 1024 * 1024 ? raw : nil
+            }.value
+            guard let data = prepared else { unreadable += 1; continue }
             let u = CityFeedPendingPhoto(data: data)
             pending.append(u)
             startUpload(u.id)
         }
-        if unreadable > 0 && error == nil { error = "Не удалось открыть фото: \(unreadable). Выберите другое" }
+        if unreadable > 0 && error == nil { error = "Не удалось подготовить фото: \(unreadable). Выберите другое" }
     }
 
     private func retryUpload(_ id: UUID) {

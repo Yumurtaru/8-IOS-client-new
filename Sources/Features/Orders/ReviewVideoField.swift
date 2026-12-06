@@ -58,8 +58,10 @@ final class ReviewExtras: ObservableObject {
     @Published var videos: [Video] = []
     @Published var liked: [Int: Bool] = [:]
     @Published var error: String?
+    /// Круг У: идёт сжатие большого видео («Готовим видео…»).
+    @Published var preparing = false
 
-    var uploading: Bool { videos.contains { $0.uploading } }
+    var uploading: Bool { preparing || videos.contains { $0.uploading } }
     var mediaIds: [Int] { videos.compactMap { $0.mediaId } }
     /// Только отмеченные блюда.
     var likeItems: [ReviewLikeItem] {
@@ -87,12 +89,45 @@ final class ReviewExtras: ObservableObject {
             error = "Видео не удалось прочитать"; return
         }
         defer { try? FileManager.default.removeItem(at: movie.url) }
-        let size = (try? FileManager.default.attributesOfItem(atPath: movie.url.path)[.size] as? Int) ?? 0
-        if size > Self.maxBytes { error = "Видео больше 50 МБ"; return }
-        if size <= 0 { error = "Видео не удалось прочитать"; return }
-        let asset = AVURLAsset(url: movie.url)
-        let seconds = ((try? await asset.load(.duration))?.seconds) ?? 0
+        let size0 = Self.fileSize(movie.url)
+        if size0 <= 0 { error = "Видео не удалось прочитать"; return }
+        let asset0 = AVURLAsset(url: movie.url)
+        let seconds = ((try? await asset0.load(.duration))?.seconds) ?? 0
         if seconds.isFinite, seconds > Self.maxSeconds + 0.5 { error = "Видео длиннее 30 секунд"; return }
+        // Круг У: предел видео — 50 МБ (или меньше, если сервер так ответил); запас 1 МиБ на multipart.
+        let limit = Self.videoLimit()
+        let safe = limit - 1024 * 1024
+        var sendURL = movie.url
+        var compressed: URL?
+        defer { if let c = compressed { try? FileManager.default.removeItem(at: c) } }
+        if size0 > safe {
+            preparing = true
+            defer { preparing = false }
+            for preset in [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality] {
+                do {
+                    let out = try await compress(movie.url, preset: preset)
+                    if let old = compressed { try? FileManager.default.removeItem(at: old) }
+                    compressed = out
+                    if Self.fileSize(out) <= safe { break }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    continue   // сбой экспорта (не размер) — пробуем следующий пресет
+                }
+            }
+            if let c = compressed, Self.fileSize(c) > 0, Self.fileSize(c) <= safe {
+                sendURL = c
+            } else if size0 <= limit {
+                sendURL = movie.url   // сжать не вышло, но оригинал в пределе — шлём как есть
+            } else if let c = compressed, Self.fileSize(c) > 0 {
+                self.error = "Видео больше \(Self.limitLabel(limit)) — выберите покороче"
+                return
+            } else {
+                self.error = "Не удалось подготовить видео — выберите другое"
+                return
+            }
+        }
+        let asset = AVURLAsset(url: sendURL)
         var thumb: UIImage?
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
@@ -101,7 +136,7 @@ final class ReviewExtras: ObservableObject {
 
         let entry = Video(mediaId: nil, thumb: thumb, uploading: true)
         videos.append(entry)
-        let url = movie.url
+        let url = sendURL
         let task = Task { try await API.shared.uploadReviewMedia(fileURL: url) }
         uploads[entry.id] = task
         defer { uploads[entry.id] = nil }
@@ -122,8 +157,59 @@ final class ReviewExtras: ObservableObject {
             let wasRemoved = !videos.contains { $0.id == entry.id }
             videos.removeAll { $0.id == entry.id }
             if wasRemoved || (error as? URLError)?.code == .cancelled { return }
+            // Круг У (П-108): 422 too_large / 413 — показываем предел сервера (details.max_bytes).
+            if let api = error as? APIError, [413, 422].contains(api.rejectStatus ?? 0),
+               let mb = api.detail("max_bytes").flatMap({ Int($0) }), mb > 0 {
+                Self.learnedLimit = Swift.min(Self.learnedLimit ?? mb, mb)
+                self.error = "Видео больше \(Self.limitLabel(mb))"
+                return
+            }
             self.error = (error as? LocalizedError)?.errorDescription ?? "Не удалось загрузить видео"
         }
+    }
+
+    // MARK: Предел и сжатие (Круг У)
+
+    private static func fileSize(_ u: URL) -> Int {
+        (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? Int) ?? 0
+    }
+
+    /// Предел видео — ровно 50 МБ (ответ сайта на П-108); общие upload_limits к видео не относятся.
+    /// Предел, о котором сообщил сервер отказом 422 too_large (details.max_bytes); берём меньшее.
+    private(set) static var learnedLimit: Int?
+
+    static func videoLimit() -> Int { Swift.min(maxBytes, learnedLimit ?? maxBytes) }
+
+    static func limitLabel(_ bytes: Int) -> String {
+        if bytes >= 1024 * 1024 {
+            // Одна цифра после запятой, если не целое (9,9 МБ, а не «9»).
+            let tenths = bytes * 10 / (1024 * 1024)
+            return tenths % 10 == 0 ? "\(tenths / 10) МБ" : "\(tenths / 10),\(tenths % 10) МБ"
+        }
+        return "\(Swift.max(1, bytes / 1024)) КБ"
+    }
+
+    private var exportSession: AVAssetExportSession?
+
+    /// Уход с экрана — отменяем идущее сжатие.
+    func cancelPrepare() { exportSession?.cancelExport() }
+
+    private func compress(_ src: URL, preset: String) async throws -> URL {
+        let asset = AVURLAsset(url: src)
+        guard let s = AVAssetExportSession(asset: asset, presetName: preset) else { throw APIError.decoding }
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent("review-\(UUID().uuidString).mp4")
+        s.outputURL = dst
+        s.outputFileType = .mp4
+        s.shouldOptimizeForNetworkUse = true
+        exportSession = s
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            s.exportAsynchronously { c.resume() }
+        }
+        exportSession = nil
+        if s.status == .completed { return dst }
+        try? FileManager.default.removeItem(at: dst)
+        if s.status == .cancelled { throw CancellationError() }
+        throw APIError.decoding
     }
 }
 
@@ -199,9 +285,15 @@ struct ReviewExtrasField: View {
                     Label("Добавить видео", systemImage: "video")
                         .font(YMFont.callout)
                 }
-                .disabled(busy || extras.videos.count >= ReviewExtras.maxVideos)
-                Text("\(extras.videos.count) из \(ReviewExtras.maxVideos) · до 30 с, до 50 МБ")
+                .disabled(busy || extras.preparing || extras.videos.count >= ReviewExtras.maxVideos)
+                Text("\(extras.videos.count) из \(ReviewExtras.maxVideos) · до 30 с, до \(ReviewExtras.limitLabel(ReviewExtras.videoLimit()))")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
+            if extras.preparing {
+                HStack(spacing: YMSpace.sm) {
+                    ProgressView()
+                    Text("Готовим видео…").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
             }
             if let e = extras.error {
                 Text(e).font(YMFont.caption).foregroundStyle(YMColor.statusCancel)
@@ -211,6 +303,7 @@ struct ReviewExtrasField: View {
             guard let item else { return }
             Task { await extras.add(item); picked = nil }
         }
+        .onDisappear { extras.cancelPrepare() }
     }
 }
 

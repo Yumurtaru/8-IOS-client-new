@@ -24,7 +24,8 @@ final class VoiceSearcher: ObservableObject {
         if listening { stop() } else { requestAccessAndStart() }
     }
 
-    func stop() {
+    /// silent: true — без onFinal (уход с экрана: ни истории, ни поиска).
+    func stop(silent: Bool = false) {
         if engine.isRunning {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
@@ -34,8 +35,17 @@ final class VoiceSearcher: ObservableObject {
         task = nil
         request = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        if listening { listening = false }
+        if listening {
+            listening = false
+            // Круг У: запись закончена — итоговый текст отдаём отдельно (для истории поиска).
+            if let t = lastText { lastText = nil; if !silent { onFinal?(t) } }
+        }
     }
+
+    /// Круг У: последний распознанный текст текущей записи.
+    private var lastText: String?
+    /// Круг У: запись закончилась — итоговый (не частичный) текст; на экране он идёт в историю поиска.
+    var onFinal: ((String) -> Void)?
 
     // MARK: - Доступ
 
@@ -78,6 +88,7 @@ final class VoiceSearcher: ObservableObject {
             return
         }
         stop()
+        lastText = nil
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .measurement, options: .duckOthers)
@@ -109,7 +120,7 @@ final class VoiceSearcher: ObservableObject {
                 let finished = (result?.isFinal ?? false) || error != nil
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    if let text = text, !text.isEmpty { self.onText?(text) }
+                    if let text = text, !text.isEmpty { self.lastText = text; self.onText?(text) }
                     if finished { self.stop() }
                 }
             }

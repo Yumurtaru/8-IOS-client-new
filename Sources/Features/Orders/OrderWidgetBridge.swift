@@ -87,7 +87,9 @@ enum OrderWidgetBridge {
         if let t = lastActiveSync, Date().timeIntervalSince(t) < 60 { return }
         lastActiveSync = Date()
         OrderLiveActivity.refreshAll()
+        let epoch = Session.shared.accountEpoch   // Круг У: после await проверяем, что аккаунт не сменился
         if let first = await OrdersFirstPageShared.load() {
+            guard Session.shared.isLoggedIn, Session.shared.accountEpoch == epoch else { return }
             update(orders: first.items.filter { $0.isAppointment != true })
         }
         await refreshBonuses()
@@ -125,7 +127,10 @@ enum OrderWidgetBridge {
         // Уже идёт такой же запрос (load() и syncOnActive зовут одновременно) — второй не шлём.
         guard setBonusInFlight(true) else { return }
         defer { _ = setBonusInFlight(false) }
+        let epoch = Session.shared.accountEpoch
         guard let list: [BonusShopBalance] = try? await API.shared.list("api/v1/profile/bonuses") else { return }
+        // Круг У: сменили аккаунт, пока шёл запрос — чужие баллы в виджет не пишем и свежесть не отмечаем.
+        guard Session.shared.isLoggedIn, Session.shared.accountEpoch == epoch else { return }
         lastBonusFetch = Date()
         var total: Decimal = 0
         for b in list { total += Money.dec(b.balance) }

@@ -723,6 +723,13 @@ private struct ReserveTableView: View {
                !slots.contains(where: { $0.time == t && $0.available != false }) {
                 time = nil; table = nil
             }
+            // Круг У: выбранный стол стал занят/не подходит — снимаем выбор (иначе повтор снова даст 409).
+            if !unsure, let tb = table, let halls = a.halls, !halls.isEmpty {
+                let ok = halls.contains { h in
+                    (h.tables ?? []).contains { $0.tableId == tb && $0.free != false && $0.fits != false }
+                }
+                if !ok { table = nil }
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -775,7 +782,14 @@ private struct ReserveTableView: View {
                 self.error = error.userMessage ?? "Слишком много попыток — подождите немного"
             } else {
                 unsure = false
-                self.error = error.userMessage ?? "Не удалось забронировать"
+                if api?.rejectStatus == 409, table != nil {
+                    // Круг У: стол заняли — снимаем выбор, понятный текст.
+                    table = nil
+                    // Текст сервера (мест мало / стол занят) приоритетнее; общий — только если его нет.
+                    self.error = error.userMessage ?? "Стол уже заняли — выберите другой или бронируйте без стола"
+                } else {
+                    self.error = error.userMessage ?? "Не удалось забронировать"
+                }
                 reload += 1   // занято / время ушло — обновим доступность
             }
         }

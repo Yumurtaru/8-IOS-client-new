@@ -676,7 +676,7 @@ private struct ChatThreadScreen: View {
                             Text(vm.historyDenied ?? "Не удалось загрузить переписку. Проверьте связь.")
                                 .font(YMFont.callout).foregroundStyle(YMColor.muted)
                                 .multilineTextAlignment(.center)
-                            Button("Повторить") { Task { let wasDenied = vm.historyDenied != nil; if await vm.fetchNew(), wasDenied { vm.startPolling() } } }
+                            Button("Повторить") { retryLoad() }
                                 .font(YMFont.subhead).foregroundStyle(YMColor.accent)
                         }
                         .padding(.top, 48)
@@ -715,6 +715,15 @@ private struct ChatThreadScreen: View {
     /// Не отправилось — возвращаем текст в поле. Если человек уже начал
     /// новое сообщение, не затираем его, а ставим неотправленное перед ним.
     /// Круг Т: склейка длиннее 1000 не возвращается в поле (ymMaxLength срезал бы конец) — остаётся пузырь «Повторить».
+    /// Круг У: «Повторить» после отказа истории; опрос включаем, только если экран ещё виден.
+    @MainActor
+    private func retryLoad() {
+        Task { @MainActor in
+            let wasDenied = vm.historyDenied != nil
+            if await vm.fetchNew(), wasDenied, visible { vm.startPolling() }
+        }
+    }
+
     @MainActor
     private func sendDraft() {
         let text = draft; draft = ""

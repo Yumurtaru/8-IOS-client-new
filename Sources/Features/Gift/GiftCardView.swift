@@ -24,7 +24,7 @@ struct GiftCardView: View {
     @State private var activating = false
     @State private var activateResult: (text: String, ok: Bool)?
     /// Круг Д (gifts №2): сертификаты, привязанные к аккаунту (GET api/profile/bonuses → gift_cards).
-    @State private var myCards: [GiftMyCard] = []
+    @State private var myCards: [MineGiftCard] = []
 
     private var canCheck: Bool {
         code.trimmingCharacters(in: .whitespaces).count >= 4 && !loading
@@ -79,18 +79,20 @@ struct GiftCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func myCardRow(_ c: GiftMyCard) -> some View {
-        let left = Money.format(Money.dec(c.balance))
+    private func myCardRow(_ c: MineGiftCard) -> some View {
+        let left = Money.format(c.balance ?? 0)
         let until: String = (c.expiresAt ?? "").isEmpty ? "бессрочно" : "до \(DateFmt.short(c.expiresAt ?? ""))"
+        let shop: String = (c.shopName ?? "").isEmpty ? "" : "Где потратить: \(c.shopName ?? "")"
         return Button {
             Haptics.light()
-            code = c.code ?? ""
+            code = c.code
             check()
         } label: {
             HStack(spacing: YMSpace.md) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(c.code ?? "").font(YMFont.headline).foregroundStyle(YMColor.text)
+                    Text(c.code).font(YMFont.headline).foregroundStyle(YMColor.text)
                     Text("Остаток \(left) · \(until)").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    if !shop.isEmpty { Text(shop).font(YMFont.caption).foregroundStyle(YMColor.muted) }
                 }
                 Spacer(minLength: 6)
                 Image(systemName: "chevron.right").ymIcon(13, weight: .semibold).foregroundStyle(YMColor.muted)
@@ -102,13 +104,29 @@ struct GiftCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Сертификат \(c.code ?? ""), остаток \(left), \(until)")
+        .accessibilityLabel("Сертификат \(c.code), остаток \(left), \(until)\(shop.isEmpty ? "" : ", " + shop)")
     }
 
+    /// Круг У: список — из api/v1/profile/gift-cards (там есть заведение «Где потратить»,
+    /// как на Android); на старом сервере (нет ручки) — запасной api/profile/bonuses.
     private func loadMyCards() async {
         guard session.isLoggedIn else { myCards = []; return }
+        if let raw = try? await API.shared.raw("GET", "api/v1/profile/gift-cards", json: nil, query: [:]),
+           (200..<300).contains(raw.status),
+           let root = (try? JSONSerialization.jsonObject(with: raw.data)) as? [String: Any] {
+            myCards = CityJSON.array(root["data"]).map { MineGiftCard(json: $0) }.filter { !$0.code.isEmpty }
+            return
+        }
         let r: GiftBonusesReply? = try? await API.shared.get("api/profile/bonuses")
-        if let r = r { myCards = (r.giftCards ?? []).filter { !($0.code ?? "").isEmpty } }
+        if let r = r {
+            myCards = (r.giftCards ?? []).filter { !($0.code ?? "").isEmpty }.map { c in
+                var d: [String: Any] = ["code": c.code ?? ""]
+                if let b = c.balance { d["balance"] = NSDecimalNumber(decimal: b).stringValue }
+                if let e = c.expiresAt { d["expires_at"] = e }
+                if let s = c.status { d["status"] = s }
+                return MineGiftCard(json: d)
+            }
+        }
     }
 
     // MARK: - Hero (золотой градиент)

@@ -414,7 +414,7 @@ struct ParcelDetailView: View {
                 if let r = p.failReason, !r.isEmpty {
                     Text(r).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
                 }
-                if let fl = p.failCodeLabel {
+                if let fl = p.failCodeLabel, fl != p.failReason {   // Круг У: не дублировать причину
                     Text(fl).font(YMFont.callout).foregroundStyle(YMColor.statusCancel)
                 }
                 if p.status == "failed", let due = p.feeDue {
@@ -445,7 +445,8 @@ struct ParcelDetailView: View {
                     Text(cp.line).font(YMFont.callout).foregroundStyle(YMColor.muted)
                 }
                 if p.notifySms {
-                    Text("SMS-код получателю включён").font(YMFont.callout).foregroundStyle(YMColor.muted)
+                    // Круг У: сумма SMS и когда спишется.
+                    Text(smsLine(p.smsFee, status: p.status)).font(YMFont.callout).foregroundStyle(YMColor.muted)
                 }
                 if let tu = p.trackUrl, let url = URL(string: tu) {
                     ShareLink(item: url) {
@@ -466,6 +467,17 @@ struct ParcelDetailView: View {
         let t = ParcelFmt.time(p.expiresAt)
         if !t.isEmpty, !until { s += " · ждём до " + t }
         return s
+    }
+
+    /// Круг У: SMS-код получателю — сумма и момент списания с кошелька.
+    private func smsLine(_ fee: Decimal?, status: String) -> String {
+        guard let f = fee, f > 0, status != "cancelled" else { return "SMS-код получателю включён" }
+        let s = Money.format(f)
+        // Списание — в момент забора: до него «спишется», после — просто сумма.
+        if ["searching", "accepted"].contains(status) {
+            return "SMS-код получателю: +\(s), спишется с кошелька, когда курьер заберёт посылку"
+        }
+        return "SMS-код получателю: \(s)"
     }
 
     private func info(_ title: String, _ value: String, sub: String) -> some View {
