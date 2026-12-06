@@ -336,7 +336,7 @@ struct GiftCardView: View {
                 let c: GiftCard
                 do {
                     c = try await API.shared.post("api/v1/gift-cards/check", body: ["code": input])
-                } catch let e as APIError where e.rejectStatus == 405 || e.rejectStatus == 404 {
+                } catch let e as APIError where e.rejectStatus == 405 || (e.rejectStatus == 404 && !(e.errorDescription ?? "").contains("ертификат")) {
                     // «/» в коде не должен менять путь запроса.
                     var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/")
                     let path = "api/v1/gift-cards/\(input.addingPercentEncoding(withAllowedCharacters: allowed) ?? input)"
