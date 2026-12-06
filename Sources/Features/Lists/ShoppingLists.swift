@@ -891,6 +891,7 @@ struct ShoppingListView: View {
                 .foregroundStyle(YMUi.text)
                 .frame(width: 30, height: 30)
                 .background(YMUi.segmentBg, in: Circle())
+                .contentShape(Rectangle().inset(by: -7)) // Круг Т: зона ≥ 44 pt
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

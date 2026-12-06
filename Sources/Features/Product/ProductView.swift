@@ -1327,6 +1327,11 @@ struct ProductView: View {
     private var productBottomBar: some View {
         VStack(spacing: 8) {
             wholesaleNote
+            if let left = stockLeftNote {
+                Text(left).ymText(YMText.caption)
+                    .foregroundStyle(YMUi.textSecondary)
+                    .frame(maxWidth: .infinity)
+            }
             if let note = shopStateNote, !isStopped {
                 Text(note).ymText(YMText.caption)
                     .foregroundStyle(isShopPaused ? YMColor.statusCancel : YMUi.textSecondary)
@@ -1352,7 +1357,7 @@ struct ProductView: View {
                 // isStopped — позиция в стоп-листе или выключена продавцом: раньше
                 // кнопка работала, корзина набиралась, а отказ приходил только на
                 // оформлении («Часть товаров закончилась»), без указания позиции.
-                .disabled(vm.detail == nil || !requiredChosen || added || isStopped || isShopPaused || effectiveQty <= 0)
+                .disabled(vm.detail == nil || !requiredChosen || added || isStopped || isShopPaused || effectiveQty <= 0 || stockAllInCart)
                 .accessibilityLabel(addA11y)
                 .overlay {
                     // Неактивная из-за невыбранной группы: тап подсвечивает группу и прокручивает к ней.
@@ -1500,7 +1505,30 @@ struct ProductView: View {
         }
     }
 
-    private func incQty() { Haptics.selection(); qty = snapQty(qty + stepValue) }
+    /// Круг Т: сколько ещё можно добавить по остатку `qty_left` (минус уже в корзине). nil — без ограничения.
+    private var stockRoom: Double? {
+        guard let d = vm.detail, let left = d.qtyLeft else { return nil }
+        return Swift.max(0, Double(left) - Wholesale.qtyTotal(cart.lines, productId: d.id))
+    }
+    /// Круг Т: «Осталось N» при малом остатке (нет поля / большой остаток — nil).
+    private var stockLeftNote: String? {
+        guard let left = vm.detail?.qtyLeft, left > 0, !isStopped else { return nil }
+        if stockAllInCart { return "Весь остаток (\(left)) уже в корзине" }
+        guard left <= 10 else { return nil }
+        return "Осталось \(left)"
+    }
+    /// Круг Т: весь остаток уже лежит в корзине — добавлять нечего (как Android portionsAllInCart).
+    private var stockAllInCart: Bool {
+        guard let room = stockRoom else { return false }
+        return room < 0.000001 && !isOutOfStock
+    }
+
+    private func incQty() {
+        Haptics.selection()
+        let nq = snapQty(qty + stepValue)
+        if let room = stockRoom, nq > room + 0.0001 { return }
+        qty = nq
+    }
     private func decQty() {
         Haptics.selection()
         let nq = snapQty(qty - stepValue)
@@ -1524,7 +1552,12 @@ struct ProductView: View {
         vm.detail?.stopped == true || vm.detail?.categoryOff == true || isOutOfStock
     }
     /// А428: закончился у магазина (out_of_stock) — подпись «Закончился», добавить нельзя.
-    private var isOutOfStock: Bool { vm.detail?.outOfStock == true }
+    /// Круг Т: остаток по счётчику `qty_left` = 0 — тоже «Закончился».
+    private var isOutOfStock: Bool {
+        if vm.detail?.outOfStock == true { return true }
+        if let left = vm.detail?.qtyLeft, left <= 0 { return true }
+        return false
+    }
     /// П-94: пауза приёма у заведения — заказ сервер отклонит (409 paused), «В корзину» неактивна.
     private var isShopPaused: Bool { ShopPause.isPaused(vm.detail?.shopPaused) }
     /// П-94: «Сейчас закрыто» — только если сервер явно сказал false и это не пауза (корзина доступна: предзаказ).

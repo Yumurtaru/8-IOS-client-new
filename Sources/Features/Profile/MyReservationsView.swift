@@ -30,6 +30,11 @@ struct MyReservation: Decodable {
     @LenientBool var canCancel: Bool?
     /// П-94: депозит брони {required, amount, status, url}; nil — старый сервер.
     var deposit: ReservationDeposit?
+    /// Круг Т: гости были за столом, потом стол закрыли — сервер шлёт status "cancelled", но `visited: true`
+    /// («Визит завершён»). Нет поля — nil (= false).
+    @LenientBool var visited: Bool?
+    /// Круг Т: итог депозита после отмены ("refunded" | "kept"), ставится локально из ответа cancel. С сервера не приходит.
+    var depositOutcome: String? = nil
 
     var rowId: Int { id ?? 0 }
 }
@@ -61,13 +66,15 @@ enum MyReservationsLogic {
     }
 
     /// "2026-11-20" + "19:30:00" → «20 ноября, 19:30». Не разобралось — как пришло.
-    static func whenLabel(_ date: String?, _ time: String?) -> String {
+    /// `yearIfOther` (Круг Т): добавить год, если он не текущий — бронь прошлого/будущего года не читается как ближайшая.
+    static func whenLabel(_ date: String?, _ time: String?, yearIfOther: Bool = false) -> String {
         let d0 = (date ?? "").trimmingCharacters(in: .whitespaces)
         let t0 = (time ?? "").trimmingCharacters(in: .whitespaces)
         let p = d0.split(separator: "-").map(String.init)
         var d = d0
         if p.count == 3, let day = Int(p[2]), let mon = Int(p[1]), mon >= 1, mon <= 12 {
             d = "\(day) \(months[mon - 1])"
+            if yearIfOther, let y = Int(p[0]), y != Calendar.current.component(.year, from: Date()) { d += " \(y)" }
         }
         var t = t0
         let tp = t0.split(separator: ":").map(String.init)
@@ -129,6 +136,8 @@ enum MyReservationsLogic {
         }
     }
 
+    /// Круг Т: «Визит завершён» (visited) — не отменена, хотя status = cancelled.
+    static func isCancelled(_ r: MyReservation) -> Bool { r.visited != true && isCancelled(r.status) }
     static func isCancelled(_ s: String?) -> Bool { s == "cancelled" || s == "rejected" || s == "no_show" }
     static func isGood(_ s: String?) -> Bool { s == "confirmed" || s == "seated" }
 }
@@ -206,7 +215,9 @@ struct MyReservationsView: View {
         }
     }
 
-    private func statusColor(_ s: String?) -> Color {
+    private func statusColor(_ r: MyReservation) -> Color {
+        if r.visited == true { return YMColor.statusDone }
+        let s = r.status
         if MyReservationsLogic.isCancelled(s) { return YMColor.statusCancel }
         if MyReservationsLogic.isGood(s) { return YMColor.statusDone }
         return YMColor.accent
@@ -218,16 +229,16 @@ struct MyReservationsView: View {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     shopTitle(r)
-                    Text(MyReservationsLogic.whenLabel(r.date, r.time))
+                    Text(MyReservationsLogic.whenLabel(r.date, r.time, yearIfOther: true))
                         .font(YMFont.body).foregroundStyle(YMColor.text)
                 }
                 Spacer(minLength: 0)
                 if !title.isEmpty {
                     Text(title)
                         .ymFont(10.5, weight: .bold)
-                        .foregroundStyle(statusColor(r.status))
+                        .foregroundStyle(statusColor(r))
                         .padding(.horizontal, 9).padding(.vertical, 3)
-                        .background(statusColor(r.status).opacity(0.16), in: Capsule())
+                        .background(statusColor(r).opacity(0.16), in: Capsule())
                 }
             }
             details(r)
@@ -245,7 +256,7 @@ struct MyReservationsView: View {
     }
 
     private func cancelMessage(_ r: MyReservation) -> String {
-        let base = [r.shop?.name ?? "", MyReservationsLogic.whenLabel(r.date, r.time)]
+        let base = [r.shop?.name ?? "", MyReservationsLogic.whenLabel(r.date, r.time, yearIfOther: true)]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         if MyReservationsLogic.depositPaid(r.deposit) {
             // Круг И (П-96 №6): сервер знает, вернут ли депозит при отмене прямо сейчас.
@@ -268,7 +279,19 @@ struct MyReservationsView: View {
         // без явного статуса и «ждёт оплаты» у отменённой не показываем.
         if let d = r.deposit, d.required == true {
             let amount: String = d.amount.map { " " + Money.format($0) } ?? ""
-            if MyReservationsLogic.isCancelled(r.status) {
+            if MyReservationsLogic.isCancelled(r) {
+                if r.depositOutcome == "refunded" {
+                    Text("Депозит\(amount) — вернётся")
+                        .font(YMFont.callout).foregroundStyle(YMColor.muted)
+                } else if r.depositOutcome == "kept" {
+                    Text("Депозит\(amount) — удержан")
+                        .font(YMFont.callout).foregroundStyle(YMColor.muted)
+                } else if MyReservationsLogic.depositPaid(d) {
+                    Text("Депозит\(amount) — оплачен")
+                        .font(YMFont.callout).foregroundStyle(YMColor.muted)
+                }
+            } else if r.visited == true {
+                // Круг Т: визит завершён — оплачивать депозит уже нечего.
                 if MyReservationsLogic.depositPaid(d) {
                     Text("Депозит\(amount) — оплачен")
                         .font(YMFont.callout).foregroundStyle(YMColor.muted)
@@ -382,6 +405,9 @@ struct MyReservationsView: View {
                 y.status = st.isEmpty ? "cancelled" : st
                 y.statusTitle = title.isEmpty ? "Отменена" : title
                 y.canCancel = false
+                // Круг Т: итог депозита — сразу в строке, а не «оплачен» до перезагрузки.
+                let dr = (resp.depositResult ?? "").lowercased()
+                if dr == "refunded" || dr == "kept" { y.depositOutcome = dr }
                 return y
             }
             if let dr = MyReservationsLogic.depositResultText(resp.depositResult) {

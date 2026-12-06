@@ -408,7 +408,7 @@ private final class ChatThreadViewModel: ObservableObject {
     /// true — отправлено. Раньше ошибка (сеть, лимит, 404) глушилась try?,
     /// а текст уже был стёрт из поля — сообщение пропадало без следа.
     @discardableResult
-    func send(_ text: String) async -> Bool {
+    func send(_ text: String, keepFailedIf: (() -> Bool)? = nil) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
         sending = true; defer { sending = false }
@@ -422,8 +422,14 @@ private final class ChatThreadViewModel: ObservableObject {
         do {
             try await API.shared.postVoid("api/v1/orders/\(orderId)/chat", body: ["message": trimmed], retryKey: true)
         } catch {
-            messages.removeAll { $0.stableId == temp.stableId }
             sendError = (error as? LocalizedError)?.errorDescription ?? "Сообщение не отправлено"
+            // Круг Т: возвращать текст в поле нельзя (склейка > 1000 — хвост срезало бы) — оставляем
+            // пузырь «Не отправлено · Повторить»; true = «обработано, в поле ничего не возвращать».
+            if let keep = keepFailedIf, keep(), let i = messages.firstIndex(where: { $0.stableId == temp.stableId }) {
+                messages[i].localState = "failed"
+                return true
+            }
+            messages.removeAll { $0.stableId == temp.stableId }
             return false
         }
         sendError = nil
@@ -431,6 +437,15 @@ private final class ChatThreadViewModel: ObservableObject {
         // Пузырь снимаем после дозапроса: серверное сообщение уже в ленте, без мигания.
         messages.removeAll { $0.stableId == temp.stableId }
         return true
+    }
+
+    /// Круг Т: повтор неотправленного текстового пузыря (при новой неудаче пузырь остаётся).
+    func retryText(_ stableId: String) async {
+        guard !sending,
+              let i = messages.firstIndex(where: { $0.stableId == stableId && $0.localState == "failed" && $0.localImage == nil }),
+              let text = messages[i].message, !text.isEmpty else { return }
+        messages.remove(at: i)
+        _ = await send(text, keepFailedIf: { true })
     }
 
     /// Пути фото, которые сервер подтвердил ответом (attachment), — и уже «опознанные»
@@ -696,6 +711,21 @@ private struct ChatThreadScreen: View {
         }
     }
 
+    /// Отправка из поля. Вынесено из Button (ловушка Xcode 26: Task с await внутри действия кнопки).
+    /// Не отправилось — возвращаем текст в поле. Если человек уже начал
+    /// новое сообщение, не затираем его, а ставим неотправленное перед ним.
+    /// Круг Т: склейка длиннее 1000 не возвращается в поле (ymMaxLength срезал бы конец) — остаётся пузырь «Повторить».
+    @MainActor
+    private func sendDraft() {
+        let text = draft; draft = ""
+        Task { @MainActor in
+            let ok = await vm.send(text, keepFailedIf: {
+                !draft.isEmpty && text.unicodeScalars.count + 1 + draft.unicodeScalars.count > 1000
+            })
+            if !ok { draft = draft.isEmpty ? text : text + "\n" + draft }
+        }
+    }
+
     // Поле ввода + вложение (+фото) + золотая кнопка отправки
     private var inputBar: some View {
         HStack(spacing: YMSpace.sm) {
@@ -718,12 +748,7 @@ private struct ChatThreadScreen: View {
             .padding(.horizontal, 14).frame(minHeight: 40)
             .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
 
-            Button {
-                let text = draft; draft = ""
-                // Не отправилось — возвращаем текст в поле. Если человек уже начал
-                // новое сообщение, не затираем его, а ставим неотправленное перед ним.
-                Task { if !(await vm.send(text)) { draft = draft.isEmpty ? text : text + "\n" + draft } }
-            } label: {
+            Button { sendDraft() } label: {
                 Image(systemName: "arrow.up")
                     .ymIcon(18, weight: .heavy).foregroundStyle(YMColor.onAccent)
                     .frame(width: 40, height: 40)
@@ -763,9 +788,12 @@ private struct ChatThreadScreen: View {
 
     /// Повтор для неотправленного фото; у остальных сообщений нажатия нет.
     private func retryAction(for m: ChatMessage) -> (() -> Void)? {
-        guard m.localState == "failed", m.localImage != nil else { return nil }
+        guard m.localState == "failed" else { return nil }
         let sid = m.stableId
-        return { Task { await vm.retryPhoto(sid) } }
+        if m.localImage != nil { return { Task { await vm.retryPhoto(sid) } } }
+        // Круг Т: текстовый пузырь «Не отправлено».
+        guard let t = m.message, !t.isEmpty else { return nil }
+        return { Task { await vm.retryText(sid) } }
     }
 
     // MARK: Разделители дат
@@ -888,6 +916,22 @@ private struct ChatBubble: View {
         let s = (message.sender ?? "").lowercased()
         return s == "client" || s == "customer" || s == "me" || s == "user"
     }
+    /// Текст пузыря. Жест повтора — только у неотправленного (иначе он перехватил бы нажатие по ссылкам).
+    @ViewBuilder private var bubbleText: some View {
+        let base = Text(ChatLinks.linked(message.message ?? ""))
+            .font(YMFont.body)
+            .foregroundStyle(mine ? YMColor.onAccent : YMColor.text)
+            .tint(mine ? YMColor.onAccent : YMColor.accent)
+            .accessibilityHint(mine ? "Ваше сообщение" : "Сообщение заведения")
+        if message.localState == "failed", !hasImage, onRetry != nil {
+            // Круг Т: неотправленный текст — нажатие повторяет отправку.
+            base.onTapGesture { onRetry?() }
+                .accessibilityAddTraits(.isButton)
+        } else {
+            base
+        }
+    }
+
     private var hasText: Bool { !((message.message ?? "").isEmpty) }
     private var hasImage: Bool { message.localImage != nil || !((message.attachment ?? "").isEmpty) }
 
@@ -911,11 +955,7 @@ private struct ChatBubble: View {
                     }
                     if hasText {
                         // Ссылки в тексте нажимаются (подчёркнуты, цвет — tint).
-                        Text(ChatLinks.linked(message.message ?? ""))
-                            .font(YMFont.body)
-                            .foregroundStyle(mine ? YMColor.onAccent : YMColor.text)
-                            .tint(mine ? YMColor.onAccent : YMColor.accent)
-                            .accessibilityHint(mine ? "Ваше сообщение" : "Сообщение заведения")
+                        bubbleText
                     }
                 }
                 .padding(hasImage ? 4 : 9)

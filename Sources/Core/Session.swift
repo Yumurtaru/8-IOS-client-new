@@ -153,6 +153,8 @@ final class Session: ObservableObject {
             // Spotlight: заказы, заведения и товары прежнего человека не должны остаться в поиске iPhone.
             SpotlightIndex.clearAll()
             ReviewPrompt.clearAccountData()
+            // Круг Т: неотправленные события посещений прежнего человека не уходят от имени следующего.
+            Task.detached(priority: .utility) { await VisitEvents.shared.reset() }
             // «Чат города»: сообщения в памяти кэша забывает его подписка на выход. Черновики и
             // неотправленное на диске при 401 остаются (тот же человек войдёт и продолжит):
             // стираются явным выходом ниже, а входом ДРУГОГО — в AuthLastUser.switchTo.

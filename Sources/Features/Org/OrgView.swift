@@ -28,6 +28,8 @@ struct OrgCategoryTree {
     /// Верхний уровень: без родителя или «сирота» (родитель не пришёл). Порядок сервера.
     let tops: [Category]
     private let below: [Int: [Category]]
+    /// Все id загруженных категорий магазина (для «неизвестный category_id» в разделах меню).
+    let knownIds: Set<Int>
 
     /// Настоящий родитель категории. Есть `depth` (новый сервер) — берём `tree_parent_id`
     /// (у корня nil; у L3 `parent_id` = L1 «для совместимости», он не годится); иначе — `parent_id`.
@@ -38,10 +40,25 @@ struct OrgCategoryTree {
 
     init(_ all: [Category]) {
         let ids = Set(all.map { $0.id })
+        knownIds = ids
         var kids: [Int: [Category]] = [:]
         var top: [Category] = []
+        // Круг Т: круговые ссылки родителей — первая в порядке сервера категория цикла становится верхней
+        // (как Android menuParents), иначе весь цикл пропадал бы из меню вместе с товарами.
+        let byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var broken: Set<Int> = []
         for c in all {
-            if let p = Self.effectiveParent(c), p != c.id, ids.contains(p) {
+            var cur = c.id
+            var visited: Set<Int> = [c.id]
+            while let node = byId[cur], let p = Self.effectiveParent(node), p != node.id, ids.contains(p), !broken.contains(node.id) {
+                if p == c.id { broken.insert(c.id); break }
+                if visited.contains(p) { break }
+                visited.insert(p)
+                cur = p
+            }
+        }
+        for c in all {
+            if !broken.contains(c.id), let p = Self.effectiveParent(c), p != c.id, ids.contains(p) {
                 kids[p, default: []].append(c)
             } else {
                 top.append(c)
@@ -72,12 +89,83 @@ struct OrgCategoryTree {
     func descendants(of rootId: Int) -> [Category] { below[rootId] ?? [] }
 }
 
+// MARK: - Разделы меню (общая лента)
+
+/// Круг Т: подраздел общей ленты меню (L2 / L3, подпись «L2 · L3»).
+struct OrgMenuSub: Identifiable { let id: Int; let title: String; let products: [Product] }
+/// Круг Т: раздел общей ленты меню; вкладка = раздел (как Android buildSections).
+struct OrgMenuSec: Identifiable { let id: Int; let title: String; let own: [Product]; let subs: [OrgMenuSub] }
+
+enum OrgMenuBuilder {
+    /// Разделы в порядке сервера (порядок продавца): товары раздела, затем подразделы с собственными товарами.
+    /// Товары с category_id, которого нет среди категорий (не загрузились / подраздел), — отдельные разделы
+    /// по category_name; товары без раздела — в конце «Другое» (если разделов нет вовсе — «Меню»).
+    /// Дубли товаров по id убираются. Один проход O(n); результат кэшируется во ViewModel.
+    static func build(products rawProducts: [Product], tree: OrgCategoryTree) -> [OrgMenuSec] {
+        var seen = Set<Int>()
+        let products = rawProducts.filter { seen.insert($0.id).inserted }
+        guard !products.isEmpty else { return [] }
+        var byCat: [Int: [Product]] = [:]
+        for p in products { if let c = p.categoryId { byCat[c, default: []].append(p) } }
+        var placed = Set<Int>()
+        var out: [OrgMenuSec] = []
+        for top in tree.tops {
+            let own = byCat[top.id] ?? []
+            let desc = tree.descendants(of: top.id).filter { $0.id != top.id }
+            var byId: [Int: Category] = [top.id: top]
+            for d in desc { byId[d.id] = d }
+            var subs: [OrgMenuSub] = []
+            for d in desc {
+                guard let ps = byCat[d.id], !ps.isEmpty else { continue }
+                var parts = [d.name ?? "—"]
+                var cur = d
+                var guardN = 0
+                while let par = OrgCategoryTree.effectiveParent(cur), par != top.id, let pc = byId[par], guardN < 3 {
+                    parts.insert(pc.name ?? "—", at: 0)
+                    cur = pc
+                    guardN += 1
+                }
+                subs.append(OrgMenuSub(id: d.id, title: parts.joined(separator: " · "), products: ps))
+            }
+            if own.isEmpty && subs.isEmpty { continue }
+            for p in own { placed.insert(p.id) }
+            for sb in subs { for p in sb.products { placed.insert(p.id) } }
+            out.append(OrgMenuSec(id: top.id, title: top.name ?? "—", own: own, subs: subs))
+        }
+        // Неизвестный category_id: отдельный раздел по category_name, в порядке появления товаров.
+        var unknownOrder: [Int] = []
+        var unknown: [Int: [Product]] = [:]
+        for p in products {
+            guard let c = p.categoryId, !tree.knownIds.contains(c) else { continue }
+            // Круг Т: без названия раздела — в общий блок «Другое» ниже (иначе несколько одинаковых вкладок «Другое»).
+            guard !(p.categoryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty else { continue }
+            if unknown[c] == nil { unknownOrder.append(c) }
+            unknown[c, default: []].append(p)
+            placed.insert(p.id)
+        }
+        for c in unknownOrder {
+            guard let items = unknown[c] else { continue }
+            let name = items.compactMap { $0.categoryName?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            out.append(OrgMenuSec(id: -c - 2, title: name ?? "Другое", own: items, subs: []))
+        }
+        // Без раздела (и то, что не легло в дерево) — в конце.
+        let rest = products.filter { !placed.contains($0.id) }
+        if !rest.isEmpty {
+            out.append(OrgMenuSec(id: -1, title: out.isEmpty ? "Меню" : "Другое", own: rest, subs: []))
+        }
+        return out
+    }
+}
+
 // MARK: - ViewModel
 
 @MainActor
 final class OrgViewModel: ObservableObject {
     @Published var detail: ShopDetail?
-    @Published var products: [Product] = []
+    @Published var products: [Product] = [] { didSet { rebuildMenu() } }
+    /// Круг Т: разделы общей ленты меню — пересчёт только при смене товаров или категорий, не в body.
+    @Published private(set) var menuSections: [OrgMenuSec] = []
+    private func rebuildMenu() { menuSections = OrgMenuBuilder.build(products: products, tree: categoryTree) }
     @Published var services: [ServiceItem] = []
     /// Где показывать блок услуг: "first" (до меню) или "last" (после).
     /// Значение присылает сервер — продавец задаёт его порядком категории,
@@ -86,7 +174,7 @@ final class OrgViewModel: ObservableObject {
     /// Категории товаров магазина (для меню-табов и фильтра) — грузятся отдельным
     /// запросом по shopId, как на Android (Repo.categories(shopId)). НЕ путать с
     /// detail.categories (категории-теги организации).
-    @Published var productCategories: [Category] = []
+    @Published var productCategories: [Category] = [] { didSet { rebuildMenu() } }
     /// Карта детей и потомки каждой категории: считается один раз при загрузке категорий,
     /// а не заново на каждый вызов из body и при прокрутке.
     var categoryTree = OrgCategoryTree([])
@@ -391,6 +479,8 @@ struct OrgView: View {
     @State private var activePick: QuickPick?
     @State private var pushedProduct: Int?
     @State private var pushedService: ServiceItem?
+    /// Круг Т: переписка с заведением (ShopChatContactRow / OrgChatFab) — через тот же единственный destination.
+    @State private var pushedRoom: ShopThread?
     @State private var showAuth = false
     /// Этап 4: «+» в плитке — товар, по которому идёт проверка/добавление (индикатор в кнопке).
     @State private var quickBusy: Int?
@@ -447,9 +537,16 @@ struct OrgView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { openProduct(id) }
             return
         }
-        if pushedProduct == nil && pushedService == nil { pushedProduct = id; return }
-        pushedProduct = nil; pushedService = nil
+        if pushedProduct == nil && pushedService == nil && pushedRoom == nil { pushedProduct = id; return }
+        pushedProduct = nil; pushedService = nil; pushedRoom = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { pushedProduct = id }
+    }
+
+    /// Круг Т: переписка с заведением — тот же единственный destination; «висящие» состояния сбрасываются.
+    private func openRoom(_ t: ShopThread) {
+        if pushedProduct == nil && pushedService == nil && pushedRoom == nil { pushedRoom = t; return }
+        pushedProduct = nil; pushedService = nil; pushedRoom = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { pushedRoom = t }
     }
     /// Заведение открыто внутри шторки профиля («Избранное») или «Жилья»: общие
     /// корзина и чат висят на корне вкладок и оттуда сейчас не покажутся —
@@ -470,8 +567,14 @@ struct OrgView: View {
     /// Где (по экрану) стоит закреплённая лента: верх — граница закрепления, низ — куда подводить меню.
     @State private var pinSlotY: CGFloat = 100
     @State private var pinSlotBottom: CGFloat = 150
-    /// Нажатие на вкладку закреплённой ленты: прокрутить к началу меню.
-    @State private var menuJumpTick = 0
+    /// Круг Т: верх и высота самого ScrollView (в .global): шторки («Избранное», «Жильё») сдвигают его от верха экрана.
+    @State private var scrollTopY: CGFloat = 0
+    @State private var scrollH: CGFloat = UIScreen.main.bounds.height
+    /// Низ закреплённой ленты в координатах ScrollView.
+    private var pinBottomInScroll: CGFloat { pinSlotBottom - scrollTopY }
+    /// Круг Т: запрос прокрутки к разделу / подзаголовку и время, до которого слежение вкладок отключено.
+    @State private var scrollReq = OrgScrollReq()
+    @State private var scrollLockUntil = Date.distantPast
 
     private let heroHeight: CGFloat = 308
     /// «Дыхание» обложки (этап 12): анимация автоповтором — только пока обложка на экране (перф №8).
@@ -553,11 +656,12 @@ struct OrgView: View {
         // переход в первую организацию при нажатии на «Товары».
         // Сеттер гасит ОБА состояния — после возврата не остаётся хвостов.
         .navigationDestination(isPresented: Binding(
-            get: { pushedProduct != nil || pushedService != nil },
-            set: { if !$0 { pushedProduct = nil; pushedService = nil } }
+            get: { pushedProduct != nil || pushedService != nil || pushedRoom != nil },
+            set: { if !$0 { pushedProduct = nil; pushedService = nil; pushedRoom = nil } }
         )) {
             if let id = pushedProduct { ProductView(id: id, source: "menu") }
             else if let s = pushedService { ProductView(service: s, shopName: vm.detail?.name) }
+            else if let t = pushedRoom { ShopChatRoomView(threadId: t.id, initial: t) }
         }
         // Вход для гостя при попытке записи на услугу (self-contained шит).
         .sheet(isPresented: $showAuth) {
@@ -642,10 +746,15 @@ struct OrgView: View {
         .onChange(of: heroVisible) { vis in setBreath(vis) }
         .coordinateSpace(name: "scroll")
         .ignoresSafeArea(edges: .top)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { updateScrollFrame(g.frame(in: .global)) }
+                .onChange(of: g.frame(in: .global)) { f in updateScrollFrame(f) }
+        })
         .onChange(of: topTick) { _ in
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { proxy.scrollTo("orgTop", anchor: .top) }
         }
-        .onChange(of: menuJumpTick) { _ in jumpToMenu(proxy) }
+        .onChange(of: scrollReq) { r in scrollToMenuItem(proxy, r) }
         .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in
             if !userTouched { userTouched = true }
         })
@@ -659,6 +768,11 @@ struct OrgView: View {
             && !vm.isService && !vm.products.isEmpty && !isPaused
     }
 
+    private func updateScrollFrame(_ f: CGRect) {
+        if abs(f.minY - scrollTopY) > 0.5 { scrollTopY = f.minY }
+        if abs(f.height - scrollH) > 0.5, f.height > 100 { scrollH = f.height }
+    }
+
     @MainActor private func runAutoScroll(_ proxy: ScrollViewProxy) async {
         guard autoScrollReady, !autoScrollDone, !userTouched, !reduceMotion,
               let sid = vm.detail?.id, !OrgAutoScroll.seen(sid) else { return }
@@ -666,20 +780,9 @@ struct OrgView: View {
         guard !Task.isCancelled, autoScrollReady, !autoScrollDone, !userTouched else { return }
         autoScrollDone = true
         OrgAutoScroll.mark(sid)
-        let h = max(1, UIScreen.main.bounds.height)
-        let y = min(0.6, max(0, (pinSlotBottom + 6) / h))
+        let h = max(1, scrollH)
+        let y = min(0.6, max(0, (pinBottomInScroll + 6) / h))
         withAnimation(.easeInOut(duration: 0.8)) {
-            proxy.scrollTo("menuJump", anchor: UnitPoint(x: 0.5, y: y))
-        }
-    }
-
-    /// Вкладка нажата в закреплённой ленте: начало раздела — сразу под ней (а не там,
-    /// куда сдвинула прокрутку смена списка). Якорь — точка «menuJump» под лентой;
-    /// доля высоты экрана = низ закреплённой ленты.
-    private func jumpToMenu(_ proxy: ScrollViewProxy) {
-        let h = max(1, UIScreen.main.bounds.height)
-        let y = min(0.6, max(0, (pinSlotBottom + 6) / h))
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
             proxy.scrollTo("menuJump", anchor: UnitPoint(x: 0.5, y: y))
         }
     }
@@ -1005,7 +1108,8 @@ struct OrgView: View {
             // Круг Н: chat_enabled — «Написать» (главная) и маленькая иконка «Позвонить»; иначе прежняя строка с телефоном.
             if vm.detail?.chatEnabled == true, let sid = vm.detail?.id {
                 Divider().overlay(YMColor.hairline).padding(.horizontal, 14)
-                ShopChatContactRow(shopId: sid, telURL: shopTelURL, phoneShown: vm.detail?.phone)
+                ShopChatContactRow(shopId: sid, telURL: shopTelURL, phoneShown: vm.detail?.phone,
+                                   onOpenRoom: { t in openRoom(t) })
             } else if let tel = shopTelURL, let shown = vm.detail?.phone {
                 // «Позвонить» — телефон из карточки заведения (phone); нет номера — строки нет.
                 Divider().overlay(YMColor.hairline).padding(.horizontal, 14)
@@ -1044,7 +1148,6 @@ struct OrgView: View {
     // MARK: Menu (магазин)
 
     private var menuSection: some View {
-        ScrollViewReader { subProxy in
         VStack(alignment: .leading, spacing: 0) {
             // «Купить снова» по этому заведению — над меню (гостю и без данных — ничего).
             if let sid = vm.detail?.id {
@@ -1070,11 +1173,13 @@ struct OrgView: View {
                 menuSearchField.padding(.bottom, 10)
             }
 
+            // Круг Т: меню — ОДНА лента с заголовками разделов (как Android); вкладки следят за прокруткой.
+            let sections = menuSections
             // Навигация по разделам меню. Ушла под верхние кнопки — сверху закрепляется
             // её копия (pinnedTabsBar); граница проверяется только при пересечении.
-            if !categories.isEmpty && !menuSearching {
+            if sections.count > 1 && !menuSearching {
                 // Лента-капсула (редизайн): серая рамка, активная вкладка — белая капсула.
-                catTabsStrip(pinned: false)
+                catTabsStrip(pinned: false, sections: sections)
                     // Пока сверху закреплённая копия — своя не просвечивает из-под неё.
                     .opacity(tabsPinned ? 0 : 1)
                     .background(GeometryReader { g in
@@ -1085,39 +1190,37 @@ struct OrgView: View {
                         if pin != tabsPinned { tabsPinned = pin }
                     }
             }
-            // Якорь «начало меню» для вкладок закреплённой ленты (jumpToMenu).
+            // Якорь «начало меню» (авто-прокрутка к меню при первом открытии).
             Color.clear.frame(height: 1).id("menuJump")
 
-            let subs = menuSearching ? [] : activeSubcategories
-            if activeCat != 0, !subs.isEmpty { subChipsRow(subs, subProxy) }
-
-            let shown = shownProducts
+            let found = menuSearching ? menuSearchResults : []
+            let noItems = menuSearching ? found.isEmpty : sections.isEmpty
             LazyVStack(spacing: YMForm.cardGap) {
-                if !shown.isEmpty {
-                    // Заголовок раздела — по центру (ТЗ 5.3). Первая вкладка — всё меню в порядке
-                    // продавца: признака популярности сервер не даёт, «Популярное» вводило в заблуждение.
-                    Text(menuTitle(found: shown.count))
-                        .ymText(YMText.sectionTitle)
-                        .foregroundStyle(YMUi.text)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 20).padding(.bottom, 10 - YMForm.cardGap)
-                        .id("catHead")
-                }
-                if activeCat != 0, !subs.isEmpty {
-                    // Товары категории, затем подкатегории подзаголовками (А1326).
-                    productGrid(ownProducts)
-                    // Перф №6: подзаголовок и ряды подкатегории — отдельные ленивые элементы.
-                    // Раньше подкатегория была одним VStack: при появлении создавались все её
-                    // плитки и стартовали все загрузки фото сразу (150 позиций — 150 фото).
-                    ForEach(subs) { sub in
-                        subHeader(sub)
-                        productGrid(productsOf(sub.id))
+                if menuSearching {
+                    // Поиск и подборки — плоский список без ленты разделов.
+                    if !found.isEmpty {
+                        Text(menuTitle(found: found.count))
+                            .ymText(YMText.sectionTitle)
+                            .foregroundStyle(YMUi.text)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 20).padding(.bottom, 10 - YMForm.cardGap)
                     }
+                    productGrid(found)
                 } else {
-                    productGrid(shown)
+                    ForEach(sections) { sec in
+                        sectionHeader(sec)
+                        if !sec.subs.isEmpty { subChipsRow(sec) }
+                        productGrid(sec.own)
+                        // Перф №6: подзаголовок и ряды подкатегории — отдельные ленивые элементы
+                        // (150 позиций — не 150 одновременных загрузок фото).
+                        ForEach(sec.subs) { sub in
+                            subHeader(sub)
+                            productGrid(sub.products)
+                        }
+                    }
                 }
-                if shown.isEmpty, vm.products.isEmpty, let pe = vm.productsError {
+                if noItems, vm.products.isEmpty, let pe = vm.productsError {
                     // Меню не загрузилось — это не «пусто»: даём повторить.
                     VStack(spacing: YMSpace.sm) {
                         Text("Не удалось загрузить меню: \(pe)")
@@ -1134,8 +1237,8 @@ struct OrgView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 24)
-                } else if shown.isEmpty {
-                    Text(menuSearching ? "Ничего не нашлось — попробуйте другое слово" : "В этом разделе пока пусто")
+                } else if noItems {
+                    Text(menuSearching ? "Ничего не нашлось — попробуйте другое слово" : "В меню пока пусто")
                         .font(YMFont.callout)
                         .foregroundStyle(YMColor.muted)
                         .frame(maxWidth: .infinity)
@@ -1143,20 +1246,23 @@ struct OrgView: View {
                 }
             }
             .padding(.top, 12)
-            .onPreferenceChange(SubHeadOffsetKey.self) { offs in syncActiveSub(offs) }
+            .onPreferenceChange(SecHeadOffsetKey.self) { offs in syncActiveSection(offs, sections) }
+            .onPreferenceChange(SubHeadOffsetKey.self) { offs in syncActiveSub(offs, sections) }
         }
-        .onChange(of: activeCat) { _ in activeSub = 0 }
         .onChange(of: vm.products.count) { _ in fixActiveCategory() }
-        }
     }
 
-    /// Меню перезагрузилось (скрытые без остатка товары ушли): активной вкладки больше нет среди
-    /// видимых — выбираем первую видимую (или «Всё меню», если разделов нет).
+    /// Меню перезагрузилось (скрытые без остатка товары ушли): активного раздела больше нет —
+    /// выбираем первый видимый.
     private func fixActiveCategory() {
-        guard activeCat != 0 else { return }
-        let visible = categories
-        if visible.contains(where: { $0.id == activeCat }) { return }
-        activeCat = visible.first?.id ?? 0
+        let secs = menuSections
+        if secs.contains(where: { $0.id == activeCat }) { return }
+        activeCat = secs.first?.id ?? 0
+    }
+
+    /// Активный раздел с учётом того, что activeCat мог ещё не выставиться (0) или раздел пропал.
+    private func resolvedActive(_ secs: [MenuSec]) -> Int {
+        secs.contains(where: { $0.id == activeCat }) ? activeCat : (secs.first?.id ?? 0)
     }
 
     // MARK: Category tab (золотое подчёркивание)
@@ -1188,15 +1294,38 @@ struct OrgView: View {
         }
     }
 
+    /// Заголовок раздела в общей ленте: фиксированная высота (точная посадка под закреплённой лентой при
+    /// прокрутке), позиция уходит в SecHeadOffsetKey для слежения. id — на самом ленивом элементе.
+    private func sectionHeader(_ sec: MenuSec) -> some View {
+        Text(sec.title)
+            .ymText(YMText.sectionTitle)
+            .foregroundStyle(YMUi.text)
+            .multilineTextAlignment(.center)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 6)
+            .frame(height: 48, alignment: .bottom)
+            .background(
+                GeometryReader { g in
+                    Color.clear.preference(key: SecHeadOffsetKey.self,
+                                           value: [sec.id: g.frame(in: .named("scroll")).minY])
+                }
+            )
+            .accessibilityAddTraits(.isHeader)
+            .id("sec-\(sec.id)")
+    }
+
     /// Подзаголовок подкатегории (меньше заголовка раздела); её ряды идут следом
     /// отдельными элементами ленивого стека (перф №6).
-    private func subHeader(_ sub: Category) -> some View {
-        Text(sub.name ?? "—")
+    private func subHeader(_ sub: MenuSub) -> some View {
+        Text(sub.title)
             .ymText(YMTextStyle(fontName: "GolosText-SemiBold", size: 15, relativeTo: .subheadline))
             .foregroundStyle(YMUi.textSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, YMForm.screenPadding - YMSpace.xl)
-            .padding(.top, 14)
+            .padding(.bottom, 4)
+            .frame(height: 38, alignment: .bottom)
             .background(
                 GeometryReader { g in
                     Color.clear.preference(key: SubHeadOffsetKey.self,
@@ -1208,35 +1337,33 @@ struct OrgView: View {
             .id("sub-\(sub.id)")
     }
 
-    /// Ряд чипов «Все · подкатегория · …» под лентой вкладок.
-    private func subChipsRow(_ subs: [Category], _ proxy: ScrollViewProxy) -> some View {
+    /// Ряд чипов «Все · подкатегория · …» под заголовком раздела; тап — прокрутка к подзаголовку.
+    private func subChipsRow(_ sec: MenuSec) -> some View {
         ScrollViewReader { chipProxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    subChip("Все", id: 0) {
-                        withAnimation { proxy.scrollTo("catHead", anchor: .top) }
-                    }
-                    ForEach(subs) { sub in
-                        subChip(sub.name ?? "—", id: sub.id) {
-                            withAnimation { proxy.scrollTo("sub-\(sub.id)", anchor: .top) }
-                        }
+                    subChip("Все", sec: sec.id, id: 0) { requestScroll("sec-\(sec.id)", hv: 48) }
+                    ForEach(sec.subs) { sub in
+                        subChip(sub.title, sec: sec.id, id: sub.id) { requestScroll("sub-\(sub.id)", hv: 38) }
                     }
                 }
                 .padding(.horizontal, 4)
             }
-            .padding(.top, 10)
             .onChange(of: activeSub) { id in
+                guard activeCat == sec.id else { return }
                 withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) {
-                    chipProxy.scrollTo("chip-\(id)", anchor: .center)
+                    chipProxy.scrollTo("chip-\(sec.id)-\(id)", anchor: .center)
                 }
             }
         }
     }
 
-    private func subChip(_ title: String, id: Int, action: @escaping () -> Void) -> some View {
-        let active = activeSub == id
+    private func subChip(_ title: String, sec: Int, id: Int, action: @escaping () -> Void) -> some View {
+        // Круг Т: раздел — как у вкладок (resolvedActive: пока activeCat = 0, активен первый раздел).
+        let active = resolvedActive(menuSections) == sec && activeSub == id
         return Button {
             Haptics.selection()
+            activeCat = sec
             activeSub = id
             action()
         } label: {
@@ -1250,34 +1377,75 @@ struct OrgView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
-        .id("chip-\(id)")
+        .id("chip-\(sec)-\(id)")
     }
 
-    /// Активный чип по положению подзаголовков: последний, дошедший до верха экрана.
-    private func syncActiveSub(_ offs: [Int: CGFloat]) {
-        guard activeCat != 0 else { return }
+    /// Запрос прокрутки ленты к элементу (раздел / подзаголовок): заголовок встаёт сразу под закреплённой
+    /// лентой. Пока идёт программная прокрутка, слежение вкладок отключено (~0,8 с).
+    private func requestScroll(_ id: String, hv: CGFloat) {
+        scrollLockUntil = Date().addingTimeInterval(0.8)
+        scrollReq = OrgScrollReq(id: id, hv: hv, n: scrollReq.n + 1)
+    }
+
+    /// Прокрутка внешнего ScrollView: элемент высотой hv ставим верхом на низ закреплённой ленты.
+    /// Выравнивание scrollTo: точка f·hv элемента совпадает с точкой f·H окна, значит f = P / (H − hv).
+    private func scrollToMenuItem(_ proxy: ScrollViewProxy, _ r: OrgScrollReq) {
+        let y = min(1, max(0, (pinBottomInScroll + 4) / max(1, scrollH - r.hv)))
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+            proxy.scrollTo(r.id, anchor: UnitPoint(x: 0.5, y: y))
+        }
+    }
+
+    /// Активная вкладка по положению заголовков разделов: последний, чей заголовок уже дошёл до низа
+    /// закреплённой ленты. Ленивые заголовки вне экрана позицию не пишут: если дошедших нет — берём раздел
+    /// перед первым живым; живых нет вовсе (середина длинного раздела) — оставляем прежний.
+    private func syncActiveSection(_ offs: [Int: CGFloat], _ secs: [MenuSec]) {
+        guard !menuSearching, secs.count > 1, Date() >= scrollLockUntil else { return }
+        // Допуск 24 pt при посадке +4: неточный scrollTo (ленивые высоты оценочные) не «отскакивает» на прошлый раздел.
+        let thr = pinBottomInScroll + 24
         let id: Int
-        if let hit = offs.filter({ $0.value <= 220 }).max(by: { $0.value < $1.value }) {
+        if let hit = offs.filter({ $0.value <= thr }).max(by: { $0.value < $1.value }) {
+            id = hit.key
+        } else if let first = secs.firstIndex(where: { offs[$0.id] != nil }) {
+            id = secs[max(0, first - 1)].id
+        } else {
+            return
+        }
+        if id != activeCat {
+            activeSub = 0
+            withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) { activeCat = id }
+        }
+    }
+
+    /// Активный чип по положению подзаголовков АКТИВНОГО раздела: последний, дошедший до закреплённой ленты.
+    private func syncActiveSub(_ offs: [Int: CGFloat], _ secs: [MenuSec]) {
+        guard !menuSearching, Date() >= scrollLockUntil,
+              let sec = secs.first(where: { $0.id == resolvedActive(secs) }), !sec.subs.isEmpty else { return }
+        let mine = Set(sec.subs.map { $0.id })
+        let o = offs.filter { mine.contains($0.key) }
+        let id: Int
+        if let hit = o.filter({ $0.value <= pinBottomInScroll + 44 }).max(by: { $0.value < $1.value }) {
             id = hit.key
         } else {
             // Перф №6: заголовок — отдельный ленивый элемент и выгружается, уйдя далеко вверх,
             // хотя ряды его подкатегории ещё на экране. Тогда активна подкатегория перед
-            // первым живым заголовком; живых нет вовсе (середина длинной подкатегории) — не меняем.
-            let subs = activeSubcategories
-            guard let first = subs.firstIndex(where: { offs[$0.id] != nil }) else { return }
-            id = first > 0 ? subs[first - 1].id : 0
+            // первым живым заголовком; живых нет вовсе — не меняем.
+            guard let first = sec.subs.firstIndex(where: { o[$0.id] != nil }) else { return }
+            id = first > 0 ? sec.subs[first - 1].id : 0
         }
         if id != activeSub { activeSub = id }
     }
 
     /// pinned — вкладка закреплённой копии ленты: без общего matchedGeometry (две видимые
     /// ленты с одним id дают рывки), а нажатие ещё и подводит экран к началу меню.
-    private func catTab(_ title: String, _ id: Int, pinned: Bool = false) -> some View {
-        let active = activeCat == id
+    private func catTab(_ title: String, _ id: Int, activeId: Int, pinned: Bool = false) -> some View {
+        let active = activeId == id
         return Button {
             Haptics.selection()
+            activeSub = 0
             withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) { activeCat = id }
-            if pinned { menuJumpTick += 1 }
+            // Круг Т: тап по вкладке — прокрутка к заголовку раздела в общей ленте.
+            requestScroll("sec-\(id)", hv: 48)
         } label: {
             Text(title)
                 .ymFont(14.5, weight: active ? .heavy : .semibold)
@@ -1303,18 +1471,18 @@ struct OrgView: View {
     // MARK: Лента разделов (в меню и закреплённая) и поиск по меню
 
     /// Лента-капсула вкладок разделов. pinned — копия, закреплённая сверху экрана.
-    private func catTabsStrip(pinned: Bool) -> some View {
-        ScrollViewReader { proxy in
+    private func catTabsStrip(pinned: Bool, sections: [MenuSec]) -> some View {
+        let activeId = resolvedActive(sections)
+        return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
-                    catTab("Всё меню", 0, pinned: pinned)
-                    ForEach(categories) { c in catTab(c.name ?? "—", c.id, pinned: pinned) }
+                    ForEach(sections) { sec in catTab(sec.title, sec.id, activeId: activeId, pinned: pinned) }
                 }
                 .padding(4)
             }
             .background(YMUi.segmentBg, in: Capsule())
             // Закреплённая лента появляется заново — сразу на активной вкладке.
-            .onAppear { if pinned { proxy.scrollTo(activeCat, anchor: .center) } }
+            .onAppear { if pinned { proxy.scrollTo(activeId, anchor: .center) } }
             .onChange(of: activeCat) { id in
                 withAnimation(YMMotion.adaptive(.easeInOut(duration: YMDur.tabSwitch), reduceMotion: reduceMotion)) {
                     proxy.scrollTo(id, anchor: .center)
@@ -1341,8 +1509,8 @@ struct OrgView: View {
                         }
                 })
                 .overlay {
-                    if tabsPinned && !categories.isEmpty && !menuSearching {
-                        catTabsStrip(pinned: true)
+                    if tabsPinned && menuTabsVisible {
+                        catTabsStrip(pinned: true, sections: menuSections)
                             .padding(.horizontal, YMSpace.xl)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity)
@@ -1357,7 +1525,7 @@ struct OrgView: View {
         // Лента закреплена — под кнопками и строкой состояния сплошной фон с названием заведения,
         // иначе товары просвечивали за «‹ ↗ ♡» и часами (жалоба владельца 04.12).
         .background(alignment: .top) {
-            if tabsPinned && !categories.isEmpty && !menuSearching {
+            if tabsPinned && menuTabsVisible {
                 pinnedHeaderBackdrop
             }
         }
@@ -1365,20 +1533,26 @@ struct OrgView: View {
 
     /// Сплошная «шапка» за кнопками и закреплённой лентой: от верха экрана до низа ленты.
     private var pinnedHeaderBackdrop: some View {
+        // Круг Т: высота считается от верха safe area (под Dynamic Island), а фон отдельно тянется
+        // до верха экрана — иначе название уезжало в зону часов, а под кнопками виднелись товары.
         ZStack(alignment: .top) {
-            YMColor.bg
+            YMColor.bg.ignoresSafeArea(edges: .top)
             if let name = vm.detail?.name, !name.isEmpty {
+                // Слева «‹» (38) и зазор, справа QR + ↗ + ♡ (3×38 + 2×10) и зазор; кнопки стоят на 8 pt ниже
+                // верха safe area, высота 38 — название по центру этой строки.
                 Text(name)
                     .font(YMFont.headline)
                     .foregroundStyle(YMColor.text)
                     .lineLimit(1)
-                    .padding(.horizontal, 128)   // между «‹» слева и «QR ↗ ♡» справа
-                    .padding(.top, 17)           // по центру строки кнопок (8 + 38/2 − половина строки)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38, alignment: .leading)
+                    .padding(.leading, YMSpace.xl + 38 + 8)
+                    .padding(.trailing, YMSpace.xl + 134 + 8)
+                    .padding(.top, 8)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 54 + 48)
-        .ignoresSafeArea(edges: .top)
         .transition(.opacity)
     }
 
@@ -1401,6 +1575,7 @@ struct OrgView: View {
                         .ymIcon(16)
                         .foregroundStyle(YMColor.muted)
                         .frame(width: 32, height: 32)
+                        .contentShape(Rectangle().inset(by: -6)) // Круг Т: зона ≥ 44 pt
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Очистить поиск")
@@ -1417,9 +1592,7 @@ struct OrgView: View {
 
     /// Заголовок над товарами: итог поиска, «Всё меню» или название раздела.
     private func menuTitle(found: Int) -> String {
-        if menuSearching { return "Найдено: \(found)" }
-        if activeCat == 0 { return "Всё меню" }
-        return categories.first { $0.id == activeCat }?.name ?? "Меню"
+        "Найдено: \(found)"
     }
 
     /// Регистр и «ё» не важны.
@@ -1514,7 +1687,8 @@ struct OrgView: View {
                     },
                     // Гостю — «Войти» в окне (та же шторка входа, что у записи на услугу).
                     onLogin: { showAuth = true },
-                    chatEnabled: vm.detail?.chatEnabled == true
+                    chatEnabled: vm.detail?.chatEnabled == true,
+                    onOpenRoom: { t in openRoom(t) }
                 )
             }
             .padding(.horizontal, YMSpace.xl)
@@ -1650,34 +1824,21 @@ struct OrgView: View {
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    /// Категории для меню-табов — КАТЕГОРИИ ТОВАРОВ магазина (по shopId), а не
-    /// теги-категории организации (detail.categories). Их id совпадают с product.categoryId.
-    /// Паритет с Android: раздел без товаров не показываем — вкладка открывала
-    /// «В этом разделе пока пусто» (подкатегории, скрытые позиции).
-    private var categories: [Category] {
-        let tree = vm.categoryTree
-        let used = Set(vm.products.compactMap { $0.categoryId })
-        // Верхний уровень (OrgCategoryTree.tops): без родителя или «сирота» (родитель не пришёл;
-        // платформенный tree_parent_id корня среди категорий магазина не найдётся — это корень).
-        return tree.tops.filter { c in
-            used.contains(c.id) || tree.descendants(of: c.id).contains { used.contains($0.id) }
+    private typealias MenuSec = OrgMenuSec
+    private typealias MenuSub = OrgMenuSub
+    /// Кэш из ViewModel (пересчитывается только при смене товаров / категорий).
+    private var menuSections: [MenuSec] { vm.menuSections }
+    /// Лента вкладок нужна: не идёт поиск и разделов больше одного.
+    private var menuTabsVisible: Bool { !menuSearching && menuSections.count > 1 }
+
+    private struct SecHeadOffsetKey: PreferenceKey {
+        static var defaultValue: [Int: CGFloat] = [:]
+        static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+            value.merge(nextValue()) { $1 }
         }
     }
-
-    /// Подкатегории активной категории (L2 и L3), у которых есть позиции — свои или во вложенных.
-    /// Заголовок L2 не теряем, если товары лежат только в её L3.
-    private var activeSubcategories: [Category] {
-        guard activeCat != 0 else { return [] }
-        let tree = vm.categoryTree
-        let used = Set(vm.products.compactMap { $0.categoryId })
-        let subs = tree.descendants(of: activeCat).filter { $0.id != activeCat }
-        return subs.filter { sub in
-            used.contains(sub.id) || tree.descendants(of: sub.id).contains { used.contains($0.id) }
-        }
-    }
-    private func productsOf(_ catId: Int) -> [Product] { vm.products.filter { $0.categoryId == catId } }
-    private var ownProducts: [Product] { productsOf(activeCat) }
-
+    /// Запрос прокрутки ленты (id элемента, его высота, счётчик — чтобы повтор того же id тоже срабатывал).
+    private struct OrgScrollReq: Equatable { var id = ""; var hv: CGFloat = 48; var n = 0 }
     private struct SubHeadOffsetKey: PreferenceKey {
         static var defaultValue: [Int: CGFloat] = [:]
         static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
@@ -1717,15 +1878,6 @@ struct OrgView: View {
     /// Простая строка корзины: тот же товар без добавок.
     private func simpleLine(_ productId: Int) -> CartLine? {
         cart.lines.first { $0.productId == productId && $0.modifierIds.isEmpty }
-    }
-
-    private var shownProducts: [Product] {
-        // Поиск — по всему меню, независимо от выбранной вкладки.
-        if menuSearching { return menuSearchResults }
-        if activeCat == 0 { return vm.products }
-        // Товары категории = её поддерево (сама категория, L2 и L3).
-        let kids = Set(vm.categoryTree.descendants(of: activeCat).map { $0.id })
-        return vm.products.filter { $0.categoryId == activeCat || ($0.categoryId.map { kids.contains($0) } ?? false) }
     }
 
     // MARK: Actions

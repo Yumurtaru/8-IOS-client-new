@@ -2169,10 +2169,12 @@ struct CheckoutView: View {
         let changeText = (payment == .cash && !changeDigits.isEmpty) ? ", сдача с \(Money.format(Money.parse(changeDigits)))" : ""
         summary.append("Оплата: " + payment.title + changeText)
         if let c = appliedCode { summary.append("Промокод: " + c) }
-        if spendPoints { summary.append("Часть оплатить баллами") }
+        if spendPoints && pointsSpent > 0 { summary.append("Часть оплатить баллами") }
         if tipShown, tipAmount > 0 { summary.append("Чаевые курьеру: " + Money.format(tipAmount)) }
         if tipShown { summary.append(contentsOf: DoorLogic.summary(leave: leaveAtDoor, name: recipientName, phone: recipientPhone)) }
         if !trimmed.isEmpty { summary.append("Комментарий: " + trimmed) }
+        // Круг Т: как Android — выбор «Если товара нет» в сводке «исход неизвестен».
+        if let sub = body.substitutionDefault { summary.append(Self.substitutionSummary(sub)) }
         cart.beginOrder(PendingOrder(
             body: data, key: body.idempotencyKey, lines: cart.lines, shopName: cart.shopName,
             summary: summary, shownTotal: Money.format(grandTotal),
@@ -2180,6 +2182,16 @@ struct CheckoutView: View {
             isService: shop.map { $0.mode == "service" }
         ))
         send(body, retry: false)
+    }
+
+    private static func substitutionSummary(_ v: String) -> String {
+        let t: String
+        switch v {
+        case "similar": t = "заменить похожим"
+        case "call": t = "позвонить"
+        default: t = "убрать из заказа"
+        }
+        return "Если товара нет: \(t)"
     }
 
     /// checkout №4: «Осталось 2 порции» / «Нет в наличии…» под позицией (по последней сверке строк).

@@ -942,6 +942,8 @@ struct CityReserveSheet: View {
     var onReserved: (() -> Void)? = nil
 
     @State private var qty: Double = 1
+    /// Круг Т (city №2): необязательный комментарий к брони (сервер читает comment, до 200 знаков).
+    @State private var comment = ""
     @State private var errorCode = ""
     @State private var askCancel = false
     @State private var key = UUID().uuidString.lowercased()
@@ -1038,6 +1040,13 @@ struct CityReserveSheet: View {
                 @unknown default: break
                 }
             }
+            TextField("Комментарий (необязательно)", text: $comment)
+                .font(YMFont.body)
+                .padding(14)
+                .background(YMColor.surface, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
+                .onChange(of: comment) { v in
+                    if v.count > 200 { comment = String(v.prefix(200)) }
+                }
             if let t = totalText {
                 HStack {
                     Text("Сумма").font(YMFont.body).foregroundStyle(YMColor.muted)
@@ -1059,6 +1068,10 @@ struct CityReserveSheet: View {
                 .buttonStyle(YMPrimaryButtonStyle())
                 .disabled(busy)
         }
+        // Круг Т (city №2): ключ повтора привязан к содержимому (количество + комментарий), как Android:
+        // после обрыва с другим количеством сервер не вернёт прежнюю бронь на старое число.
+        .onChange(of: qty) { _ in key = UUID().uuidString.lowercased() }
+        .onChange(of: comment) { _ in key = UUID().uuidString.lowercased() }
     }
 
     /// П-91: срок брони из настроек магазина (shop.reserve_hours); нет — прежний общий текст.
@@ -1099,9 +1112,10 @@ struct CityReserveSheet: View {
         errorCode = ""
         let sendQty = qty
         let sendKey = key
+        let sendComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             do {
-                let r = try await CityAPI.reserve(shopId: item.shop.id, productId: item.product.id, qty: sendQty, key: sendKey)
+                let r = try await CityAPI.reserve(shopId: item.shop.id, productId: item.product.id, qty: sendQty, key: sendKey, comment: sendComment)
                 done = r
                 onReserved?()
                 Haptics.success()
@@ -1194,6 +1208,8 @@ struct CityReserveSheet: View {
                 cancelled = true
             } catch {
                 self.error = CityAPI.message(error)
+                // Круг Т (city №3): бронь уже выдана / в работе (409) — состояние на сервере другое, обновляем выдачу.
+                if let c = error as? CityError, c.status == 409 { onReserved?() }
             }
             cancelBusy = false
         }
@@ -1350,6 +1366,8 @@ struct CityMyReservationsView: View {
                 }
             } catch {
                 toast = CityAPI.message(error)
+                // Круг Т (city №3): 409 (already_issued / cannot_cancel) — бронь уже выдана или в работе: перечитать список.
+                if let c = error as? CityError, c.status == 409 { await load() }
             }
             cancelId = nil
         }

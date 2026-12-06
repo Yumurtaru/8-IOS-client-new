@@ -169,7 +169,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // Круг Н: сообщение заведения (type=shop_message, thread_id) — открытая переписка перечитывается, значок обновляется;
         // эта переписка на экране — баннер не нужен. Push продавцу (_aud=seller) покупателю не показываем.
         if (info["type"] as? String) == "shop_message" {
-            if (info["_aud"] as? String) == "seller" {
+            if (info["_aud"] as? String) == "seller" || (info["aud"] as? String) == "seller" {
                 completionHandler([])
                 return
             }
@@ -383,9 +383,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         "lodging_booking_cancelled", "lodging_long_request", "crpt", "edo", "vetis",
         "webhook_disabled", "purchase_autoorder", "handover_rejected",
         // Круг Г: «клиент не получил баллы лояльности» — уведомление продавцу, в покупателе не открываем.
-        "loyalty_missed"
+        "loyalty_missed",
+        // Круг Т: ещё типы core/Push.php SELLER_TYPES (замена товара, кошелёк, статус организации).
+        "order_substitution_answer", "wallet_blocked", "wallet_low", "shop_status"
     ]
     private static func isSellerSide(_ type: String, _ userInfo: [AnyHashable: Any]) -> Bool {
+        // Круг Т: «Бронь отменена» ГОСТЮ приходит с тем же типом lodging_booking_cancelled, но screen=trips
+        // и без shop_id (Lodging::notifyGuest) — это «Мои поездки», не push продавцу (как Android Push.kt:160).
+        if type.hasPrefix("lodging_booking"), (userInfo["screen"] as? String) == "trips", userInfo["shop_id"] == nil { return false }
+        // Круг Т: сервер помечает адресата сам (_aud=seller|admin) — такой push не покупательский (courier не трогаем: pool_account ведёт в «Стать курьером»),
+        // даже если тип добавили на сервере позже списка ниже.
+        // Сервер пока вырезает _aud до отправки; заявка П-107 — новое поле aud. Читаем оба.
+        if let aud = (userInfo["aud"] as? String) ?? (userInfo["_aud"] as? String), aud == "seller" || aud == "admin" { return true }
+        // П-107: сервер явно пометил push покупателю — он наш, что бы ни было в списках ниже.
+        if (userInfo["aud"] as? String) == "buyer" { return false }
+        // Пополнение кошелька продавца приходит с shop_id (Notify.php, screen=wallet), покупателю — без него.
+        if type == "wallet_topup" { return userInfo["shop_id"] != nil }
         if sellerTypes.contains(type) { return true }
         // Крупная операция на кассе и брони жилья владельцу — тоже продавцу:
         // иначе тап уводил бы владельца в ленту покупателя.
@@ -394,7 +407,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // Чат и бронь стола продавцу приходят с shop_id, покупателю — без него.
         if type == "order_chat" || type == "reservation" || type == "return" { return userInfo["shop_id"] != nil }
         // Круг Н: shop_message — продавцу с _aud=seller, покупателю (и старый сервер без _aud) — переписка.
-        if type == "shop_message" { return (userInfo["_aud"] as? String) == "seller" }
+        if type == "shop_message" { return (userInfo["_aud"] as? String) == "seller" || (userInfo["aud"] as? String) == "seller" }
         return false
     }
 
@@ -448,6 +461,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         // А5453: «Мой город» (type=city_feed, post_id, comment_id?) — комментарий к моему посту, ответ,
         // пост одобрен/отклонён, итоги опроса. Тап — пост; раздел выключен — главная (решает профиль).
+        // Круг Т: event=hidden без comment_id — пост автора скрыт модератором: ведём в «Мои посты»
+        // (там причина), как Android Push.kt:510. Скрытый комментарий — пост открывается как обычно.
+        if type == "city_feed", (userInfo["event"] as? String) == "hidden", userInfo["comment_id"] == nil {
+            return profileScreen(.cityMyPosts, fromProfile: fromProfile)
+        }
         if type == "city_feed", let pid = intValue(userInfo["post_id"]), pid > 0 {
             return profileScreen(.cityPost(pid), fromProfile: fromProfile)
         }

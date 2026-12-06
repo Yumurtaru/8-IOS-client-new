@@ -986,6 +986,11 @@ struct ProfileView: View {
             openCityPost(postId)
             return
         }
+        // Круг Т: лента «Мой город» без поста (yumurta://feed) — её читает и гость; раздел выключен — главная.
+        if case .cityFeed = screen {
+            openCityFeedRoot()
+            return
+        }
         // Круг И: «Розыгрыши» читает и гость.
         if case .giveaways = screen {
             path.append(ProfileRoute.giveaways)
@@ -995,7 +1000,7 @@ struct ProfileView: View {
             // А102: гостю — после входа (onChange(of: isLoggedIn)). Только переписка и посылка:
             // остальные разделы гостю, как раньше, не открываем.
             switch screen {
-            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen, .myData, .adThread, .shopThread, .myAds: pendingPush = screen
+            case .ticket, .parcel, .purchase, .myReservations, .returns, .giftOpen, .myData, .adThread, .shopThread, .myAds, .cityMyPosts: pendingPush = screen
             // А104: лента после push о выигрыше в розыгрыше (гостем .notifications приходит только от него).
             case .notifications: pendingPush = screen
             default: break
@@ -1013,6 +1018,18 @@ struct ProfileView: View {
             // Нет сети — флаги неизвестны: открываем без проверки, экран сам обработает 404 feature_disabled.
             if features.current == .unknown || features.current.cityFeed {
                 path.append(ProfileRoute.cityPost(id))
+            } else {
+                NavCoordinator.shared.profileOpen = false
+            }
+        }
+    }
+
+    /// Круг Т: лента «Мой город» (ссылка yumurta://feed без поста). Раздел выключен — главная.
+    private func openCityFeedRoot() {
+        Task {
+            await features.refresh()
+            if features.current == .unknown || features.current.cityFeed {
+                path.append(ProfileRoute.cityFeed)
             } else {
                 NavCoordinator.shared.profileOpen = false
             }
@@ -1079,6 +1096,9 @@ struct ProfileView: View {
             }
         case .myAds: path.append(ProfileRoute.myAds)
         case .giveaways: path.append(ProfileRoute.giveaways)
+        // Круг Т: push «Пост скрыт из ленты» — «Мои посты» (там видна причина); как Android Push.kt:510.
+        case .cityMyPosts: path.append(ProfileRoute.cityMyPosts)
+        case .cityFeed: openCityFeedRoot()
         // Круг Г: push type=return — экран «Возвраты»; уже открыт — только перечитываем.
         case .returns:
             if ReturnsLive.open {
@@ -1131,7 +1151,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData, adThread(Int), shopThread(Int), myAds, giveaways }
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData, adThread(Int), shopThread(Int), myAds, giveaways, cityFeed, cityMyPosts }   // Круг Т: cityFeed — лента (yumurta://feed), cityMyPosts — push «Пост скрыт»
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 

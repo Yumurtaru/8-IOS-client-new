@@ -595,6 +595,8 @@ struct Product: Codable, Identifiable, Hashable {
     /// Заявка П-75: у товара есть обязательный выбор (добавки/набор). Пока сервер не
     /// присылает — nil, тогда QuickAdd спрашивает карточку товара. Мусор — nil.
     @LenientFlag var hasRequiredModifiers: Bool?
+    /// Круг Т: название раздела (`category_name`, меню магазина) — подпись раздела, чей category_id не загрузился. Нет — nil.
+    @LenientText var categoryName: String?
 }
 struct ComboItem: Codable {
     let name: String?; @LenientInt var qty: Int?; @LenientDecimal var price: Decimal?; let photo: String?; var imageThumb: String?
@@ -636,6 +638,8 @@ struct ProductDetail: Codable, Identifiable {
     @LenientBool var shopIsOpen: Bool?
     /// products.type: product | dish | ingredient (карточка отдаёт p.*; в меню поля нет). Нет поля — nil.
     @LenientText var type: String?
+    /// Круг Т: остаток позиции со счётчиком (`qty_left`, у остальных ключа нет). nil — без ограничения.
+    @LenientInt var qtyLeft: Int?
 }
 struct ModifierGroup: Codable, Identifiable {
     let id: Int; let name: String?; let type: String?; @LenientBool var isRequired: Bool?

@@ -1140,6 +1140,7 @@ private struct ReturnQtyRow: View {
                 .ymIcon(14, weight: .bold)
                 .foregroundStyle(canMinus ? YMColor.accent : YMColor.muted)
                 .frame(width: 32, height: 32)
+                .contentShape(Rectangle().inset(by: -6)) // Круг Т: зона ≥ 44 pt
         }
         .buttonStyle(.plain)
         .disabled(!canMinus)
@@ -1152,6 +1153,7 @@ private struct ReturnQtyRow: View {
                 .ymIcon(14, weight: .bold)
                 .foregroundStyle(canPlus ? YMColor.accent : YMColor.muted)
                 .frame(width: 32, height: 32)
+                .contentShape(Rectangle().inset(by: -6))
         }
         .buttonStyle(.plain)
         .disabled(!canPlus)

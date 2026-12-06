@@ -134,22 +134,6 @@ private struct StoryCircle: View {
 // MARK: - Полноэкранный просмотр
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Заполняющаяся полоска текущего кадра: стартует с нуля в onAppear (линейно за duration).
-private struct StoryProgressFill: View {
-    let width: CGFloat
-    let duration: Double
-    let still: Bool
-    @State private var p: CGFloat = 0
-
-    var body: some View {
-        Capsule().fill(Color.white)
-            .frame(width: width * p)
-            .onAppear {
-                if still { p = 1 } else { withAnimation(.linear(duration: duration)) { p = 1 } }
-            }
-    }
-}
-
 /// Просмотр сторис: прогресс-полоски, авто-продвижение 5с, тап-зоны, свайп-вниз/крестик.
 private struct StoriesPlayer: View {
     let banners: [Banner]
@@ -164,6 +148,16 @@ private struct StoriesPlayer: View {
     @State private var timer: Timer?
     /// Номер запуска полоски: устаревшие отложенные блоки (быстрые тапы) сверяются с ним.
     @State private var startToken = 0
+    /// Круг Т: таймер кадра стартует только после загрузки картинки, ставится на паузу удержанием;
+    /// при включённом VoiceOver (как и Reduce Motion) автолистания нет.
+    /// Кадр, картинка которого показана (или не загрузилась / страховка 2 с). Кадр «готов», когда равен index.
+    @State private var readyIndex: Int?
+    private var ready: Bool { readyIndex == index }
+    @State private var paused = false
+    @State private var playBase: CGFloat = 0
+    @State private var playStart: Date?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private var autoPlay: Bool { !reduceMotion && !voiceOver }
     private let perStory: Double = 5
 
     init(banners: [Banner], startIndex: Int, onClose: @escaping () -> Void) {
@@ -180,24 +174,38 @@ private struct StoriesPlayer: View {
             Color.black.ignoresSafeArea()
 
             if let b = current {
-                CachedAsyncImage(url: API.imageURL(b.image)) { phase in
-                    switch phase {
-                    case .success(let img):
-                        img.resizable().scaledToFit()
-                    case .failure:
-                        Image(systemName: "photo")
-                            .ymIcon(40).foregroundStyle(.white.opacity(0.35))
-                    default:
-                        ProgressView().tint(.white)
+                let frameIndex = index
+                if let url = API.imageURL(b.image) {
+                    CachedAsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable().scaledToFit()
+                                .onAppear { markReady(for: frameIndex) }
+                        case .failure:
+                            Image(systemName: "photo")
+                                .ymIcon(40).foregroundStyle(.white.opacity(0.35))
+                                .onAppear { markReady(for: frameIndex) }
+                        default:
+                            ProgressView().tint(.white)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .id(frameIndex)
+                } else {
+                    // Баннер без картинки: сразу готов, без вечного спиннера.
+                    Image(systemName: "photo")
+                        .ymIcon(40).foregroundStyle(.white.opacity(0.35))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onAppear { markReady(for: frameIndex) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             // Тап-зоны: слева — назад, справа — вперёд.
             HStack(spacing: 0) {
                 Color.clear.contentShape(Rectangle()).onTapGesture { back() }
+                    .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 60, pressing: { setPaused($0) }, perform: {})
                 Color.clear.contentShape(Rectangle()).onTapGesture { advance() }
+                    .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 60, pressing: { setPaused($0) }, perform: {})
             }
             .ignoresSafeArea()
 
@@ -208,14 +216,8 @@ private struct StoriesPlayer: View {
                         GeometryReader { geo in
                             Capsule().fill(Color.white.opacity(0.3))
                                 .overlay(alignment: .leading) {
-                                    if i == index {
-                                        // Новый подвид на каждый запуск (.id): рост с нуля с первого кадра.
-                                        StoryProgressFill(width: geo.size.width, duration: perStory, still: reduceMotion)
-                                            .id(startToken)
-                                    } else {
-                                        Capsule().fill(Color.white)
-                                            .frame(width: geo.size.width * fill(for: i))
-                                    }
+                                    Capsule().fill(Color.white)
+                                        .frame(width: geo.size.width * fill(for: i))
                                 }
                         }
                         .frame(height: 3)
@@ -233,6 +235,8 @@ private struct StoriesPlayer: View {
                             .ymIcon(15, weight: .bold).foregroundStyle(.white)
                             .frame(width: 34, height: 34)
                             .background(Color.black.opacity(0.4), in: Circle())
+                            // Круг Т: зона нажатия ≥ 44 pt.
+                            .contentShape(Rectangle().inset(by: -6))
                     }
                     .buttonStyle(.plain)
                 }
@@ -258,6 +262,12 @@ private struct StoriesPlayer: View {
         }
         .gesture(DragGesture().onEnded { if $0.translation.height > 100 { close() } })
         .onAppear { startTimer() }
+        // Страховка (как Android: delay(2000) → frameReady): картинка не ответила — через 2 с кадр считается готовым.
+        .task(id: index) {
+            let i = index
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled { markReady(for: i) }
+        }
         .onDisappear { timer?.invalidate() }
         .statusBarHidden(true)
     }
@@ -302,26 +312,61 @@ private struct StoriesPlayer: View {
         return 0
     }
 
-    /// Один линейный «прогон» полоски на кадр и один таймер на perStory секунд.
-    /// Раньше таймер 20 раз в секунду менял @State и перерисовывал весь плеер.
+    /// Круг Т: новый кадр — полоска в ноль, таймер НЕ запускаем: он стартует, когда картинка загружена.
     private func startTimer() {
         timer?.invalidate()
+        timer = nil
         startToken += 1
-        let token = startToken
+        playStart = nil
+        playBase = 0
         // Сброс в ноль без анимации (иначе полоска «откатывалась» бы плавно).
         var reset = Transaction()
         reset.disablesAnimations = true
-        withTransaction(reset) { progress = 0 }
-        // Reduce Motion: не крутим авто-прогресс (полоска заполнена, листаем тапом).
-        guard !reduceMotion else { progress = 1; return }
+        withTransaction(reset) { progress = autoPlay ? 0 : 1 }
+        // Картинка этого кадра уже показана (назад на первом кадре, кэш раньше onAppear) — сразу идём.
+        if ready { resume() }
+    }
+
+    /// Картинка кадра показана (или не загрузилась) — запускаем отсчёт.
+    private func markReady(for i: Int) {
+        guard i == index, readyIndex != i else { return }
+        readyIndex = i
+        resume()
+    }
+
+    /// Запуск/продолжение отсчёта с накопленного места (после паузы удержанием).
+    private func resume() {
+        guard ready, !paused, autoPlay, playStart == nil else { return }
+        timer?.invalidate()
+        let token = startToken
+        let remaining = Swift.max(0.05, perStory * Double(1 - playBase))
+        playStart = Date()
         // Анимацию запускаем на следующем витке: ноль должен успеть отрисоваться.
         DispatchQueue.main.async {
-            guard token == startToken else { return }
-            withAnimation(.linear(duration: perStory)) { progress = 1 }
+            guard token == startToken, playStart != nil else { return }
+            withAnimation(.linear(duration: remaining)) { progress = 1 }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: perStory, repeats: false) { _ in
-            guard token == startToken else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) { _ in
+            guard token == startToken, !paused else { return }
             advance()
+        }
+    }
+
+    /// Удержание: останавливаем таймер и замораживаем полоску на текущем месте.
+    private func setPaused(_ p: Bool) {
+        guard p != paused else { return }
+        paused = p
+        if p {
+            guard let s = playStart else { return }
+            timer?.invalidate()
+            timer = nil
+            playBase = Swift.min(1, playBase + CGFloat(Date().timeIntervalSince(s) / perStory))
+            playStart = nil
+            var freeze = Transaction()
+            freeze.disablesAnimations = true
+            withTransaction(freeze) { progress = playBase }
+        } else {
+            resume()
         }
     }
     private func advance() {

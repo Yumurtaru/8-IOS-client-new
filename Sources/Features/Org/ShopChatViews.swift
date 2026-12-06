@@ -27,6 +27,8 @@ struct ShopChatContactRow: View {
     let shopId: Int
     let telURL: URL?
     let phoneShown: String?
+    /// Круг Т: если задан — переписку открывает экран заведения (один navigationDestination на стек), своего перехода нет.
+    var onOpenRoom: ((ShopThread) -> Void)? = nil
 
     @ObservedObject private var session = Session.shared
     @State private var busy = false
@@ -43,9 +45,7 @@ struct ShopChatContactRow: View {
                 .accessibilityLabel("Написать в заведение")
         }
         .padding(14)
-        .navigationDestination(isPresented: $showRoom) {
-            if let t = roomThread { ShopChatRoomView(threadId: t.id, initial: t) }
-        }
+        .modifier(ShopRoomDestination(enabled: onOpenRoom == nil, isPresented: $showRoom, thread: roomThread))
         .sheet(isPresented: $showAuth) {
             AuthView { showAuth = false; open(afterAuth: true) }
                 .environmentObject(Session.shared)
@@ -82,12 +82,28 @@ struct ShopChatContactRow: View {
             defer { busy = false }
             do {
                 let t = try await ShopChatAPI.openThread(shopId: shopId)
-                roomThread = t
-                showRoom = true
+                if let open = onOpenRoom { open(t) } else { roomThread = t; showRoom = true }
             } catch is CancellationError {
             } catch {
                 errorText = ShopChatAPI.message(error)
             }
+        }
+    }
+}
+
+/// Круг Т: собственный переход в переписку подключается, только если снаружи не передан onOpenRoom.
+struct ShopRoomDestination: ViewModifier {
+    let enabled: Bool
+    @Binding var isPresented: Bool
+    let thread: ShopThread?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.navigationDestination(isPresented: $isPresented) {
+                if let t = thread { ShopChatRoomView(threadId: t.id, initial: t) }
+            }
+        } else {
+            content
         }
     }
 }
@@ -368,6 +384,13 @@ final class ShopChatRoomModel: ObservableObject {
                 let h = try await ShopChatAPI.history(threadId: threadId)
                 if let t = h.thread { thread = t }
                 merge(h.items)
+                // Круг Т (city №5): сервер отмечает прочитанным всё разом — старые свои (выше первой страницы)
+                // тоже прочитаны; иначе условие выше не гаснет и опрос лишний раз дёргает сервер каждые 5 с.
+                if let topRead = h.items.filter({ $0.mine && $0.read }).map({ $0.id }).max() {
+                    for i in messages.indices where messages[i].mine && !messages[i].read && messages[i].id <= topRead {
+                        messages[i].read = true
+                    }
+                }
             }
             await markReadIfNeeded()
         } catch {

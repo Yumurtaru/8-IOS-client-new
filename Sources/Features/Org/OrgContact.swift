@@ -57,6 +57,8 @@ struct OrgChatFab: View {
     var onLogin: (() -> Void)? = nil
     /// chat_enabled заведения: без заказа открываем переписку с заведением (POST shops/{id}/threads), а не подсказку.
     var chatEnabled: Bool = false
+    /// Круг Т: если задан — переписку открывает экран заведения (один navigationDestination на стек).
+    var onOpenRoom: ((ShopThread) -> Void)? = nil
 
     @State private var busy = false
     @State private var showAuth = false
@@ -97,9 +99,7 @@ struct OrgChatFab: View {
         } message: {
             Text(hintText)
         }
-        .navigationDestination(isPresented: $showRoom) {
-            if let t = roomThread { ShopChatRoomView(threadId: t.id, initial: t) }
-        }
+        .modifier(ShopRoomDestination(enabled: onOpenRoom == nil, isPresented: $showRoom, thread: roomThread))
         .sheet(isPresented: $showAuth) {
             AuthView { showAuth = false; start() }
                 .environmentObject(Session.shared)
@@ -158,8 +158,7 @@ struct OrgChatFab: View {
         do {
             let t = try await ShopChatAPI.openThread(shopId: sid)
             if Task.isCancelled { return }
-            roomThread = t
-            showRoom = true
+            if let open = onOpenRoom { open(t) } else { roomThread = t; showRoom = true }
         } catch is CancellationError {
         } catch {
             errorText = ShopChatAPI.message(error)

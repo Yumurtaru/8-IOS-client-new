@@ -324,6 +324,13 @@ final class AdChatRoomModel: ObservableObject {
                 let h = try await AdChatAPI.history(threadId: threadId)
                 if let t = h.thread { thread = t }
                 merge(h.items)
+                // Круг Т (city №5): сервер отмечает прочитанным всё разом — старые свои (выше первой страницы)
+                // тоже прочитаны; иначе условие выше не гаснет и опрос лишний раз дёргает сервер каждые 5 с.
+                if let topRead = h.items.filter({ $0.mine && $0.read }).map({ $0.id }).max() {
+                    for i in messages.indices where messages[i].mine && !messages[i].read && messages[i].id <= topRead {
+                        messages[i].read = true
+                    }
+                }
             }
             await markReadIfNeeded()
         } catch {

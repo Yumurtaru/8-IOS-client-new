@@ -205,6 +205,19 @@ final class OrderDetailViewModel: ObservableObject {
         }
     }
 
+    /// Круг Т: была попытка отзыва без внятного ответа сервера (обрыв/таймаут) — последующий 409 = наш же отзыв.
+    private var reviewAttemptUnknown = false
+    /// Круг Т: обрыв связи или таймаут — исход запроса неизвестен (401/5xx/разбор — известен: не принято).
+    private static func isNetworkDrop(_ e: Error) -> Bool {
+        if let a = e as? APIError {
+            switch a {
+            case .network, .timeout: return true
+            default: return false
+            }
+        }
+        return (e as? URLError)?.code == .timedOut
+    }
+
     /// Отзыв: POST api/v1/reviews {order_id, rating, text}. Контракт 1:1 с Android createReview.
     func sendReview(rating: Int, food: Int, delivery: Int, service: Int, text: String, photos: [ReviewPhoto], extras: ReviewExtras? = nil) async {
         guard !actionBusy else { return }
@@ -232,10 +245,18 @@ final class OrderDetailViewModel: ObservableObject {
                 retryKey: true)
             Haptics.success(); reviewSent = true; toast = "Спасибо за отзыв!"
         } catch let e as APIError where e.rejectStatus == 409 {
+            if reviewAttemptUnknown {
+                // Круг Т: прошлая попытка оборвалась с неизвестным исходом и сервер дедупликации не знает —
+                // 409 значит, что отзыв сохранён именно ею: это успех.
+                Haptics.success(); reviewSent = true; toast = "Спасибо за отзыв!"
+                return
+            }
             // П-23.1: 409 — отзыв по заказу уже есть: форму прячем, не «ошибка».
             Haptics.warning(); reviewAlready = true
             toast = e.errorDescription ?? "Отзыв уже оставлен"
         } catch {
+            // Круг Т: не отказ сервера (обрыв, таймаут) — исход неизвестен.
+            if Self.isNetworkDrop(error) { reviewAttemptUnknown = true }
             Haptics.error(); toast = (error as? LocalizedError)?.errorDescription ?? "Не удалось отправить отзыв"
         }
     }

@@ -21,6 +21,8 @@ struct CityFeedView: View {
     @State private var topic = ""
     @State private var gen = 0
     @State private var openPostId: Int?
+    /// Круг Т: экран «Заблокированные авторы» (меню «⋯»).
+    @State private var showBlocked = false
     @State private var deleteTarget: FeedPost?
     /// Ключ и время последней успешной загрузки: «Назад» с экрана поста не должен сбрасывать ленту.
     @State private var loadedKey = ""
@@ -90,6 +92,16 @@ struct CityFeedView: View {
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
+                if !disabled && !mineOnly && session.isLoggedIn {
+                    Menu {
+                        Button { showBlocked = true } label: { Label("Заблокированные авторы", systemImage: "nosign") }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Ещё")
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 if !disabled {
                     Button { actions.openCompose(editing: nil) } label: {
                         Image(systemName: "square.and.pencil")
@@ -115,6 +127,9 @@ struct CityFeedView: View {
                                onDeleted: { removePost($0) },
                                onBlocked: { removeAuthor($0) })
             }
+        }
+        .navigationDestination(isPresented: $showBlocked) {
+            CityBlockedView(onUnblocked: { Task { await load(reset: true) } })
         }
         .confirmationDialog("Удалить запись?",
                             isPresented: Binding(get: { deleteTarget != nil },

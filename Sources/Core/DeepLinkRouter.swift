@@ -68,7 +68,12 @@ final class DeepLinkRouter: ObservableObject {
                 Self.openFeedPost(pid)
                 return true
             }
-            return false
+            // Круг Т: без post — сама лента «Мой город» (/feed есть в AASA; ранее уходило в Safari).
+            // Только ровно /feed (не /feed/{token}.xml и т. п.) — иначе ссылка не наша.
+            if url.scheme?.lowercased() == "yumurta" || parts.count == 1 {
+                Self.openFeedRoot()
+                return true
+            }
         }
         // Организация: тот же экран, что открывается по тапу на уведомление
         // «новое заведение в городе».
@@ -124,6 +129,17 @@ final class DeepLinkRouter: ObservableObject {
         let host = url.host?.lowercased() ?? ""
         guard scheme == "https" || scheme == "http", host == "yumurta.ru" || host == "www.yumurta.ru" else { return }
         DispatchQueue.main.async { Self.presentSafari(url) }
+    }
+
+    private static func openFeedRoot() {
+        DispatchQueue.main.async {
+            let nav = NavCoordinator.shared
+            nav.revealForPush(closeAll: true) {
+                DeepLinkRouter.shared.requestedTab = 0
+                nav.profileOpen = true
+                ProfilePushIntent.open(.cityFeed)
+            }
+        }
     }
 
     private static func openFeedPost(_ id: Int) {

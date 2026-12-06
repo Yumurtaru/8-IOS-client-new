@@ -392,8 +392,10 @@ enum CityAPI {
         return out
     }
 
-    static func reserve(shopId: Int, productId: Int, qty: Double, key: String) async throws -> CityReservation {
-        let b: [String: Any] = ["shop_id": shopId, "product_id": productId, "qty": qty, "idempotency_key": key]
+    static func reserve(shopId: Int, productId: Int, qty: Double, key: String, comment: String = "") async throws -> CityReservation {
+        var b: [String: Any] = ["shop_id": shopId, "product_id": productId, "qty": qty, "idempotency_key": key]
+        // Круг Т: необязательный комментарий (сервер режет до 200 знаков); пустой не шлём.
+        if !comment.isEmpty { b["comment"] = String(comment.prefix(200)) }
         let r = try await call("POST", "api/v1/city-find/reserve", body: b)
         guard let d = CityJSON.dict(r.data["reservation"]) else { throw CityError(message: "Не удалось забронировать") }
         return CityReservation(json: d)

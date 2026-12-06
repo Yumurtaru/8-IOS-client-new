@@ -21,6 +21,20 @@ final class Push {
         set { keyLock.lock(); defer { keyLock.unlock() }; _lastRegisteredKey = newValue }
     }
 
+    /// Круг Т: идущая отвязка (push/unregister). Регистрация нового входа ждёт её завершения,
+    /// иначе запоздавший unregister гасил токен уже нового аккаунта (ловушка №10).
+    private var _unbindTask: Task<Void, Never>?
+    private func currentUnbind() -> Task<Void, Never>? {
+        keyLock.lock(); defer { keyLock.unlock() }
+        return _unbindTask
+    }
+    /// Круг Т: прочитать прежнюю отвязку и записать новую под ОДНИМ замком — две одновременные отвязки
+    /// встают цепочкой, а не обе за одной и той же прежней (тогда регистрация ждала бы только последнюю).
+    private func chainUnbind(_ make: (Task<Void, Never>?) -> Task<Void, Never>) {
+        keyLock.lock(); defer { keyLock.unlock() }
+        _unbindTask = make(_unbindTask)
+    }
+
     /// false — эта связка уже отправлена или отправляется; true — помечена «летит».
     private func beginRegister(_ key: String) -> Bool {
         keyLock.lock(); defer { keyLock.unlock() }
@@ -42,6 +56,10 @@ final class Push {
     /// Вместе с токеном уходит выбранный город: по нему приходят уведомления
     /// о новых заведениях в городе клиента.
     func registerIfPossible() async {
+        guard fcmToken != nil, TokenStore.access != nil else { return }
+        // Круг Т: дождаться отвязки прежнего выхода (потолок — таймаут запроса 15 с), потом регистрировать.
+        if let u = currentUnbind() { await u.value }
+        // Токен и вход перечитываем после ожидания: за это время они могли смениться.
         guard let token = fcmToken, TokenStore.access != nil else { return }
         let city = Session.shared.cityId
         let regKey = "\(token)|\(city ?? 0)|\(TokenStore.access ?? "")"
@@ -110,17 +128,27 @@ final class Push {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
         req.timeoutInterval = 15
-        // Отдельная сессия без cookie: заголовка входа и чужих cookie здесь быть не должно.
-        let s = URLSession(configuration: .ephemeral)
         let key = Self.pendingUnbindKey
-        s.dataTask(with: req) { _, resp, _ in
+        // Круг Т: отвязка — одна Task, её ждёт registerIfPossible; вторая отвязка ждёт первую.
+        chainUnbind { previous in Task { [weak self] in
+            if let p = previous { await p.value }
+            // Отдельная сессия без cookie: заголовка входа и чужих cookie здесь быть не должно.
+            let s = URLSession(configuration: .ephemeral)
+            var code = 0
+            if let (_, resp) = try? await s.data(for: req) { code = (resp as? HTTPURLResponse)?.statusCode ?? 0 }
+            s.finishTasksAndInvalidate()
             // Сервер принял (2xx; старый сервер — 404, ручки нет: тоже больше не повторяем) — отвязка выполнена.
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(code) || code == 404,
                UserDefaults.standard.string(forKey: key) == token {
                 UserDefaults.standard.removeObject(forKey: key)
             }
-        }.resume()
-        s.finishTasksAndInvalidate()
+            // Круг Т: пока шла отвязка, человек уже вошёл — регистрацию надо повторить заново
+            // (как Android Push.kt:676-690): мог успеть уйти register, который unregister погасил бы.
+            if TokenStore.access != nil, let me = self {
+                me.lastRegisteredKey = nil
+                // Отдельной Task: registerIfPossible ждёт эту отвязку, ждать саму себя нельзя.
+                Task { await me.registerIfPossible() }
+            }
+        } }
     }
 }
