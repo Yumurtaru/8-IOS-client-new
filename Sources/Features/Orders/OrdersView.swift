@@ -227,6 +227,12 @@ final class OrdersViewModel: ObservableObject {
     @Published private(set) var page = 1
     private var loadingMore = false
     private var gen = 0
+    // Круг Ч: «Активные» догружаются отдельно (?status=active), чтобы активный заказ
+    // старше первых 100 не терялся. Старый сервер параметр игнорирует — фильтр на клиенте остаётся.
+    @Published var activeHasMore = false
+    @Published var moreActiveFailed = false
+    @Published private(set) var activePage = 1
+    private var loadingMoreActive = false
 
     /// Первый вход в таб — грузим со скелетоном. Возврат в таб (в т.ч. после
     /// оформления заказа) — тихо обновляем список, чтобы новый заказ появился
@@ -251,19 +257,29 @@ final class OrdersViewModel: ObservableObject {
             guard myGen == gen else { loading = false; return }
             // Общий кэш первой страницы: syncOnActive/Главная не повторят этот GET.
             OrdersFirstPageShared.store(first, token: TokenStore.access)
-            let fresh = first.items.filter { $0.isAppointment != true }
+            var fresh = first.items.filter { $0.isAppointment != true }
+            // Круг Ч: если заказов больше страницы — активные берём отдельным запросом.
+            var activeMore = false
+            if first.hasMore,
+               let a: Page<Order> = try? await API.shared.page("api/v1/orders", query: ["status": "active"]) {
+                guard myGen == gen else { loading = false; return }
+                let known = Set(fresh.map(\.id))
+                fresh += a.items.filter { $0.isAppointment != true && OrderFlow.isActive($0.status) && !known.contains($0.id) }
+                activeMore = a.hasMore && !a.items.isEmpty
+            }
             // Spotlight: заказы в поиске iPhone; просьба оценить: сколько заказов выполнено.
             SpotlightIndex.indexOrders(fresh)
             ReviewPrompt.noteDone(fresh.filter { OrderFlow.isDone($0.status) }.map { $0.id })
-            if page > 1 {
-                // Уже листали дальше первой страницы (возврат в таб, pull-to-refresh):
-                // обновляем первую, а догруженное ниже не выбрасываем.
+            if page > 1 || activePage > 1 {
+                // Уже листали дальше первой страницы (возврат в таб, pull-to-refresh) —
+                // в «Истории» или в «Активных» (круг Ч): обновляем первую, догруженное не выбрасываем.
                 let ids = Set(fresh.map(\.id))
                 orders = fresh + orders.filter { !ids.contains($0.id) }
             } else {
                 orders = fresh
                 hasMore = first.hasMore
             }
+            if activePage <= 1 { activeHasMore = activeMore; activePage = 1 }
             // Виджеты рабочего стола и Live Activity берут те же данные (без расширения — пустой ход).
             OrderWidgetBridge.update(orders: orders)
             OrderLiveActivity.refreshAll()
@@ -283,6 +299,7 @@ final class OrdersViewModel: ObservableObject {
     func reset() {
         gen += 1
         orders = []; page = 1; hasMore = false; moreFailed = false; loadingMore = false
+        activePage = 1; activeHasMore = false; moreActiveFailed = false; loadingMoreActive = false
         // Выход / вход другого человека: виджеты прежнего аккаунта чистим. Live Activity здесь не
         // завершаем (сюда попадают и 401, и повторный вход того же человека) — это делают
         // явный выход (Session.signOut) и вход другого (AuthLastUser.switchTo).
@@ -305,6 +322,24 @@ final class OrdersViewModel: ObservableObject {
             if myGen == gen && !(error is CancellationError) { moreFailed = true }
         }
         if myGen == gen { loadingMore = false }
+    }
+
+    /// Круг Ч: следующая страница активных (?status=active). Зовёт подвал «Активных».
+    func loadMoreActive() async {
+        guard activeHasMore, !loadingMoreActive, !loading else { return }
+        loadingMoreActive = true; moreActiveFailed = false
+        let myGen = gen, next = activePage + 1
+        do {
+            let p: Page<Order> = try await API.shared.page("api/v1/orders", query: ["status": "active", "page": String(next)])
+            guard myGen == gen else { return }
+            let known = Set(orders.map(\.id))
+            orders += p.items.filter { $0.isAppointment != true && OrderFlow.isActive($0.status) && !known.contains($0.id) }
+            activePage = next
+            activeHasMore = p.hasMore && !p.items.isEmpty
+        } catch {
+            if myGen == gen && !(error is CancellationError) { moreActiveFailed = true }
+        }
+        if myGen == gen { loadingMoreActive = false }
     }
 
     var active: [Order]  { orders.filter { OrderFlow.isActive($0.status) } }
@@ -510,6 +545,9 @@ struct OrdersView: View {
                 ForEach(list) { order in
                     OrderCard(order: order) { openDetail(order.id) }
                         .padding(.horizontal, YMSpace.xl)
+                }
+                if tab == .active && vm.activeHasMore {
+                    LoadMoreFooter(page: vm.activePage, failed: vm.moreActiveFailed) { await vm.loadMoreActive() }
                 }
                 if tab == .history && vm.hasMore {
                     LoadMoreFooter(page: vm.page, failed: vm.moreFailed) { await vm.loadMore() }

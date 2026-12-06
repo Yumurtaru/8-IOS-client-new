@@ -251,6 +251,8 @@ struct OrgBookingSection: View {
     @State private var slots: [Slot] = []
     @State private var loadingSlots = false
     @State private var slotsError: String?
+    /// Круг Ч: 403 shop_blocked при чтении окон/услуг — заглушка без «Повторить».
+    @State private var shopBlocked = false
 
     // Обзор дат: в ленте только дни, где у выбранной услуги есть свободные окна.
     // daySlots — окна по датам (кеш для переключения дат без запроса), dayEmpty —
@@ -344,6 +346,8 @@ struct OrgBookingSection: View {
                             SkeletonBox(radius: 16).frame(height: 72)
                         }
                     }
+                } else if shopBlocked {
+                    BookingNotice(text: "Заведение недоступно")
                 } else if let e = error, !e.isEmpty {
                     // Ошибка загрузки услуг — с «Повторить»: раньше повторить можно
                     // было только выйдя из заведения и зайдя снова.
@@ -551,6 +555,9 @@ struct OrgBookingSection: View {
         if loadingSlots {
             HStack { Spacer(); ProgressView().tint(YMColor.accent); Spacer() }
                 .padding(.vertical, 8)
+        } else if shopBlocked {
+            Text("Заведение недоступно")
+                .ymFont(14.5).foregroundStyle(YMColor.statusCancel)
         } else if let e = slotsError, !e.isEmpty {
             // Повтор по нажатию: раньше после сбоя оставалось только переключать
             // день туда-обратно.
@@ -645,6 +652,7 @@ struct OrgBookingSection: View {
             services = r.services ?? []
         } catch is CancellationError {
         } catch {
+            if (error as? APIError)?.isShopBlocked == true { shopBlocked = true }
             self.error = error.localizedDescription
         }
         loading = false
@@ -853,6 +861,7 @@ struct OrgBookingSection: View {
             // Тихое перечитывание не удалось — остаётся прежний список (запись
             // сервер всё равно проверит, отказ перечитает окна заново).
             if quiet { return }
+            if (error as? APIError)?.isShopBlocked == true { shopBlocked = true }
             slotsError = error.localizedDescription
         }
         if still && !quiet { loadingSlots = false }

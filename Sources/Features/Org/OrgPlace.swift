@@ -425,6 +425,8 @@ private struct ReserveTableView: View {
     @State private var availFor = ""
     @State private var availLoading = false
     @State private var availError: String?
+    /// Круг Ч: 403 shop_blocked — заведение закрыто для посетителя: заглушка без «Повторить», бронь недоступна.
+    @State private var shopBlocked = false
     @State private var submitting = false
     /// Исход отправки неизвестен (обрыв, таймаут, 5xx): бронь могла создаться. Форма заперта —
     /// повтор уйдёт тем же телом и тем же ключом (retryKey), второй брони не будет. Раньше
@@ -538,14 +540,16 @@ private struct ReserveTableView: View {
     }
 
     private var canSubmit: Bool {
-        !submitting && time != nil
+        !submitting && !shopBlocked && time != nil
             && !name.trimmingCharacters(in: .whitespaces).isEmpty
             && ReservePhone.wire(phone) != nil
     }
 
     @ViewBuilder private var slotsView: some View {
         let slots = avail?.slots ?? []
-        if let e = availError, avail == nil {
+        if shopBlocked {
+            Text("Заведение недоступно").ymFont(14).foregroundStyle(YMColor.statusCancel)
+        } else if let e = availError, avail == nil {
             Text(e).ymFont(14).foregroundStyle(YMColor.statusCancel)
             Button("Повторить") { reload += 1 }.ymFont(13, weight: .semibold).foregroundStyle(YMColor.accent)
         } else if slots.isEmpty && availLoading {
@@ -706,7 +710,7 @@ private struct ReserveTableView: View {
 
     /// .task(id:) отменяет прежнюю загрузку при смене ключа — поздний ответ не перетрёт свежий.
     private func loadAvailability() async {
-        guard !date.isEmpty else { return }
+        guard !date.isEmpty, !shopBlocked else { return }
         let dateKey = "\(date)|\(guests)"
         if availFor != dateKey { avail = nil }   // другая дата/гости: слоты прежней даты не показываем
         availLoading = true; availError = nil
@@ -734,6 +738,7 @@ private struct ReserveTableView: View {
             return
         } catch {
             if Task.isCancelled { return }
+            if (error as? APIError)?.isShopBlocked == true { shopBlocked = true; avail = nil }
             availError = error.userMessage ?? "Не удалось получить свободное время"
         }
         availLoading = false
@@ -761,7 +766,12 @@ private struct ReserveTableView: View {
             // Экран закрыли во время отправки — исход неизвестен, но и показывать некому.
         } catch {
             let api = error as? APIError
-            if api?.idempotencyCode == "idempotency_key_reused" {
+            if api?.isShopBlocked == true {
+                // Круг Ч: заведение закрыто — бронь точно не создана, повтор и перечитывание доступности бессмысленны.
+                unsure = false
+                shopBlocked = true
+                self.error = "Заведение недоступно"
+            } else if api?.idempotencyCode == "idempotency_key_reused" {
                 API.shared.forgetRetryKey("api/public/reservations", body: req)
                 unsure = false
                 self.error = "Данные изменились после прерванной отправки — нажмите ещё раз"

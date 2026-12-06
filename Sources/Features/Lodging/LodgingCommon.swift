@@ -68,7 +68,11 @@ struct LodgingMonthGrid: View {
     let from: String?
     let to: String?
     let days: [String: LodgingDay]
+    /// Круг Ч: «сегодня» города объекта; nil — по Москве, как раньше.
+    var todayISO: String? = nil
     let onPick: (String) -> Void
+
+    private var todayValue: String { todayISO ?? LodgingDate.today }
 
     /// Один календарь на все сетки: раньше он создавался заново при каждом
     /// обращении — по нескольку раз на каждую из ~120 клеток листа дат.
@@ -84,7 +88,7 @@ struct LodgingMonthGrid: View {
         // «Сегодня» — по Москве, как и отсечка прошедших дней (LodgingDate.today).
         // По UTC с полуночи до трёх ночи 1-го числа первым показывался прошлый
         // месяц целиком серым.
-        let now = LodgingDate.api.date(from: LodgingDate.today) ?? Date()
+        let now = LodgingDate.api.date(from: todayValue) ?? Date()
         let comps = cal.dateComponents([.year, .month], from: now)
         let first = cal.date(from: comps) ?? now
         return cal.date(byAdding: .month, value: monthShift, to: first) ?? first
@@ -113,7 +117,7 @@ struct LodgingMonthGrid: View {
         // Начало месяца и «сегодня» — тоже один раз на месяц: раньше каждая
         // клетка заново разбирала дату и форматировала «сегодня».
         let start = monthStart
-        let today = LodgingDate.today
+        let today = todayValue
 
         VStack(alignment: .leading, spacing: YMSpace.sm) {
             Text(title).font(YMFont.headline).foregroundColor(YMColor.text)
@@ -209,14 +213,17 @@ struct LodgingDatesSheet: View {
     @Environment(\.dismiss) private var dismiss
     let days: [String: LodgingDay]
     let minNights: Int
+    let todayISO: String?
     @State private var pickFrom: String?
     @State private var pickTo: String?
     @State private var month = 0
     let onApply: (String, String) -> Void
 
     init(from: String?, to: String?, minNights: Int, days: [String: LodgingDay] = [:],
+         today: String? = nil,
          onApply: @escaping (String, String) -> Void) {
         self.days = days
+        self.todayISO = today
         self.minNights = max(1, minNights)
         self._pickFrom = State(initialValue: from)
         self._pickTo = State(initialValue: to)
@@ -234,6 +241,7 @@ struct LodgingDatesSheet: View {
                             from: pickFrom,
                             to: pickTo,
                             days: days,
+                            todayISO: todayISO,
                             onPick: pick
                         )
                     }

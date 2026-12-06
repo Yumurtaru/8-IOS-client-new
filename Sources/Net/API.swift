@@ -456,6 +456,9 @@ final class API {
             let env = try decoder.decode(APIEnvelope<T>.self, from: data)
             // П-112: 403 shop_blocked — отдельная ошибка (errors может быть [] — тогда code nil).
             if status == 403, env.errors?.code == "shop_blocked" || env.error?.code == "shop_blocked" {
+                // Круг Ч: сохранённый офлайн-ответ этого запроса (карточка, меню, услуги) стираем —
+                // без сети заблокированное заведение иначе открывалось бы из кэша.
+                if !fromCache { OfflineCache.shared.remove(for: req) }
                 throw APIError.shopBlocked
             }
             // 409 с суммами need/balance/missing — это «не хватает на кошельке».
@@ -573,6 +576,7 @@ final class API {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["refresh_token": refresh])
+            API.stampClient(&req)   // Круг Ч: X-Device-Id и X-App-Version, как в perform
             struct RefreshResp: Decodable { let token: String? }
             guard let (data, resp) = try? await self.session.data(for: req) else { return .unavailable }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -1216,7 +1220,13 @@ extension API {
             }
             // Вход / 5xx — решает обычный запрос (обновление токена, повторы).
         }
-        return try await get(path, query: query, fresh: fresh)
+        // Круг Ч: заведение закрыто для посетителя — сохранённые ETag и тело больше не отдаём.
+        do {
+            return try await get(path, query: query, fresh: fresh)
+        } catch let e as APIError where e.isShopBlocked {
+            ETagMemo.shared.forget(key)
+            throw e
+        }
     }
 
     /// Страница списка с If-None-Match (меню): как `page`, но с 304.

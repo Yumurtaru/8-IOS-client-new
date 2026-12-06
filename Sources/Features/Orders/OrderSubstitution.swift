@@ -309,7 +309,7 @@ struct OrderSubstitutionsSection: View {
                 Text("Продавец позвонит вам").font(YMFont.callout).foregroundStyle(YMColor.accent)
             }
             if s.isPending, !s.isRemoved, let name = s.name, !name.isEmpty {
-                Text("Замена: \(name) × \(qtyText(s.qty)) — \(Money.format(s.sum ?? ((s.price ?? 0) * (s.qty ?? 1))))")
+                Text("Замена: \(name)\(qtyText(s.qty)) — \(Money.format(s.sum ?? ((s.price ?? 0) * (s.qty ?? 1))))")
                     .font(YMFont.body).foregroundStyle(YMColor.text)
                 if let d = deadline(s) {
                     if let left = SubstituteTimer.text(until: d, now: now) {
@@ -339,7 +339,11 @@ struct OrderSubstitutionsSection: View {
         return SubstituteTimer.text(until: d, now: now) == nil
     }
 
-    private func qtyText(_ q: Decimal?) -> String { "\(q ?? 1)".replacingOccurrences(of: ".", with: ",") }
+    /// Круг Ч: пустое количество — без « × 1» (раньше подставлялась единица).
+    private func qtyText(_ q: Decimal?) -> String {
+        guard let q else { return "" }
+        return " × " + "\(q)".replacingOccurrences(of: ".", with: ",")
+    }
 
     private func answer(_ s: OrderSubstitute, accept: Bool) {
         guard let item = s.itemId, busyItem == nil else { return }

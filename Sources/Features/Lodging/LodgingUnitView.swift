@@ -54,6 +54,8 @@ enum LodgingPendingStore {
 final class LodgingUnitVM: ObservableObject {
     @Published var data: LodgingUnitResp?
     @Published var days: [String: LodgingDay] = [:]
+    /// Круг Ч: «сегодня» города объекта (из карточки/календаря); nil — по Москве.
+    @Published var cityToday: String?
     @Published var loading = true
 
     /// Расчёт: quote == nil и quoteLoading == false → даты не выбраны.
@@ -93,6 +95,7 @@ final class LodgingUnitVM: ObservableObject {
         // писал «Объект не найден» без повтора.
         do {
             data = try await API.shared.lodgingUnit(slug: slug)
+            if let t = data?.today, t.count == 10, LodgingDate.api.date(from: t) != nil { cityToday = t }
             loadError = nil
         } catch is CancellationError {
         } catch {
@@ -112,6 +115,7 @@ final class LodgingUnitVM: ObservableObject {
     func reloadCalendar(slug: String) async {
         if let cal = try? await API.shared.lodgingCalendar(slug: slug, months: 4) {
             days = cal.byDate
+            if let t = cal.today, t.count == 10, LodgingDate.api.date(from: t) != nil { cityToday = t }
         }
     }
 
@@ -445,7 +449,8 @@ struct LodgingUnitView: View {
             case .dates:
                 LodgingDatesSheet(from: from, to: to,
                                   minNights: vm.data?.unit?.minNightsValue ?? 1,
-                                  days: vm.days) { f, t in
+                                  days: vm.days,
+                                  today: vm.cityToday) { f, t in
                     from = f
                     to = t
                 }

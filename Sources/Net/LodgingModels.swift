@@ -246,6 +246,8 @@ struct LodgingUnitResp: Codable {
     @LenientDecimal var priceFrom: Decimal?
     /// То же address_approx, если сервер положит его рядом с unit, а не внутрь.
     @LenientBool var addressApprox: Bool?
+    /// Круг Ч: «сегодня» по часам города объекта (YYYY-MM-DD); старый сервер не шлёт.
+    let today: String?
 
     /// Адрес приблизительный: флаг у объекта или у ответа.
     var isAddressApprox: Bool { (unit?.addressApprox ?? addressApprox) ?? false }
@@ -283,6 +285,8 @@ struct LodgingCalendarResp: Codable {
     let from: String?
     let to: String?
     @LenientInt var minNights: Int?
+    /// Круг Ч: «сегодня» по часам города объекта; нет поля — прежнее поведение (Москва).
+    let today: String?
 
     var daysList: [LodgingDay] { days ?? [] }
     /// Готовый словарь «дата → день» для сетки календаря.

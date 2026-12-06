@@ -35,6 +35,10 @@ struct NotificationsView: View {
     @State private var markingAll = false
     /// Тихий доклад первой страницы (возврат на экран, из фона, «потянуть вниз»).
     @State private var refreshing = false
+    /// Круг Ч: непрочитанные из догруженных страниц — отмечаются, только когда строка реально показана.
+    @State private var lateUnread: Set<Int> = []
+    @State private var shownPending: Set<Int> = []
+    @State private var flushTask: Task<Void, Never>?
     /// Лента на экране. Раздел, открытый из неё, ложится сверху, а лента остаётся в
     /// стеке: возврат из фона не должен тихо отмечать прочитанными строки, которых не видели.
     @State private var visible = false
@@ -61,12 +65,15 @@ struct NotificationsView: View {
                     // заведение, кошелёк, поездки, мои объявления). Раньше лента
                     // была только для чтения — открыть заказ из неё было нельзя.
                     ForEach(items) { n in
-                        if n.opensSomething {
-                            Button { Haptics.light(); n.open() } label: { NotifRow(item: n.base) }
-                                .buttonStyle(.plain)
-                        } else {
-                            NotifRow(item: n.base)
+                        Group {
+                            if n.opensSomething {
+                                Button { Haptics.light(); n.open() } label: { NotifRow(item: n.base) }
+                                    .buttonStyle(.plain)
+                            } else {
+                                NotifRow(item: n.base)
+                            }
                         }
+                        .onAppear { noteShown(n.id) }
                     }
                     if hasMore {
                         LoadMoreFooter(page: page, failed: moreFailed) { await loadMore() }
@@ -108,6 +115,7 @@ struct NotificationsView: View {
         loading = true
         error = nil
         page = 1; hasMore = false; moreFailed = false; loadingMore = false
+        lateUnread = []; shownPending = []   // Круг Ч: полная перезагрузка — старые догруженные id не нужны
         do {
             let first: Page<NotifEntry> = try await API.shared.page("api/v1/notifications")
             let list = first.items
@@ -133,6 +141,28 @@ struct NotificationsView: View {
 }
 
 extension NotificationsView {
+    /// Круг Ч: строка показана — если она из догруженных и непрочитана, копим и отмечаем пачкой с задержкой.
+    fileprivate func noteShown(_ id: Int) {
+        guard lateUnread.contains(id) else { return }
+        shownPending.insert(id)
+        flushTask?.cancel()
+        flushTask = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if Task.isCancelled { return }
+            await flushShown()
+        }
+    }
+
+    fileprivate func flushShown() async {
+        let ids = Array(shownPending)
+        guard !ids.isEmpty else { return }
+        shownPending = []
+        if (try? await API.shared.postVoid("api/v1/notifications/read", body: NotifReadBody(ids: ids))) != nil {
+            lateUnread.subtract(ids)
+            unreadLeft = max(0, unreadLeft - ids.count)
+        }
+    }
+
     /// Следующая страница. Зовёт подвал списка, когда он виден.
     fileprivate func loadMore() async {
         guard hasMore, !loadingMore, !loading else { return }
@@ -144,12 +174,9 @@ extension NotificationsView {
             items += p.items.filter { !known.contains($0.id) }
             page = next
             hasMore = p.hasMore && !p.items.isEmpty
-            // Догруженные непрочитанные — тоже прочитаны: человек до них долистал.
-            let unread = p.items.filter { !$0.base.read }.map { $0.id }
-            if !unread.isEmpty,
-               (try? await API.shared.postVoid("api/v1/notifications/read", body: NotifReadBody(ids: unread))) != nil {
-                unreadLeft = max(0, unreadLeft - unread.count)
-            }
+            // Круг Ч: догруженные непрочитанные отмечаем не пачкой, а когда строка
+            // реально показана (noteShown); счётчик убывает после успешной отметки.
+            lateUnread.formUnion(p.items.filter { !$0.base.read }.map { $0.id })
         } catch {
             if !(error is CancellationError) { moreFailed = true }
         }
@@ -173,6 +200,7 @@ extension NotificationsView {
         if !unread.isEmpty,
            (try? await API.shared.postVoid("api/v1/notifications/read", body: NotifReadBody(ids: unread))) != nil {
             left -= unread.count
+            lateUnread.subtract(unread)   // Круг Ч: уже отмечены — не отмечать и не вычитать повторно
         }
         unreadLeft = max(0, left)
     }
@@ -202,6 +230,7 @@ extension NotificationsView {
         markingAll = true
         if (try? await API.shared.postVoid("api/v1/notifications/read", body: NotifReadBody(ids: []))) != nil {
             unreadLeft = 0
+            lateUnread = []; shownPending = []   // Круг Ч
         }
         markingAll = false
     }

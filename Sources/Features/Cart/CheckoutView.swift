@@ -423,7 +423,9 @@ struct CheckoutView: View {
     private var tipAmount: Decimal { tipShown ? (tipParsed ?? 0) : 0 }
     private var recipientInvalid: Bool { tipShown && !DoorLogic.phoneValid(recipientPhone) }
     private var grandTotal: Decimal {
-        max(0, subtotal + effectiveDelivery + serviceFee + tipAmount - promoDiscount - codeOff - pointsSpent)
+        // Круг Ч: суммарная скидка акции и кода не больше суммы товаров — как на сервере (discountAll).
+        let discountAll = Swift.min(Swift.max(0, promoDiscount + codeOff), Swift.max(0, subtotal))
+        return max(0, subtotal + effectiveDelivery + serviceFee + tipAmount - discountAll - pointsSpent)
     }
 
     /// Проверить/применить промокод. silent — перепроверка после изменения корзины.
@@ -2063,7 +2065,9 @@ struct CheckoutView: View {
     private var goodsForQuote: Decimal {
         // AT-2: от той же суммы товаров, что и итог (серверной, если она есть):
         // «бесплатно от» и минимум сервер считает по своим ценам.
-        let paid = subtotal - promoDiscount - codeOff - pointsSpent
+        // Круг Ч: скидка акции+кода ограничена суммой товаров (как на сервере).
+        let discountAll = Swift.min(Swift.max(0, promoDiscount + codeOff), Swift.max(0, subtotal))
+        let paid = subtotal - discountAll - pointsSpent
         return Wholesale.round2(max(0, paid))
     }
 
@@ -2352,8 +2356,10 @@ struct CheckoutView: View {
     /// П-112: корзина этого заведения и черновик заказа удаляются, возврат на главную.
     private func finishShopBlocked() {
         // Общий заказ живёт на отдельной корзине группы — личную не трогаем.
+        // Круг Ч: черновик оформления этого заведения стираем и для общего заказа (как Android);
+        // ключ группы (GroupCheckoutMemo) уже снят в catch. Временную корзину группы вернёт GroupCartView.restoreCartIfNeeded.
+        CheckoutDraft.clear()
         if groupCode == nil {
-            CheckoutDraft.clear()
             cart.clear()
         }
         onShopBlocked()

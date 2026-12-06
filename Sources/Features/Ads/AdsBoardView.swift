@@ -191,7 +191,10 @@ final class AdsBoardViewModel: ObservableObject {
             enabled = r.enabled ?? true
             total = r.total ?? 0
             pages = max(1, r.pages ?? 1)
-            let fresh = r.items ?? []
+            // Круг Ч: дедупликация по id и внутри самой страницы (как distinctBy на Android) —
+            // повтор id в ответе ронял сетку.
+            var seen = Set<Int>()
+            let fresh = (r.items ?? []).filter { a in a.id.map { seen.insert($0).inserted } ?? true }
             // Новое объявление между догрузками сдвигает страницы: без фильтра
             // один id попадал в ForEach дважды.
             let known = Set(items.compactMap(\.id))

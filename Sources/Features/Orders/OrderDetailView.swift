@@ -1333,7 +1333,9 @@ struct OrderDetailView: View {
         let q = it.qty ?? 1
         let n = numText(q)
         // Весовой товар — с единицей: «0,5 кг» вместо «0.5×».
-        if q != q.rounded(), let u = it.unit?.trimmingCharacters(in: .whitespaces), !u.isEmpty {
+        // Круг Ч: целое весовое (2.000 кг) — тоже с единицей, не «2×»; «шт» остаётся «N×».
+        if let u = it.unit?.trimmingCharacters(in: .whitespaces), !u.isEmpty,
+           q != q.rounded() || !u.lowercased().hasPrefix("шт") {
             return "\(n) \(u)"
         }
         return "\(n)×"
