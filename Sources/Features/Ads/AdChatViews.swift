@@ -226,7 +226,7 @@ final class AdChatRoomModel: ObservableObject {
     @Published var toast: String?
     /// Круг Ф: черновик хранится на диске по thread_id (и по пользователю) сутки.
     @Published var input = "" {
-        didSet { OrderChatDraft.save(thread: draftKey, input) }
+        didSet { OrderChatDraft.save(thread: draftKey, input); pace.activity() }
     }
     private var draftKey: String { "ad-\(threadId)" }
     @Published var blockBusy = false
@@ -234,6 +234,8 @@ final class AdChatRoomModel: ObservableObject {
 
     private var started = false
     private var polling = false
+    /// Круг Ц: ритм опроса (см. ChatPollPace).
+    private var pace = ChatPollPace()
     private var pollAgain = false
     private var readBusy = false
     private var pumping = false
@@ -306,6 +308,16 @@ final class AdChatRoomModel: ObservableObject {
         await start()
     }
 
+    func noteActivity() { pace.activity() }
+
+    /// Круг Ц: ждём до следующего планового опроса; ритм пересматривается каждую секунду (ввод/push сокращают паузу).
+    func waitNextPoll() async {
+        let began = Date()
+        while !Task.isCancelled, Date().timeIntervalSince(began) < pace.delay {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
     /// Новые сообщения (after_id). Пока есть мои непрочитанные — перечитываем последнюю страницу, чтобы обновить «прочитано».
     func poll(requeue: Bool = true) async {
         // Круг Л: push/событие пришло во время идущего опроса — после него опрашиваем ещё раз.
@@ -325,6 +337,7 @@ final class AdChatRoomModel: ObservableObject {
     }
 
     private func pollOnceBody() async {
+        let topBefore = messages.last?.id
         do {
             var after = syncedUpTo
             var rounds = 0
@@ -352,8 +365,10 @@ final class AdChatRoomModel: ObservableObject {
                 }
             }
             await markReadIfNeeded()
+            if messages.last?.id != topBefore { pace.activity() } else { pace.succeeded() }
         } catch {
-            // Опрос тихий: сеть вернётся — подхватим.
+            // Опрос тихий: сеть вернётся — подхватим. Круг Ц: на ошибке пауза растёт (до 60 с).
+            pace.failed()
         }
     }
 
@@ -573,14 +588,15 @@ struct AdChatRoomView: View {
         .task(id: "\(scenePhase == .active)|\(session.isLoggedIn)") {
             guard scenePhase == .active, session.isLoggedIn else { return }
             await vm.start()
+            vm.noteActivity()   // Круг Ц: возврат на экран/в приложение — снова 5 с
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await vm.waitNextPoll()
                 if Task.isCancelled { break }
                 await vm.poll(requeue: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .ymAdChatPushed)) { n in
-            if (n.object as? Int) == vm.threadId { Task { await vm.poll() } }
+            if (n.object as? Int) == vm.threadId { vm.noteActivity(); Task { await vm.poll() } }
         }
         .navigationDestination(isPresented: $showAd) {
             if let id = vm.thread?.adId, id > 0 { AdDetailView(adId: id) }
@@ -794,5 +810,25 @@ struct AdChatRoomView: View {
 
     private var canSend: Bool {
         !vm.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+// MARK: - Круг Ц: адаптивный ритм опроса переписки
+
+/// 5 с после активности (своё/чужое сообщение, ввод, push, возврат), затем плавно до 30 с;
+/// при ошибках — экспоненциальная пауза 10/20/40/60 с; любая активность или успех сбрасывает на 5 с.
+struct ChatPollPace {
+    private(set) var lastActivity = Date()
+    private(set) var failures = 0
+
+    mutating func activity() { lastActivity = Date(); failures = 0 }
+    mutating func succeeded() { failures = 0 }
+    mutating func failed() { failures = Swift.min(failures + 1, 4) }
+
+    var delay: TimeInterval {
+        if failures > 0 { return Swift.min(5.0 * pow(2.0, Double(failures)), 60.0) }
+        let idle = Date().timeIntervalSince(lastActivity)
+        if idle <= 30 { return 5 }
+        return Swift.min(30.0, 5.0 + (idle - 30) / 6.0)
     }
 }

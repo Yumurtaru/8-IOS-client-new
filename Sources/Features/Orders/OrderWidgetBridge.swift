@@ -1,4 +1,10 @@
 import Foundation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 //  Данные для виджетов рабочего стола (расширение YumurtaWidgets). Пишем снимок
 //  в App Group через YumurtaWidgetStore; без расширения запись никому не видна.
@@ -45,7 +51,112 @@ enum OrdersFirstPageShared {
     }
 }
 
+/// Круг Ц: время последнего события по заказу (push, WebSocket) — потокобезопасно, зовётся из AppDelegate.
+enum OrderFetchInvalidation {
+    private static let lock = NSLock()
+    private static var at = [Int: Date]()
+
+    /// Пришло событие о смене заказа: кэш и идущие запросы, начатые ДО него, больше не отдаём.
+    /// Время пишем всегда: две смены статуса подряд (оплата → авто-приём) не должны отдать первый статус из кэша;
+    /// цена — иногда один лишний GET, когда одна смена пришла и push, и WebSocket.
+    static func invalidate(_ id: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        at[id] = Date()
+    }
+
+    static func since(_ id: Int) -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return at[id] ?? .distantPast
+    }
+}
+
+/// Круг Ц: общий слой запросов заказа и трека. Одна смена статуса будила экран заказа, Live Activity,
+/// WebSocket и push — каждый слал свой GET. Теперь запрос того же заказа, пока он идёт, делится;
+/// ответ моложе 2 с переиспользуется — но только если запрос начат ПОСЛЕ последнего события
+/// (OrderFetchInvalidation). fresh: true (после действия: отмена, оплата) — мимо кэша.
+@MainActor
+enum OrderFetchHub {
+    private static var orderTask = [Int: (task: Task<OrderDetail?, Never>, start: Date)]()
+    private static var trackTask = [Int: (task: Task<TrackData?, Never>, start: Date)]()
+    private static var orderCache = [Int: (value: OrderDetail, start: Date, token: String?)]()
+    private static var trackCache = [Int: (value: TrackData, start: Date, token: String?)]()
+    private static let ttl: TimeInterval = 2
+
+    /// Событие по заказу (push / WebSocket): запросы, начатые раньше, устарели.
+    nonisolated static func invalidate(_ id: Int) { OrderFetchInvalidation.invalidate(id) }
+
+    static func order(_ id: Int, fresh: Bool = false) async -> OrderDetail? {
+        let token = TokenStore.access
+        let inv = OrderFetchInvalidation.since(id)
+        if !fresh {
+            if let c = orderCache[id], c.token == token, c.start >= inv, Date().timeIntervalSince(c.start) < ttl { return c.value }
+            if let t = orderTask[id], t.start >= inv { return await t.task.value }
+        }
+        let t = Task { () -> OrderDetail? in
+            let o: OrderDetail? = try? await API.shared.get("api/v1/orders/\(id)")
+            return o
+        }
+        let start = Date()
+        orderTask[id] = (t, start)
+        let r = await t.value
+        if let cur = orderTask[id], cur.task == t {
+            orderTask[id] = nil
+            if let r { orderCache[id] = (r, start, token) }
+        }
+        return r
+    }
+
+    static func track(_ id: Int, fresh: Bool = false) async -> TrackData? {
+        let token = TokenStore.access
+        let inv = OrderFetchInvalidation.since(id)
+        if !fresh {
+            if let c = trackCache[id], c.token == token, c.start >= inv, Date().timeIntervalSince(c.start) < ttl { return c.value }
+            if let t = trackTask[id], t.start >= inv { return await t.task.value }
+        }
+        let t = Task { () -> TrackData? in
+            let d: TrackData? = try? await API.shared.get("api/v1/orders/\(id)/track")
+            return d
+        }
+        let start = Date()
+        trackTask[id] = (t, start)
+        let r = await t.value
+        if let cur = trackTask[id], cur.task == t {
+            trackTask[id] = nil
+            if let r { trackCache[id] = (r, start, token) }
+        }
+        return r
+    }
+}
+
 enum OrderWidgetBridge {
+    /// Круг Ц: есть ли у человека виджеты Yumurta (any) и виджет баллов (bonus), и активная Live Activity.
+    /// Ошибка WidgetKit — считаем, что виджеты есть (лучше лишний запрос, чем устаревший виджет).
+    private static func widgetPresence() async -> (any: Bool, bonus: Bool) {
+        #if canImport(WidgetKit)
+        return await withCheckedContinuation { (cont: CheckedContinuation<(any: Bool, bonus: Bool), Never>) in
+            WidgetCenter.shared.getCurrentConfigurations { result in
+                switch result {
+                case .success(let list):
+                    cont.resume(returning: (!list.isEmpty, list.contains { $0.kind.hasSuffix("bonuses") }))
+                case .failure:
+                    cont.resume(returning: (true, true))
+                }
+            }
+        }
+        #else
+        return (false, false)
+        #endif
+    }
+
+    private static func hasLiveActivity() -> Bool {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.1, *) { return !Activity<OrderActivityAttributes>.activities.isEmpty }
+        #endif
+        return false
+    }
+
     private static var lastBonusFetch: Date?
     private static let bonusLock = NSLock()
     private static var bonusInFlight = false
@@ -87,12 +198,16 @@ enum OrderWidgetBridge {
         if let t = lastActiveSync, Date().timeIntervalSince(t) < 60 { return }
         lastActiveSync = Date()
         OrderLiveActivity.refreshAll()
+        // Круг Ц: ни виджетов, ни Live Activity — снимок никто не покажет, запросы не шлём (как Android WidgetSync.refreshIfNeeded).
+        let presence = await widgetPresence()
+        let live = hasLiveActivity()
+        guard presence.any || live else { return }
         let epoch = Session.shared.accountEpoch   // Круг У: после await проверяем, что аккаунт не сменился
         if let first = await OrdersFirstPageShared.load() {
             guard Session.shared.isLoggedIn, Session.shared.accountEpoch == epoch else { return }
             update(orders: first.items.filter { $0.isAppointment != true })
         }
-        await refreshBonuses()
+        if presence.bonus { await refreshBonuses() }
     }
 
     /// Фоновый push о заказе (order_status / order_changed с content-available): снимок
@@ -102,6 +217,9 @@ enum OrderWidgetBridge {
     /// заказ завершён — он больше не «активный», и блок виджета снимается.
     static func refreshFromPush() async {
         guard Session.shared.isLoggedIn else { return }
+        // Круг Ц: нет виджетов — снимок никому не нужен (Live Activity его не читает), GET /orders не шлём.
+        let presence = await widgetPresence()
+        guard presence.any else { return }
         let epoch = Session.shared.accountEpoch
         guard let first = await OrdersFirstPageShared.load(fresh: true) else { return }
         // Пока шёл запрос, человек мог выйти или войти другим аккаунтом (accountEpoch растёт

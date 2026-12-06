@@ -114,7 +114,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if Self.isForeign(info) { completionHandler([]); return }
         // Волна 4313: открытые деталь заказа / чат по нему перечитываются сразу,
         // а не ждут своего опроса.
-        if let id = Self.buyerOrderId(info) { NotificationCenter.default.post(name: .ymOrderPushed, object: id) }
+        if let id = Self.buyerOrderId(info) {
+            OrderFetchInvalidation.invalidate(id)   // Круг Ц: кэш общего слоя до этого события устарел
+            NotificationCenter.default.post(name: .ymOrderPushed, object: id)
+        }
         // А79: открытые карточка и список посылок перечитываются сразу.
         if let id = Self.parcelId(info) { NotificationCenter.default.post(name: .ymParcelPushed, object: id) }
         // А97: решение по заявке курьера — открытый экран «Стать курьером» и профиль перечитают /pool/me.
@@ -215,15 +218,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         // order_status / order_changed с content-available: обновляем Live Activity заказа.
         if let id = OrderLiveActivity.orderId(fromPush: userInfo), !Self.isForeign(userInfo) {
+            OrderFetchInvalidation.invalidate(id)   // Круг Ц
             // Система даёт ~30 с: refresh (2 GET с повторами) может не уложиться — гонка с таймером 25 с.
             let once = FetchCompletionOnce(completionHandler)
             Task {
                 await withTaskGroup(of: UIBackgroundFetchResult.self) { group in
                     group.addTask {
                         // Вместе с Live Activity — снимок виджета «Активный заказ» (как Android по push).
-                        async let live: Void = OrderLiveActivity.refresh(orderId: id)
+                        // Круг Ц: сервер принял push-токен активности и сам шлёт ей состояние (LiveActivityPush) —
+                        // заказ и трек ради неё не перечитываем; остаётся снимок виджета.
+                        let serverDrives = OrderLiveActivity.serverDrives(orderId: id)
                         async let widget: Void = OrderWidgetBridge.refreshFromPush()
-                        _ = await (live, widget)
+                        if !serverDrives { await OrderLiveActivity.refresh(orderId: id) }
+                        await widget
                         return .newData
                     }
                     group.addTask {
@@ -290,7 +297,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 }
             }
             // Открытые деталь / чат этого заказа перечитываются сразу.
-            if let id = Self.buyerOrderId(userInfo) { NotificationCenter.default.post(name: .ymOrderPushed, object: id) }
+            if let id = Self.buyerOrderId(userInfo) {
+                OrderFetchInvalidation.invalidate(id)
+                NotificationCenter.default.post(name: .ymOrderPushed, object: id)
+            }
             if let id = Self.parcelId(userInfo) { NotificationCenter.default.post(name: .ymParcelPushed, object: id) }
             if (userInfo["type"] as? String) == "support" { NotificationCenter.default.post(name: .ymSupportPushed, object: Self.ticketId(userInfo)) }
             if (userInfo["type"] as? String) == "gift" { NotificationCenter.default.post(name: .ymGiftPushed, object: Self.intValue(userInfo["gift_id"])) }

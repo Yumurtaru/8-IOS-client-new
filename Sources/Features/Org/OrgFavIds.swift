@@ -45,3 +45,38 @@ final class OrgFavIds {
         if on { ids.insert(id) } else { ids.remove(id) }
     }
 }
+
+/// Круг Ц: Главная и Поиск при каждом показе перечитывали избранное и «Популярное». Теперь — не чаще
+/// раза в 60 с, если не менялись аккаунт, избранные заведения (OrgFavIds.version) и товары (productVersion).
+@MainActor
+enum FavReloadGate {
+    private static let interval: TimeInterval = 60
+    private static var last: [String: (at: Date, key: String)] = [:]
+    private static var productVersion = 0
+    private static var pending: [String: String] = [:]
+
+    /// Успешный тап по ♥ у товара (из любого экрана) — следующий показ перечитает избранное.
+    static func productChanged() { productVersion += 1 }
+
+    /// true — надо идти в сеть (и время запроса запоминается).
+    static func shouldLoadFavs(screen: String) -> Bool {
+        let key = "\(Session.shared.accountEpoch)|\(Session.shared.isLoggedIn)|\(OrgFavIds.shared.version)|\(productVersion)"
+        if let l = last[screen], l.key == key, Date().timeIntervalSince(l.at) < interval { return false }
+        pending[screen] = key
+        return true
+    }
+
+    /// Вызывать после УСПЕШНОГО запроса: только тогда время запоминается (без сети следующий показ повторит).
+    static func markLoaded(screen: String) {
+        guard let key = pending[screen] else { return }
+        last[screen] = (Date(), key)
+    }
+
+    static func shouldLoadPopular(city: Int?) -> Bool {
+        let screen = "popular"
+        let key = "\(city ?? 0)"
+        if let l = last[screen], l.key == key, Date().timeIntervalSince(l.at) < interval { return false }
+        pending[screen] = key
+        return true
+    }
+}

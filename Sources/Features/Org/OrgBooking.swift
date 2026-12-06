@@ -199,6 +199,9 @@ enum OrgServicesFeed {
 
     static func fetch(slug: String, maxAge: TimeInterval = 30) async throws -> ServicesResponse {
         if let c = cache[slug], Date().timeIntervalSince(c.at) < maxAge { return c.value }
+        // Круг Ц: устаревшие ответы не копим (TTL как у чтения) и держим не больше 8.
+        let now = Date()
+        cache = cache.filter { now.timeIntervalSince($0.value.at) < maxAge }
         if let t = inflight[slug] { return try await t.value }
         let t: Task<ServicesResponse, Error> = Task {
             try await API.shared.get("api/v1/shops/\(slug)/services")
@@ -208,6 +211,9 @@ enum OrgServicesFeed {
             let r = try await t.value
             inflight[slug] = nil
             cache[slug] = (Date(), r)
+            if cache.count > 8, let oldest = cache.min(by: { $0.value.at < $1.value.at })?.key {
+                cache[oldest] = nil
+            }
             return r
         } catch {
             inflight[slug] = nil

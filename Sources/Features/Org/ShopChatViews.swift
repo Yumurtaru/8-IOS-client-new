@@ -286,7 +286,7 @@ final class ShopChatRoomModel: ObservableObject {
     @Published var toast: String?
     /// Круг Ф: черновик хранится на диске по thread_id (и по пользователю) сутки.
     @Published var input = "" {
-        didSet { OrderChatDraft.save(thread: draftKey, input) }
+        didSet { OrderChatDraft.save(thread: draftKey, input); pace.activity() }
     }
     private var draftKey: String { "shop-\(threadId)" }
     @Published var blockBusy = false
@@ -294,6 +294,8 @@ final class ShopChatRoomModel: ObservableObject {
 
     private var started = false
     private var polling = false
+    /// Круг Ц: ритм опроса (см. ChatPollPace).
+    private var pace = ChatPollPace()
     private var pollAgain = false
     private var readBusy = false
     private var pumping = false
@@ -366,6 +368,16 @@ final class ShopChatRoomModel: ObservableObject {
         await start()
     }
 
+    func noteActivity() { pace.activity() }
+
+    /// Круг Ц: ждём до следующего планового опроса; ритм пересматривается каждую секунду (ввод/push сокращают паузу).
+    func waitNextPoll() async {
+        let began = Date()
+        while !Task.isCancelled, Date().timeIntervalSince(began) < pace.delay {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
     /// Новые сообщения (after_id). Пока есть мои непрочитанные — перечитываем последнюю страницу, чтобы обновить «прочитано».
     func poll(requeue: Bool = true) async {
         // Push/событие пришло во время идущего опроса — после него опрашиваем ещё раз.
@@ -385,6 +397,7 @@ final class ShopChatRoomModel: ObservableObject {
     }
 
     private func pollOnceBody() async {
+        let topBefore = messages.last?.id
         do {
             var after = syncedUpTo
             var rounds = 0
@@ -412,8 +425,10 @@ final class ShopChatRoomModel: ObservableObject {
                 }
             }
             await markReadIfNeeded()
+            if messages.last?.id != topBefore { pace.activity() } else { pace.succeeded() }
         } catch {
-            // Опрос тихий: сеть вернётся — подхватим.
+            // Опрос тихий: сеть вернётся — подхватим. Круг Ц: на ошибке пауза растёт (до 60 с).
+            pace.failed()
         }
     }
 
@@ -635,14 +650,15 @@ struct ShopChatRoomView: View {
         .task(id: "\(scenePhase == .active)|\(session.isLoggedIn)") {
             guard scenePhase == .active, session.isLoggedIn else { return }
             await vm.start()
+            vm.noteActivity()   // Круг Ц: возврат на экран/в приложение — снова 5 с
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await vm.waitNextPoll()
                 if Task.isCancelled { break }
                 await vm.poll(requeue: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .ymShopChatPushed)) { n in
-            if (n.object as? Int) == vm.threadId { Task { await vm.poll() } }
+            if (n.object as? Int) == vm.threadId { vm.noteActivity(); Task { await vm.poll() } }
         }
         .navigationDestination(isPresented: $showShop) {
             if let slug = vm.thread?.shopSlug, !slug.isEmpty { OrgView(shopSlug: slug) }

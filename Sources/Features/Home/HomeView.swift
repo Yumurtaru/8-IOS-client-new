@@ -997,6 +997,7 @@ struct HomeView: View {
                 do {
                     if on { try await API.shared.postVoid("api/v1/product-favorites/\(id)") }
                     else  { try await API.shared.deleteVoid("api/v1/product-favorites/\(id)") }
+                    await FavReloadGate.productChanged()   // Круг Ц
                 } catch {
                     await MainActor.run {
                         if on { favPopular.remove(id) } else { favPopular.insert(id) }
@@ -1012,6 +1013,8 @@ struct HomeView: View {
     /// не остаются). Сбой — прежние отметки не трогаем.
     private func loadFavs() async {
         guard session.isLoggedIn else { favShops = []; favPopular = []; return }
+        // Круг Ц: не чаще раза в 60 с, если избранное не менялось.
+        guard await FavReloadGate.shouldLoadFavs(screen: "home") else { return }
         // Для id с запросом «в пути» оставляем локальную отметку — ответ
         // сервера мог быть снят до этого нажатия.
         // Версия набора избранных заведений — до запроса (перф №7).
@@ -1020,6 +1023,7 @@ struct HomeView: View {
         async let idsReq: [Int]? = try? await API.shared.list("api/v1/product-favorites/ids")
         async let favsReq: [Shop]? = try? await API.shared.list("api/v1/favorites")
         let (idsRes, favsRes) = await (idsReq, favsReq)
+        if idsRes != nil || favsRes != nil { await FavReloadGate.markLoaded(screen: "home") }
         if let ids = idsRes {
             var next = Set(ids)
             for b in favBusyProducts { if favPopular.contains(b) { next.insert(b) } else { next.remove(b) } }

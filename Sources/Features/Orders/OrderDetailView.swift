@@ -124,15 +124,19 @@ final class OrderDetailViewModel: ObservableObject {
     }
 
     /// Перезагрузка после действия (отмена меняет статус → перерисовать таймлайн/кнопки).
-    func reload() async {
+    /// coalesce: true (push, WebSocket, возврат в приложение) — Круг Ц: идущий или свежий (< 2 с) запрос этого
+    /// заказа общего слоя OrderFetchHub переиспользуется; по умолчанию (после действий) — всегда свежий GET.
+    func reload(coalesce: Bool = false) async {
         // Поколение: поздний ответ опроса, начатого ДО действия (отмена и т. п.),
         // не должен затирать свежий заказ старым статусом.
         orderGen &+= 1
-        if let o: OrderDetail = try? await API.shared.get("api/v1/orders/\(id)") { order = o; orderGen &+= 1 }
-        if let t: TrackData   = try? await API.shared.get("api/v1/orders/\(id)/track") {
+        if let o: OrderDetail = await OrderFetchHub.order(id, fresh: !coalesce) { order = o; orderGen &+= 1 }
+        if let t: TrackData   = await OrderFetchHub.track(id, fresh: !coalesce) {
             track = t; trackOkAt = Date(); updateTrackStale()
         }
     }
+    /// Круг Ц: шторка чата этого заказа открыта поверх карточки — опрос и сокет не запускаем.
+    var trackingSuspended = false
     private var orderGen = 0
 
     // MARK: Действия
@@ -276,7 +280,7 @@ final class OrderDetailViewModel: ObservableObject {
 
     /// Живой опрос трекинга (8с) — только пока заказ активен (в пути / готовится).
     func startTrackingIfActive() {
-        guard OrderFlow.isActive(order?.status ?? track?.status) else { return }
+        guard OrderFlow.isActive(order?.status ?? track?.status), !trackingSuspended else { return }
         startRealtime()
         pollTimer?.invalidate()
         pollTick = 0
@@ -336,11 +340,12 @@ final class OrderDetailViewModel: ObservableObject {
             }, onEvent: {
                 guard let self else { return }
                 // Несколько событий подряд — одно перечитывание.
+                OrderFetchInvalidation.invalidate(self.id)   // Круг Ц: событие WebSocket — кэш до него устарел
                 self.rtEventTask?.cancel()
                 self.rtEventTask = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 300_000_000)
                     if Task.isCancelled { return }
-                    await self?.reload()
+                    await self?.reload(coalesce: true)   // Круг Ц: событие + push одного изменения — один GET
                 }
             })
             // watch закончился сам (выход из аккаунта и т.п.): освобождаем место — следующий
@@ -713,13 +718,19 @@ struct OrderDetailView: View {
             guard phase == .active, visible, vm.order != nil else { return }
             // Пока шёл reload, экран могли закрыть — без проверки опрос
             // перезапускался после onDisappear и тикал вхолостую.
-            Task { await vm.reload(); if visible { vm.startTrackingIfActive() } }
+            Task { await vm.reload(coalesce: true); if visible { vm.startTrackingIfActive() } }
         }
         // Повторный push об ЭТОМ заказе, пока экран открыт: раньше новый статус
         // или состав появлялись только с опросом (заказ — раз в 24 с).
         .onReceive(NotificationCenter.default.publisher(for: .ymOrderPushed)) { n in
             guard (n.object as? Int) == id, visible, vm.order != nil else { return }
-            Task { await vm.reload(); if visible { vm.startTrackingIfActive() } }
+            Task { await vm.reload(coalesce: true); if visible { vm.startTrackingIfActive() } }   // Круг Ц: общий слой — один GET на push, WebSocket и Live Activity
+        }
+        // Круг Ц: шторка чата ЭТОГО заказа поверх карточки (RootTabView, coord.chatOrderId) — onDisappear не
+        // срабатывает, и карточка продолжала опрос (трек 8 с) и держала второй WebSocket рядом с чатом.
+        // Открылась — пауза; закрылась — перечитываем и возобновляем, если экран виден.
+        .onReceive(NavCoordinator.shared.$chatOrderId) { cid in
+            chatCovered(cid == id)
         }
         .onReceive(NotificationCenter.default.publisher(for: .ymOrderRepeatAsked)) { n in
             guard (n.object as? Int) == id, visible, vm.order != nil, OrderRepeatIntent.take(id) else { return }
@@ -743,6 +754,15 @@ struct OrderDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Экран заказа виден (для перечитывания при возврате из фона).
     @State private var visible = false
+
+    /// Круг Ц: шторка чата этого заказа открылась (covered) или закрылась.
+    private func chatCovered(_ covered: Bool) {
+        if covered { vm.trackingSuspended = true; vm.pauseTracking(); return }
+        guard vm.trackingSuspended else { return }
+        vm.trackingSuspended = false
+        guard visible, vm.order != nil else { return }
+        Task { await vm.reload(coalesce: true); if visible { vm.startTrackingIfActive() } }
+    }
     /// Круг Х: последний объявленный статус (первую загрузку не объявляем).
     @State private var announcedStatus: String?
     @State private var reviewRating = 5

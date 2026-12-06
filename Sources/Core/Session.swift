@@ -134,6 +134,7 @@ final class Session: ObservableObject {
         if clearLocalData { sessionExpired = false }
         let wasLoggedIn = token != nil
         if clearLocalData { PendingOrderPush.clear() }
+        Task { @MainActor in CartV2Menu.clear() }   // Круг Ц: меню заведений прежнего аккаунта — из памяти
         OfflineCache.shared.clearAll()   // списки и профиль прежнего аккаунта не должны пережить выход
         accountEpoch += 1
         token = nil

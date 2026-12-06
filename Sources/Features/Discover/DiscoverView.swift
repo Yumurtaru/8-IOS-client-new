@@ -946,11 +946,15 @@ private struct SearchSection: View {
 
     /// «Популярное» при пустом поле: q не передаём — сервер отдаёт только списки запросов.
     private func loadPopular() async {
+        // Круг Ц: то же для города — не чаще раза в 60 с (если список уже есть).
+        let gateOk = await FavReloadGate.shouldLoadPopular(city: session.cityId)
+        if !serverPopular.isEmpty, !gateOk { return }
         var params: [String: String] = [:]
         if let cid = session.cityId { params["city_id"] = String(cid) }
         guard let r: SearchSuggestReply = try? await API.shared.get("api/v1/search/suggest", query: params) else { return }
         if Task.isCancelled { return }
         serverPopular = r.popular
+        await FavReloadGate.markLoaded(screen: "popular")
     }
 
     private func recordHistory() {
@@ -977,11 +981,14 @@ private struct SearchSection: View {
     private func loadFavIds() async {
         // Гость: сердечки прошлого аккаунта не показываем.
         guard session.isLoggedIn else { favProducts = []; favShops = []; return }
+        // Круг Ц: не чаще раза в 60 с, если избранное не менялось.
+        guard await FavReloadGate.shouldLoadFavs(screen: "discover") else { return }
         let favVer = await MainActor.run { OrgFavIds.shared.version }   // перф №7: до запроса
         // Два независимых запроса — параллельно.
         async let idsReq: [Int]? = try? await API.shared.list("api/v1/product-favorites/ids")
         async let favsReq: [Shop]? = try? await API.shared.list("api/v1/favorites")
         let (idsRes, favsRes) = await (idsReq, favsReq)
+        if idsRes != nil || favsRes != nil { await FavReloadGate.markLoaded(screen: "discover") }
         if let ids = idsRes {
             favProducts = Set(ids)
         }
@@ -996,6 +1003,7 @@ private struct SearchSection: View {
         do {
             if on { try await API.shared.postVoid("api/v1/product-favorites/\(id)") }
             else  { try await API.shared.deleteVoid("api/v1/product-favorites/\(id)") }
+            await FavReloadGate.productChanged()   // Круг Ц
         } catch {
             // откат при ошибке + причина словами
             await MainActor.run {
@@ -1509,6 +1517,7 @@ private struct FavoritesSection: View {
         do {
             if on { try await API.shared.postVoid("api/v1/product-favorites/\(id)") }
             else  { try await API.shared.deleteVoid("api/v1/product-favorites/\(id)") }
+            await FavReloadGate.productChanged()   // Круг Ц
         } catch {
             await MainActor.run {
                 if on { favProducts.remove(id) } else { favProducts.insert(id) }

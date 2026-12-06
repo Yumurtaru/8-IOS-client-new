@@ -349,6 +349,7 @@ struct ProductView: View {
             do {
                 if on { try await API.shared.postVoid("api/v1/product-favorites/\(id)") }
                 else  { try await API.shared.deleteVoid("api/v1/product-favorites/\(id)") }
+                await FavReloadGate.productChanged()   // Круг Ц
             } catch {
                 // Откат — программной установкой (favSyncing), как в loadFav. Раньше
                 // откат снова срабатывал в onChange(of: isFav) и слал обратный запрос:

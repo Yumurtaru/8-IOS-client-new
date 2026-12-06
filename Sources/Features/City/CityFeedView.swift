@@ -116,6 +116,8 @@ struct CityFeedView: View {
         .task(id: pollKey) { await pollNewEntries() }
         .task(id: session.accountEpoch) { await actions.loadFollowing() }
         .onAppear { bindActions() }
+        // Круг Ц: колбэки захватывают копию экрана (цикл удержания) — при уходе обнуляем.
+        .onDisappear { unbindActions() }
         .cityActions(actions)
         .navigationDestination(isPresented: Binding(
             get: { route != nil },
@@ -498,6 +500,13 @@ struct CityFeedView: View {
         actions.currentPost = { id in items.first(where: { $0.id == id }) }
     }
 
+    /// Круг Ц: разрываем цикл actions -> колбэк -> копия экрана -> actions.
+    private func unbindActions() {
+        actions.onPostSaved = nil
+        actions.onBlocked = nil
+        actions.currentPost = nil
+    }
+
     /// Новая запись попадает в ленту, только если подходит открытой вкладке и теме.
     private func fitsCurrentList(_ p: FeedPost) -> Bool {
         if mineOnly { return true }
@@ -614,6 +623,12 @@ struct CityPostScreen: View {
                     }
                 }
             }
+        }
+        // Круг Ц: разрыв цикла удержания (колбэки захватывают копию экрана).
+        .onDisappear {
+            actions.currentPost = nil
+            actions.onPostSaved = nil
+            actions.onBlocked = nil
         }
         .cityActions(actions)
         .confirmationDialog("Удалить запись?", isPresented: $askDeletePost, titleVisibility: .visible) {

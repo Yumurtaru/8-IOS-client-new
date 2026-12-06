@@ -18,6 +18,25 @@ enum CartV2Sheet: Identifiable {
 @MainActor
 enum CartV2Menu {
     private static var bySlug: [String: [Product]] = [:]
+    /// Круг Ц: порядок обращения к заведениям (последнее — в конце), чтобы держать не больше 3.
+    private static var order: [String] = []
+    private static var memoryObserver: NSObjectProtocol?
+
+    /// Круг Ц: очистка при нехватке памяти и при выходе из аккаунта; заведение из корзины остаётся (кроме выхода).
+    static func clear(keepCartShop: Bool = false) {
+        let keep = keepCartShop ? Cart.shared.shopSlug : nil
+        bySlug = bySlug.filter { $0.key == keep }
+        order = order.filter { $0 == keep }
+    }
+
+    private static func installObserverIfNeeded() {
+        guard memoryObserver == nil else { return }
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in CartV2Menu.clear(keepCartShop: true) }
+        }
+    }
 
     /// restart — загрузка меню с первой страницы: прежний список заменяется целиком (товары
     /// выключенного раздела сервер в меню не отдаёт — так они уходят и из подсказок).
@@ -32,6 +51,15 @@ enum CartV2Menu {
             if let i = pos[p.id] { cur[i] = p } else { pos[p.id] = cur.count; cur.append(p) }
         }
         bySlug[slug] = cur
+        installObserverIfNeeded()
+        order.removeAll { $0 == slug }
+        order.append(slug)
+        // Круг Ц: не больше 3 последних заведений + заведение из корзины (его не вытесняем).
+        let cartSlug = Cart.shared.shopSlug
+        while order.count > 3, let victim = order.first(where: { $0 != cartSlug }) {
+            order.removeAll { $0 == victim }
+            bySlug[victim] = nil
+        }
     }
 
     /// Недорогие товары заведения, которых нет в корзине (до 10 штук). Остановленные

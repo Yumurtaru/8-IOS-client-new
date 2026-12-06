@@ -108,18 +108,34 @@ enum OrderLiveActivity {
     /// true — сервер принял токен (или отправка выключена). false — сбой сети: токен нужно досылать.
     @discardableResult
     static func sendToken(orderId: Int, token: String) async -> Bool {
-        guard serverPushEnabled else { return true }
+        await sendTokenDetailed(orderId: orderId, token: token).done
+    }
+
+    /// done — повтор не нужен; accepted — сервер реально принял токен (Круг Ц: тогда он сам шлёт обновления активности).
+    static func sendTokenDetailed(orderId: Int, token: String) async -> (done: Bool, accepted: Bool) {
+        guard serverPushEnabled else { return (true, false) }
         do {
             try await API.shared.postVoid(tokenPath, body: TokenBody(orderId: orderId, token: token))
-            return true
+            return (true, true)
         } catch {
             // Явный отказ сервера (404, 422…) — повтор не поможет, не досылаем. Нет ответа (сеть, таймаут, 5xx) — досылаем.
             if let e = error as? APIError {
-                if let c = e.rejectStatus, c < 500 { return true }
-                if case .http(let c) = e, c < 500 { return true }
+                if let c = e.rejectStatus, c < 500 { return (true, false) }
+                if case .http(let c) = e, c < 500 { return (true, false) }
             }
-            return false
+            return (false, false)
         }
+    }
+
+    /// Круг Ц: сервер принял push-токен этой активности — состояние (шаг, текст, ETA, курьер) он присылает
+    /// сам через APNs liveactivity; фоновому push перечитывать заказ ради активности не нужно.
+    static func serverDrives(orderId: Int) -> Bool {
+        guard serverPushEnabled, #available(iOS 16.1, *) else { return false }
+        #if canImport(ActivityKit)
+        return OrderActivityController.isServerDriven(orderId)
+        #else
+        return false
+        #endif
     }
 }
 
@@ -180,6 +196,7 @@ enum OrderActivityController {
         lock.lock()
         defer { lock.unlock() }
         if refreshing.contains(orderId) {
+            // Круг Ц: второй проход склеится с запросом экрана заказа через OrderFetchHub (после invalidate).
             if !throttle { refreshAgain.insert(orderId) }
             return false
         }
@@ -199,24 +216,26 @@ enum OrderActivityController {
     }
 
     /// Пуш-обновления (throttle: false) идут всегда, кроме случая «этот заказ уже обновляется».
-    static func refresh(orderId: Int, throttle: Bool = false) async {
+    static func refresh(orderId: Int, throttle: Bool = false, fresh: Bool = false) async {
         guard find(orderId) != nil, claimRefresh(orderId, throttle: throttle) else { return }
-        await refreshClaimed(orderId)
-        // Пуш о смене статуса мог прийти, когда GET текущего прохода уже ушёл, — ещё один проход.
-        if releaseRefresh(orderId), !Task.isCancelled { await refresh(orderId: orderId, throttle: false) }
+        await refreshClaimed(orderId, fresh: fresh)
+        // Пуш о смене статуса мог прийти, когда GET текущего прохода уже ушёл, — ещё один проход
+        // (Круг Ц: fresh — мимо кэша общего слоя, иначе получили бы тот же устаревший ответ).
+        if releaseRefresh(orderId), !Task.isCancelled { await refresh(orderId: orderId, throttle: false, fresh: true) }
     }
 
-    private static func refreshClaimed(_ orderId: Int) async {
+    private static func refreshClaimed(_ orderId: Int, fresh: Bool) async {
         guard let activity = find(orderId) else { return }
         observeToken(activity)
         await flushPendingToken(orderId)
-        guard let o: OrderDetail = try? await API.shared.get("api/v1/orders/\(orderId)") else { return }
+        // Круг Ц: заказ и трек — через общий слой: ответ экрана заказа / push / WebSocket (моложе 2 с) берём готовым.
+        guard let o: OrderDetail = await OrderFetchHub.order(orderId, fresh: fresh) else { return }
         let isPickup = activity.attributes.isPickup
         let step = OrderLiveActivity.step(for: o.status)
         var eta: Int?
         var courier: String?
         if step != .done && step != .cancelled {
-            let t: TrackData? = try? await API.shared.get("api/v1/orders/\(orderId)/track")
+            let t: TrackData? = await OrderFetchHub.track(orderId, fresh: fresh)
             eta = t?.etaMinutes
             let name = t?.courier?.name?.trimmingCharacters(in: .whitespaces) ?? ""
             courier = name.isEmpty ? nil : name
@@ -302,15 +321,24 @@ enum OrderActivityController {
 
     /// Отправка токена: при сбое запоминаем пару и досылаем при следующем обновлении активности.
     private static func deliverToken(orderId: Int, hex: String) async {
-        let ok = await OrderLiveActivity.sendToken(orderId: orderId, token: hex)
-        recordTokenResult(orderId: orderId, hex: hex, ok: ok)
+        let r = await OrderLiveActivity.sendTokenDetailed(orderId: orderId, token: hex)
+        recordTokenResult(orderId: orderId, hex: hex, ok: r.done, accepted: r.accepted)
     }
 
     /// Синхронно (NSLock нельзя держать в async-контексте).
-    private static func recordTokenResult(orderId: Int, hex: String, ok: Bool) {
+    private static func recordTokenResult(orderId: Int, hex: String, ok: Bool, accepted: Bool) {
         lock.lock()
         defer { lock.unlock() }
         if ok { if pendingTokens[orderId] == hex { pendingTokens[orderId] = nil } } else { pendingTokens[orderId] = hex }
+        if accepted { serverDriven.insert(orderId) }
+    }
+
+    /// Круг Ц: заказ, чей push-токен активности принят сервером (под lock).
+    private static var serverDriven = Set<Int>()
+    static func isServerDriven(_ orderId: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return serverDriven.contains(orderId) && find(orderId) != nil
     }
 
     private static func pendingToken(_ orderId: Int) -> String? {
