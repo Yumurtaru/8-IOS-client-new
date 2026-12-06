@@ -284,7 +284,11 @@ final class ShopChatRoomModel: ObservableObject {
     @Published var hasMore = false
     @Published var loadingOlder = false
     @Published var toast: String?
-    @Published var input = ""
+    /// Круг Ф: черновик хранится на диске по thread_id (и по пользователю) сутки.
+    @Published var input = "" {
+        didSet { OrderChatDraft.save(thread: draftKey, input) }
+    }
+    private var draftKey: String { "shop-\(threadId)" }
     @Published var blockBusy = false
     @Published private(set) var scrollTick = 0
 
@@ -300,6 +304,15 @@ final class ShopChatRoomModel: ObservableObject {
     init(threadId: Int, initial: ShopThread?) {
         self.threadId = threadId
         self.thread = initial
+        self.input = OrderChatDraft.load(thread: "shop-\(threadId)")
+    }
+
+    /// Круг Ф: при выходе недоставленные сообщения возвращаются в черновик (чтобы не потерять текст).
+    func stashDraft() {
+        let undelivered = pending.filter { $0.failed }.map { $0.text }
+        let back = undelivered.joined(separator: "\n")
+        // Круг Ф: пишем всегда, чтобы на диске не оставался устаревший текст.
+        OrderChatDraft.save(thread: draftKey, back.isEmpty ? input : (input.isEmpty ? back : back + "\n" + input))
     }
 
     var canWrite: Bool { thread?.canWrite ?? true }
@@ -600,6 +613,7 @@ struct ShopChatRoomView: View {
         .onAppear { ShopChatLive.openThreadId = vm.threadId }
         .onDisappear {
             if ShopChatLive.openThreadId == vm.threadId { ShopChatLive.openThreadId = nil }
+            vm.stashDraft()
             Task { await ShopChatFeature.shared.refreshUnread() }
         }
         .task(id: "\(scenePhase == .active)|\(session.isLoggedIn)") {

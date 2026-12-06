@@ -553,9 +553,16 @@ enum CityMapText {
     }
 
     /// «Отключение: вода · до 5 дек, 14:30».
-    static func outageLine(kind: String, to: String?) -> String {
-        let base = "Отключение: \(outageKind(kind))"
+    /// Круг Ф: начало в будущем — «Плановое отключение: вода · с … до …».
+    static func outageLine(kind: String, from: String? = nil, to: String?) -> String {
         let t = dateTime(to)
+        if let fd = CityJSON.date(from), fd > Date() {
+            let f = dateTime(from)
+            let base = "Плановое отключение: \(outageKind(kind)) · с \(f)"
+            if t.isEmpty { return base }
+            return "\(base) до \(t)"
+        }
+        let base = "Отключение: \(outageKind(kind))"
         if t.isEmpty { return base }
         return "\(base) · до \(t)"
     }

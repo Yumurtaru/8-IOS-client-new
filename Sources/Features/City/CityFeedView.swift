@@ -20,9 +20,9 @@ struct CityFeedView: View {
     @State private var tab = "all"
     @State private var topic = ""
     @State private var gen = 0
-    @State private var openPostId: Int?
-    /// Круг Т: экран «Заблокированные авторы» (меню «⋯»).
-    @State private var showBlocked = false
+    /// Круг Ф: один маршрут на экран (пост или «Заблокированные авторы») — один navigationDestination.
+    private enum FeedRoute: Hashable { case post(Int), blocked }
+    @State private var route: FeedRoute?
     @State private var deleteTarget: FeedPost?
     /// Ключ и время последней успешной загрузки: «Назад» с экрана поста не должен сбрасывать ленту.
     @State private var loadedKey = ""
@@ -94,7 +94,7 @@ struct CityFeedView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 if !disabled && !mineOnly && session.isLoggedIn {
                     Menu {
-                        Button { showBlocked = true } label: { Label("Заблокированные авторы", systemImage: "nosign") }
+                        Button { route = .blocked } label: { Label("Заблокированные авторы", systemImage: "nosign") }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -118,18 +118,10 @@ struct CityFeedView: View {
         .onAppear { bindActions() }
         .cityActions(actions)
         .navigationDestination(isPresented: Binding(
-            get: { openPostId != nil },
-            set: { if !$0 { openPostId = nil } }
+            get: { route != nil },
+            set: { if !$0 { route = nil } }
         )) {
-            if let id = openPostId {
-                CityPostScreen(postId: id, initial: items.first(where: { $0.id == id }),
-                               onUpdate: { replace($0) },
-                               onDeleted: { removePost($0) },
-                               onBlocked: { removeAuthor($0) })
-            }
-        }
-        .navigationDestination(isPresented: $showBlocked) {
-            CityBlockedView(onUnblocked: { Task { await load(reset: true) } })
+            routeDestination
         }
         .confirmationDialog("Удалить запись?",
                             isPresented: Binding(get: { deleteTarget != nil },
@@ -137,6 +129,20 @@ struct CityFeedView: View {
                             titleVisibility: .visible, presenting: deleteTarget) { p in
             Button("Удалить", role: .destructive) { confirmDelete(p) }
             Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private var routeDestination: some View {
+        switch route {
+        case .post(let id):
+            CityPostScreen(postId: id, initial: items.first(where: { $0.id == id }),
+                           onUpdate: { replace($0) },
+                           onDeleted: { removePost($0) },
+                           onBlocked: { removeAuthor($0) })
+        case .blocked:
+            CityBlockedView(onUnblocked: { Task { await load(reset: true) } })
+        case nil:
+            EmptyView()
         }
     }
 
@@ -271,7 +277,7 @@ struct CityFeedView: View {
             emptyState
         } else {
             ForEach(items) { p in
-                CityPostCard(post: p, actions: actions, onOpen: { openPostId = p.id },
+                CityPostCard(post: p, actions: actions, onOpen: { route = .post(p.id) },
                              apply: { replace($0) }, onDelete: { deleteTarget = $0 })
                     .onAppear { if items.suffix(5).contains(where: { $0.id == p.id }) { loadMore() } }
             }
@@ -620,6 +626,9 @@ struct CityPostScreen: View {
                             titleVisibility: .visible, presenting: deleteComment) { c in
             Button("Удалить", role: .destructive) { doDeleteComment(c) }
             Button("Отмена", role: .cancel) {}
+        } message: { c in
+            // Круг Ф: у комментария с ответами они удалятся вместе с ним.
+            if c.parentId == nil && c.repliesCount > 0 { Text("Ответы тоже удалятся") }
         }
     }
 

@@ -50,13 +50,17 @@ struct CityPollView: View {
                 if showResults { resultRow(opt) } else { voteButton(opt) }
             }
             if showResults {
-                Text(votesText).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                Text(percentsHidden ? (poll.myVote != nil ? "Голос учтён" : "Итоги скрыты") : votesText).font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
         }
     }
 
+    /// Круг Ф: проголосовали, а итоги ещё скрыты (локальный ответ до сервера) — без процентов.
+    private var percentsHidden: Bool { !poll.resultsVisible && (poll.myVote != nil || poll.closed) }
+
     private func resultA11y(_ opt: FeedPollOption) -> String {
         let mine = poll.myVote == opt.id ? ", ваш выбор" : ""
+        if percentsHidden { return "\(opt.text)\(mine)" }
         return "\(opt.text), \(opt.percent)%\(mine)"
     }
 
@@ -86,7 +90,7 @@ struct CityPollView: View {
 
     private func resultRow(_ opt: FeedPollOption) -> some View {
         let mine = poll.myVote == opt.id
-        let frac = CGFloat(opt.percent) / 100
+        let frac = percentsHidden ? 0 : CGFloat(opt.percent) / 100
         return HStack(spacing: 6) {
             if mine {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(YMColor.accent)
@@ -94,7 +98,9 @@ struct CityPollView: View {
             Text(opt.text).font(YMFont.body).foregroundStyle(YMColor.text)
                 .multilineTextAlignment(.leading)
             Spacer(minLength: 6)
-            Text("\(opt.percent)%").font(YMFont.subhead).foregroundStyle(YMColor.text)
+            if !percentsHidden {
+                Text("\(opt.percent)%").font(YMFont.subhead).foregroundStyle(YMColor.text)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
@@ -316,7 +322,7 @@ struct CityPostCard: View {
     // ── А5457: отключение и место на карте ──
     @ViewBuilder private var outageBanner: some View {
         if let o = post.outage {
-            banner(CityMapText.outageLine(kind: o.kind, to: o.to), YMColor.statusPending)
+            banner(CityMapText.outageLine(kind: o.kind, from: o.from, to: o.to), YMColor.statusPending)
         }
     }
 

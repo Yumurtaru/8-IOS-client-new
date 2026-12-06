@@ -152,11 +152,12 @@ private struct CityStep: View {
     @State private var citiesLoading = false
 
     // Список для отображения: только города, где есть заведения (+ поиск по ним).
-    private var shownNames: [String] {
+    // Круг Ф: города различаем по id, а не по названию (одинаковые названия).
+    private var shownCities: [City] {
         let q = query.searchKey
-        let all = cities.compactMap { $0.name }
+        let all = cities.filter { ($0.name ?? "").isEmpty == false }
         if q.isEmpty { return all }
-        return all.filter { $0.searchKey.contains(q) }
+        return all.filter { ($0.name ?? "").searchKey.contains(q) }
     }
 
     var body: some View {
@@ -231,12 +232,12 @@ private struct CityStep: View {
                             .padding(.top, 16)
                             .padding(.bottom, 4)
                     }
-                    ForEach(shownNames, id: \.self) { name in
-                        cityRow(name)
+                    ForEach(shownCities, id: \.id) { city in
+                        cityRow(city)
                     }
                     // Паритет с Android: поиск ничего не нашёл — говорим об этом,
                     // а не оставляем пустой список без слова.
-                    if !query.trimmingCharacters(in: .whitespaces).isEmpty && shownNames.isEmpty && !cities.isEmpty {
+                    if !query.trimmingCharacters(in: .whitespaces).isEmpty && shownCities.isEmpty && !cities.isEmpty {
                         Text("Город не найден. Пока Yumurta работает только в городах из списка")
                             .ymFont(14)
                             .foregroundStyle(YMColor.muted)
@@ -289,12 +290,13 @@ private struct CityStep: View {
         .task { await loadCities() }
     }
 
-    private func cityRow(_ name: String) -> some View {
-        let selected = name == selectedName
+    private func cityRow(_ city: City) -> some View {
+        let name = city.name ?? ""
+        let selected = selectedId == city.id
         return Button {
             Haptics.selection()
             selectedName = name
-            selectedId = cities.first { $0.name == name }?.id
+            selectedId = city.id
         } label: {
             HStack(spacing: YMSpace.md) {
                 Text("🏙️").ymFont(18)
@@ -328,15 +330,15 @@ private struct CityStep: View {
             return
         }
         cities = list
-        // Паритет с Android: после выхода из аккаунта онбординг повторяется —
-        // отмечаем уже выбранный город, а не первый в списке: иначе «Продолжить»
-        // молча переносил человека в другой город.
+        // Круг Ф: на iOS онбординг после выхода из аккаунта НЕ повторяется (флаг
+        // onboarded не сбрасывается; на Android — повторяется). Но если экран всё же
+        // показан с уже выбранным городом, отмечаем его, а не первый в списке.
         if selectedName.isEmpty, let cur = session.cityId,
            let mine = list.first(where: { $0.id == cur }), let nm = mine.name, !nm.isEmpty {
             selectedName = nm
             selectedId = mine.id
-        } else if let match = list.first(where: { $0.name == selectedName }) {
-            selectedId = match.id
+        } else if selectedId != nil, list.contains(where: { $0.id == selectedId }) {
+            // выбор по id сохраняется после перезагрузки списка
         } else if let first = list.first {
             selectedName = first.name ?? ""
             selectedId = first.id
@@ -347,7 +349,7 @@ private struct CityStep: View {
         // Пустое имя не пишем: иначе Главная показала бы город без названия.
         if !selectedName.isEmpty { session.cityName = selectedName }
         // id может отсутствовать (сеть недоступна) — Home тогда возьмёт первый город из /cities.
-        if let id = selectedId ?? cities.first(where: { $0.name == selectedName })?.id {
+        if let id = selectedId {
             session.cityId = id
         }
     }

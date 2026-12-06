@@ -101,7 +101,9 @@ enum OrgMenuBuilder {
     /// Товары с category_id, которого нет среди категорий (не загрузились / подраздел), — отдельные разделы
     /// по category_name; товары без раздела — в конце «Другое» (если разделов нет вовсе — «Меню»).
     /// Дубли товаров по id убираются. Один проход O(n); результат кэшируется во ViewModel.
-    static func build(products rawProducts: [Product], tree: OrgCategoryTree) -> [OrgMenuSec] {
+    /// Круг Ф: `categoriesPending` — категории ещё грузятся и ошибки не было: разделы по category_name
+    /// НЕ строим (иначе после прихода категорий меню перестраивается и лента прыгает), всё идёт одним блоком.
+    static func build(products rawProducts: [Product], tree: OrgCategoryTree, categoriesPending: Bool = false) -> [OrgMenuSec] {
         var seen = Set<Int>()
         let products = rawProducts.filter { seen.insert($0.id).inserted }
         guard !products.isEmpty else { return [] }
@@ -136,7 +138,7 @@ enum OrgMenuBuilder {
         var unknownOrder: [Int] = []
         var unknown: [Int: [Product]] = [:]
         for p in products {
-            guard let c = p.categoryId, !tree.knownIds.contains(c) else { continue }
+            guard !categoriesPending, let c = p.categoryId, !tree.knownIds.contains(c) else { continue }
             // Круг Т: без названия раздела — в общий блок «Другое» ниже (иначе несколько одинаковых вкладок «Другое»).
             guard !(p.categoryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty else { continue }
             if unknown[c] == nil { unknownOrder.append(c) }
@@ -165,7 +167,9 @@ final class OrgViewModel: ObservableObject {
     @Published var products: [Product] = [] { didSet { rebuildMenu() } }
     /// Круг Т: разделы общей ленты меню — пересчёт только при смене товаров или категорий, не в body.
     @Published private(set) var menuSections: [OrgMenuSec] = []
-    private func rebuildMenu() { menuSections = OrgMenuBuilder.build(products: products, tree: categoryTree) }
+    private func rebuildMenu() { menuSections = OrgMenuBuilder.build(products: products, tree: categoryTree, categoriesPending: categoriesPending) }
+    /// Круг Ф: категории магазина ещё не отвечали (ни успех, ни ошибка) — меню одним блоком без вкладок.
+    var categoriesPending = true { didSet { if oldValue != categoriesPending { rebuildMenu() } } }
     @Published var services: [ServiceItem] = []
     /// Где показывать блок услуг: "first" (до меню) или "last" (после).
     /// Значение присылает сервер — продавец задаёт его порядком категории,
@@ -277,6 +281,8 @@ final class OrgViewModel: ObservableObject {
                     categoryTree = OrgCategoryTree(cats)
                     productCategories = cats
                 }
+                // Круг Ф: ответ получен (или ошибка) — дальше разделы по category_name допустимы.
+                categoriesPending = false
             }
         }
         // Услуги догружаем в фоне (нужны только для фолбэк-эвристики isService).

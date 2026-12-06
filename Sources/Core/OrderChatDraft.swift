@@ -41,5 +41,25 @@ enum OrderChatDraft {
         writeAll(m)
     }
 
+    // Круг Ф: тот же механизм для переписок с заведением и по объявлению (ключ — «тип-thread_id»).
+    static func load(thread: String) -> String {
+        guard uid > 0, let e = readAll()["\(uid)-\(thread)"] else { return "" }
+        if Date().timeIntervalSince1970 - e.at > ttl { return "" }
+        return e.text
+    }
+
+    static func save(thread: String, _ text: String) {
+        guard uid > 0 else { return }
+        let now = Date().timeIntervalSince1970
+        var m = readAll().filter { now - $0.value.at <= ttl }
+        let k = "\(uid)-\(thread)"
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            m[k] = nil
+        } else {
+            m[k] = Entry(text: text, at: now)
+        }
+        writeAll(m)
+    }
+
     static func clearAll() { UserDefaults.standard.removeObject(forKey: storeKey) }
 }

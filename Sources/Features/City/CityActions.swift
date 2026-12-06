@@ -182,6 +182,8 @@ final class CityActions: ObservableObject {
                     } else {
                         var m = currentPost?(post.id) ?? post
                         m.poll = post.poll
+                        // Круг Ф: опрос закрыт, а перечитать пост не вышло — показываем закрытым.
+                        if c.code == "poll_closed" { m.poll?.closed = true }
                         apply(m)
                     }
                 } else {
@@ -200,6 +202,8 @@ final class CityActions: ObservableObject {
         var p = poll
         p.myVote = optionId
         p.totalVotes = poll.totalVotes + 1
+        // Круг Ф: итоги были скрыты — проценты не считаем (вышло бы «100 %/0 %»), ждём сервер.
+        if !poll.resultsVisible { return p }
         for i in 0..<p.options.count where p.options[i].id == optionId {
             p.options[i].votes += 1
         }

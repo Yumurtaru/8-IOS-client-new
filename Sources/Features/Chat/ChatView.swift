@@ -445,6 +445,9 @@ private final class ChatThreadViewModel: ObservableObject {
               let i = messages.firstIndex(where: { $0.stableId == stableId && $0.localState == "failed" && $0.localImage == nil }),
               let text = messages[i].message, !text.isEmpty else { return }
         messages.remove(at: i)
+        // Круг Ф: ключ повтора тот же, что у первой попытки, — его держит RetryKeys по адресу и
+        // телу запроса (30 мин, пока не было ответа сервера): дошедшее сообщение сервер вернёт
+        // прежним ответом, дубля нет. После успеха send() перечитывает ленту (fetchNew).
         _ = await send(text, keepFailedIf: { true })
     }
 

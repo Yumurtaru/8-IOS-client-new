@@ -80,9 +80,23 @@ final class NavCoordinator: ObservableObject {
     /// Удобные хелперы (читабельные точки вызова из экранов).
     func openCart() { showCart = true }
     func openLodging() { showLodging = true }
+    /// Круг Ф: ссылка на заведение, пришедшая до конца онбординга.
+    private var deferredOrg: (slug: String, from: VisitFrom)?
+    /// Вызывается, когда онбординг пройден: выполняет отложенную ссылку (если была).
+    func flushDeferredOrg() {
+        guard let d = deferredOrg else { return }
+        deferredOrg = nil
+        openOrg(slug: d.slug, from: d.from)
+    }
     /// Слаг из ссылки или push идёт в путь запроса к API — только «правильные» символы.
     func openOrg(slug: String, from: VisitFrom = VisitFrom()) {
         guard slug.range(of: "^[A-Za-z0-9_-]{1,200}$", options: .regularExpression) != nil else { return }
+        // Круг Ф: онбординг не пройден — ссылку не открываем поверх него (заведение
+        // без выбранного города), а откладываем до конца онбординга (как Android).
+        if !UserDefaults.standard.bool(forKey: AppStorageKey.onboarded) {
+            deferredOrg = (slug, from)
+            return
+        }
         // Открыты корзина или чат — сначала закрываем их: с одной вьюхи SwiftUI
         // не покажет вторую шторку, и организация из пуша не открылась бы.
         // То же с «Жильём» и профилем: ссылка или пуш при них не открывали

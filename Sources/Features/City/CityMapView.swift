@@ -831,9 +831,17 @@ struct CityMapView: View {
         .frame(width: 54, height: 54)
     }
 
+    /// Круг Ф: «Потеряшка · опубликовано 5 дек, 14:30» (даты нет — только тема).
+    private func feedCaption(_ f: CityMapFeedPoint) -> String {
+        let t = topicTitle(f.topic)
+        let d = CityMapText.dateTime(f.createdAt)
+        if d.isEmpty { return t }
+        return "\(t) · опубликовано \(d)"
+    }
+
     private func feedCard(_ f: CityMapFeedPoint) -> some View {
         cardShell {
-            Text(topicTitle(f.topic)).font(YMFont.caption).foregroundStyle(YMColor.muted)
+            Text(feedCaption(f)).font(YMFont.caption).foregroundStyle(YMColor.muted)
             if let url = API.imageURL(f.photo) {
                 CachedAsyncImage(url: url, maxPixel: 600) { phase in
                     if let img = phase.image {
@@ -854,7 +862,7 @@ struct CityMapView: View {
 
     private func outageCard(_ o: CityMapOutage) -> some View {
         cardShell {
-            Text(CityMapText.outageLine(kind: o.kind, to: o.to)).font(YMFont.caption).foregroundStyle(YMColor.muted)
+            Text(CityMapText.outageLine(kind: o.kind, from: o.from, to: o.to)).font(YMFont.caption).foregroundStyle(YMColor.muted)
             Text(o.title).font(YMFont.headline).foregroundStyle(YMColor.text).lineLimit(3)
             Button { openPost(o.postId) } label: { Text("Открыть пост") }
                 .buttonStyle(YMPrimaryButtonStyle())

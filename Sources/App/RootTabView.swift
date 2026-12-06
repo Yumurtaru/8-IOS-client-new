@@ -150,6 +150,10 @@ struct RootTabView: View {
         .onChange(of: coord.showCart) { _ in presentReferralIfPossible() }
         .onChange(of: coord.showLodging) { _ in presentReferralIfPossible() }
         .onChange(of: orgShown) { _ in presentReferralIfPossible() }
+        // Круг Ф: ссылка на заведение, пришедшая до конца онбординга, открывается после него.
+        .onChange(of: onboarded) { done in
+            if done { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { coord.flushDeferredOrg() } }
+        }
         .onChange(of: coord.profileOpen) { _ in presentReferralIfPossible() }
         .onChange(of: coord.chatOrderId) { _ in presentReferralIfPossible() }
         // ── Корзина, конфликт корзины и чат ──

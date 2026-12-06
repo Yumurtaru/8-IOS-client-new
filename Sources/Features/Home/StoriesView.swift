@@ -280,7 +280,8 @@ private struct StoriesPlayer: View {
             .padding(.horizontal, YMSpace.lg)
             .padding(.top, YMSpace.sm)
         }
-        .gesture(DragGesture().onEnded { if $0.translation.height > 100 { close() } })
+        // Круг Ф: simultaneousGesture — долгое нажатие на тап-зонах (пауза) не должно глушить свайп вниз.
+        .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 100 { close() } })
         // Круг У: VoiceOver — листание тремя пальцами (влево — вперёд, вправо — назад).
         .accessibilityScrollAction { edge in
             switch edge {

@@ -224,7 +224,11 @@ final class AdChatRoomModel: ObservableObject {
     @Published var hasMore = false
     @Published var loadingOlder = false
     @Published var toast: String?
-    @Published var input = ""
+    /// Круг Ф: черновик хранится на диске по thread_id (и по пользователю) сутки.
+    @Published var input = "" {
+        didSet { OrderChatDraft.save(thread: draftKey, input) }
+    }
+    private var draftKey: String { "ad-\(threadId)" }
     @Published var blockBusy = false
     @Published private(set) var scrollTick = 0
 
@@ -240,6 +244,15 @@ final class AdChatRoomModel: ObservableObject {
     init(threadId: Int, initial: AdThread?) {
         self.threadId = threadId
         self.thread = initial
+        self.input = OrderChatDraft.load(thread: "ad-\(threadId)")
+    }
+
+    /// Круг Ф: при выходе недоставленные сообщения возвращаются в черновик (чтобы не потерять текст).
+    func stashDraft() {
+        let undelivered = pending.filter { $0.failed }.map { $0.text }
+        let back = undelivered.joined(separator: "\n")
+        // Круг Ф: пишем всегда, чтобы на диске не оставался устаревший текст.
+        OrderChatDraft.save(thread: draftKey, back.isEmpty ? input : (input.isEmpty ? back : back + "\n" + input))
     }
 
     var canWrite: Bool { thread?.canWrite ?? true }
@@ -538,6 +551,7 @@ struct AdChatRoomView: View {
         .onAppear { AdChatLive.openThreadId = vm.threadId }
         .onDisappear {
             if AdChatLive.openThreadId == vm.threadId { AdChatLive.openThreadId = nil }
+            vm.stashDraft()
             Task { await AdChatFeature.shared.refreshUnread() }
         }
         .task(id: "\(scenePhase == .active)|\(session.isLoggedIn)") {
