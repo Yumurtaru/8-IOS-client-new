@@ -713,8 +713,9 @@ struct HomeView: View {
                                 photoURL: API.imageURL(item.photo),   // карточка 146 pt — card 600 px, не превью
                                 tone: idx,
                                 // Паритет с Android: цена в карточке подборки.
-                                priceText: Money.format(Money.dec(item.price)),
+                                priceText: UnitPrice.of(item)?.main ?? Money.format(Money.dec(item.price)),
                                 wholesaleLabel: item.wholesaleLabel,
+                                unitPriceText: UnitPrice.of(item)?.sub,
                                 isFav: favBinding(product: item.id)
                             ) {
                                 go(.product(item.id))   // → карточка товара
@@ -740,8 +741,9 @@ struct HomeView: View {
                                 photoURL: API.imageURL(item.photo),   // карточка 146 pt — card 600 px, не превью
                                 tone: idx,
                                 // Паритет с Android: цена в карточке подборки.
-                                priceText: Money.format(Money.dec(item.price)),
+                                priceText: UnitPrice.of(item)?.main ?? Money.format(Money.dec(item.price)),
                                 wholesaleLabel: item.wholesaleLabel,
+                                unitPriceText: UnitPrice.of(item)?.sub,
                                 isFav: favBinding(product: item.id)
                             ) {
                                 go(.product(item.id))   // → карточка товара

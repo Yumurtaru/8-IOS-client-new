@@ -658,9 +658,12 @@ private struct SearchSection: View {
                         .ymFont(11.5, weight: .regular)
                         .foregroundStyle(YMColor.muted).lineLimit(1)
                 }
-                Text(Money.format(Money.parse(p.price)))
+                Text(UnitPrice.of(p)?.main ?? Money.format(Money.parse(p.price)))
                     .ymFont(12, weight: .regular)
                     .foregroundStyle(YMColor.muted)
+                if let sub = UnitPrice.of(p)?.sub {
+                    Text(sub).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
+                }
                 if let w = p.wholesaleLabel {
                     Text(w).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                 }
@@ -1621,6 +1624,16 @@ private struct FavProductCard: View {
     @Binding var isFav: Bool
     var onTap: () -> Void = {}
 
+    /// Цена за 100 г / 100 мл (nil — цена как раньше).
+    private var per100: UnitPriceDisplay? { UnitPrice.of(product) }
+
+    /// Старая цена: при показе за 100 г — тоже за 100 г, иначе как раньше.
+    private var per100OldText: String? {
+        if let d = per100 { return d.old }
+        if let old = product.oldPriceAny, old > (product.price ?? 0) { return Money.format(Money.parse(old)) }
+        return nil
+    }
+
     var body: some View {
         Button(action: { Haptics.light(); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
@@ -1637,15 +1650,18 @@ private struct FavProductCard: View {
                             .foregroundStyle(YMColor.muted).lineLimit(1)
                     }
                     HStack(spacing: 8) {
-                        Text(Money.format(Money.parse(product.price)))
+                        Text(per100?.main ?? Money.format(Money.parse(product.price)))
                             .ymFont(14, weight: .heavy)
                             .foregroundStyle(YMColor.accent)
-                        if let old = product.oldPriceAny, old > (product.price ?? 0) {
-                            Text(Money.format(Money.parse(old)))
+                        if let oldText = per100OldText {
+                            Text(oldText)
                                 .ymFont(12, weight: .regular)
                                 .strikethrough()
                                 .foregroundStyle(YMColor.muted)
                         }
+                    }
+                    if let sub = per100?.sub {
+                        Text(sub).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
                     }
                     if let w = product.wholesaleLabel {
                         Text(w).ymFont(11, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
@@ -1674,7 +1690,12 @@ private struct FavProductCard: View {
     private var a11yLabel: String {
         var parts: [String] = [product.name ?? "Товар"]
         if let sn = product.shopName?.trimmingCharacters(in: .whitespaces), !sn.isEmpty { parts.append(sn) }
-        parts.append(Money.format(Money.parse(product.price)))
+        if let d = per100 {
+            parts.append(d.main)
+            if let sub = d.sub { parts.append(sub) }
+        } else {
+            parts.append(Money.format(Money.parse(product.price)))
+        }
         return parts.joined(separator: ", ")
     }
 }

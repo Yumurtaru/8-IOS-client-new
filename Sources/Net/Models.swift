@@ -600,6 +600,10 @@ struct Product: Codable, Identifiable, Hashable {
     @LenientFlag var hasRequiredModifiers: Bool?
     /// Круг Т: название раздела (`category_name`, меню магазина) — подпись раздела, чей category_id не загрузился. Нет — nil.
     @LenientText var categoryName: String?
+    /// Цена за 100 г / 100 мл (только показ; корзина и расчёт — за единицу). Нет ключа / null — nil, цена как раньше.
+    @LenientDecimal var pricePer100: Decimal?
+    @LenientDecimal var priceOldPer100: Decimal?
+    var per100Label: String?
 }
 struct ComboItem: Codable {
     let name: String?; @LenientInt var qty: Int?; @LenientDecimal var price: Decimal?; let photo: String?; var imageThumb: String?
@@ -643,6 +647,10 @@ struct ProductDetail: Codable, Identifiable {
     @LenientText var type: String?
     /// Круг Т: остаток позиции со счётчиком (`qty_left`, у остальных ключа нет). nil — без ограничения.
     @LenientInt var qtyLeft: Int?
+    /// Цена за 100 г / 100 мл (только показ; корзина и расчёт — за единицу). Нет ключа / null — nil, цена как раньше.
+    @LenientDecimal var pricePer100: Decimal?
+    @LenientDecimal var priceOldPer100: Decimal?
+    var per100Label: String?
 }
 struct ModifierGroup: Codable, Identifiable {
     let id: Int; let name: String?; let type: String?; @LenientBool var isRequired: Bool?
@@ -1553,6 +1561,10 @@ struct CatalogItem: Codable, Hashable {
     /// O1: оптовые ступени и единица для метки «от 25 кг — 37 ₽» (нет поля — метки нет).
     @LossyList var priceTiers: [PriceTier]?
     let unit: String?
+    /// Цена за 100 г / 100 мл (только показ). Нет ключа / null — nil, цена как раньше.
+    @LenientDecimal var pricePer100: Decimal?
+    @LenientDecimal var priceOldPer100: Decimal?
+    var per100Label: String?
     var uid: String { "\(type ?? "p")-\(id)" }
 }
 

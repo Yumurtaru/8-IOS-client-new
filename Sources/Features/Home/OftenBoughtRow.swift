@@ -63,8 +63,11 @@ struct OftenBoughtRow: View {
                     if let tag = item.category ?? item.shopName, !tag.isEmpty {
                         Text(tag).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary).lineLimit(1)
                     }
-                    Text(Money.format(Money.dec(item.price)))
+                    Text(UnitPrice.of(item)?.main ?? Money.format(Money.dec(item.price)))
                         .ymText(YMText.cardPrice).foregroundStyle(YMUi.text).lineLimit(1)
+                    if let sub = UnitPrice.of(item)?.sub {
+                        Text(sub).ymFont(11).foregroundStyle(YMColor.muted).lineLimit(1)
+                    }
                 }
             }
             .frame(width: 146, alignment: .leading)

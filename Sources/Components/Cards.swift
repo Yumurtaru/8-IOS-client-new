@@ -174,6 +174,8 @@ struct PopularCard: View {
     var priceText: String? = nil
     /// O1: метка опта под ценой («от 25 кг — 37 ₽»). nil — без строки.
     var wholesaleLabel: String? = nil
+    /// Цена за 100 г / 100 мл: мелкая обычная цена («560 ₽/кг») под крупной. nil — без строки.
+    var unitPriceText: String? = nil
     @Binding var isFav: Bool
     var onTap: () -> Void = {}
 
@@ -210,6 +212,12 @@ struct PopularCard: View {
                             .foregroundStyle(YMUi.text)
                             .lineLimit(1)
                     }
+                    if let unitPriceText, !unitPriceText.isEmpty {
+                        Text(unitPriceText)
+                            .ymFont(11)
+                            .foregroundStyle(YMColor.muted)
+                            .lineLimit(1)
+                    }
                     if let wholesaleLabel, !wholesaleLabel.isEmpty {
                         Text(wholesaleLabel)
                             .ymFont(11)
@@ -232,6 +240,7 @@ struct PopularCard: View {
         var parts: [String] = [title]
         if let tag, !tag.isEmpty { parts.append(tag) }
         if let priceText, !priceText.isEmpty { parts.append("цена " + priceText) }
+        if let unitPriceText, !unitPriceText.isEmpty { parts.append(unitPriceText) }
         if let wholesaleLabel, !wholesaleLabel.isEmpty { parts.append("оптовая цена " + wholesaleLabel) }
         if let r = rating, r > 0 { parts.append("рейтинг " + RatingFmt.one(r)) }
         if isFav { parts.append("в избранном") }

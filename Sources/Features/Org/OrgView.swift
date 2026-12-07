@@ -2019,6 +2019,10 @@ struct ProductTile: View {
                             Text(l).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
                                 .lineLimit(1).padding(.horizontal, 12)
                         }
+                        if let sub = per100?.sub {
+                            Text(sub).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
+                                .lineLimit(1).padding(.horizontal, 12)
+                        }
                         if let w = product.wholesaleLabel, !w.isEmpty {
                             Text(w).ymText(YMText.caption).foregroundStyle(YMUi.textSecondary)
                                 .lineLimit(1).padding(.horizontal, 12)
@@ -2039,7 +2043,7 @@ struct ProductTile: View {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 } else {
-                    Text(Money.format(Money.dec(product.price)))
+                    Text(per100?.main ?? Money.format(Money.dec(product.price)))
                         .ymText(YMText.cardPrice)
                         .foregroundStyle(YMUi.text)
                         .lineLimit(1)
@@ -2086,9 +2090,13 @@ struct ProductTile: View {
         .opacity(unavailable ? 0.55 : 1)
     }
 
+    /// Цена за 100 г / 100 мл (nil — цена как раньше).
+    private var per100: UnitPriceDisplay? { UnitPrice.of(product) }
+
     private var a11yLabel: String {
         var parts: [String] = [product.name ?? "Товар"]
         if unavailable { parts.append("нет в наличии") }
+        else if let d = per100 { parts.append(d.main); if let sub = d.sub { parts.append(sub) } }
         else { parts.append(Money.format(Money.dec(product.price))) }
         // VoiceOver: наклейку «Скидка от N» видно на фото — читаем её тоже.
         if let d = Wholesale.dealSticker(product.priceTiers, retail: Money.dec(product.price), unit: product.unit,

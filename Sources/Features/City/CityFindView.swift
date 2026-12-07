@@ -882,13 +882,26 @@ struct CityFindCard: View {
         return parts.joined(separator: " · ")
     }
 
+    /// Старая цена: при показе за 100 г — тоже за 100 г, иначе как раньше.
+    private func oldPriceText(_ d: UnitPriceDisplay?) -> String? {
+        if let d { return d.old }
+        if let o = item.oldPrice { return Money.format(o) }
+        return nil
+    }
+
     @ViewBuilder private var priceRow: some View {
         if let p = item.price {
-            HStack(spacing: 6) {
-                Text(Money.format(p)).font(YMFont.headline).foregroundStyle(YMColor.text)
-                if let o = item.oldPrice {
-                    Text(Money.format(o)).font(YMFont.caption).foregroundStyle(YMColor.muted).strikethrough()
-                        .accessibilityLabel("Старая цена \(Money.format(o))")
+            let per100 = UnitPrice.of(item)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(per100?.main ?? Money.format(p)).font(YMFont.headline).foregroundStyle(YMColor.text)
+                    if let oldText = oldPriceText(per100) {
+                        Text(oldText).font(YMFont.caption).foregroundStyle(YMColor.muted).strikethrough()
+                            .accessibilityLabel("Старая цена \(oldText)")
+                    }
+                }
+                if let sub = per100?.sub {
+                    Text(sub).font(YMFont.caption).foregroundStyle(YMColor.muted)
                 }
             }
         }

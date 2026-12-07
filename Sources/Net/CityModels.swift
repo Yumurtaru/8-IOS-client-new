@@ -439,6 +439,10 @@ struct CityFindItem: Identifiable {
     var qtyFractional: Bool?
     /// П-91: потолок одной брони от сервера (строка «3» / «1.25»). Нет поля / usually — nil: считаем формулой.
     var reserveMax: Double?
+    /// Цена за 100 г / 100 мл (только показ). Нет ключа — nil, цена как раньше.
+    var pricePer100: Decimal?
+    var priceOldPer100: Decimal?
+    var per100Label: String?
 
     var id: String { "\(shop.id)-\(product.id)" }
 
@@ -456,6 +460,9 @@ struct CityFindItem: Identifiable {
         canDeliver = CityJSON.bool(d["can_deliver"])
         if d["qty_fractional"] != nil { qtyFractional = CityJSON.bool(d["qty_fractional"]) }
         if let m = CityJSON.double(d["reserve_max"]), m > 0 { reserveMax = m }
+        if let v = CityJSON.decimal(d["price_per100"]), v > 0 { pricePer100 = v }
+        if let v = CityJSON.decimal(d["price_old_per100"]), v > 0 { priceOldPer100 = v }
+        per100Label = CityJSON.optStr(d["per100_label"])
     }
 }
 

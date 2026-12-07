@@ -722,9 +722,43 @@ struct ProductView: View {
         return (cur > 0 && old > cur) ? old : nil
     }
 
+    /// Цена за 100 г / 100 мл (карточка, иначе товар из списка). nil — цена как раньше.
+    private var per100Display: UnitPriceDisplay? {
+        guard vm.mode == .product else { return nil }
+        if let d = vm.detail { return UnitPrice.of(d) }
+        if let sp = vm.seedProduct { return UnitPrice.of(sp) }
+        return nil
+    }
+
+    /// Строка «56 ₽ / 100 г» (старая за 100 г зачёркнута) и мелко «560 ₽/кг». Вес и сумма ниже — за кг, как раньше.
+    private func per100Row(_ d: UnitPriceDisplay) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(d.main)
+                    .ymFont(17, weight: .heavy)
+                    .foregroundStyle(d.old == nil ? YMUi.text : YMColor.statusCancel)
+                if let o = d.old {
+                    Text(o)
+                        .strikethrough()
+                        .ymFont(14)
+                        .foregroundStyle(YMUi.textSecondary)
+                }
+            }
+            if let sub = d.sub {
+                Text(sub)
+                    .ymFont(13)
+                    .foregroundStyle(YMUi.textSecondary)
+            }
+        }
+        .padding(.top, 6)
+        .accessibilityElement(children: .combine)
+    }
+
     /// Под названием: «349 ₽», зачёркнутая «490 ₽» и плашка «−29%».
     @ViewBuilder private var oldPriceRow: some View {
-        if let old = oldPriceValue {
+        if let d = per100Display {
+            per100Row(d)
+        } else if let old = oldPriceValue {
             let cur = Money.dec(vm.detail?.price ?? vm.seedProduct?.price)
             let pct = Int((NSDecimalNumber(decimal: (old - cur) * 100 / old).doubleValue).rounded())
             HStack(spacing: 8) {
@@ -989,13 +1023,21 @@ struct ProductView: View {
                     .multilineTextAlignment(.leading)
                     .padding(.top, 8).padding(.horizontal, 10)
                 Spacer(minLength: 4)
-                Text(Money.format(Money.dec(p.price)))
+                Text(UnitPrice.of(p)?.main ?? Money.format(Money.dec(p.price)))
                     .ymText(YMText.cardPrice)
                     .foregroundStyle(YMUi.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, UnitPrice.of(p)?.sub == nil ? 10 : 0)
+                if let sub = UnitPrice.of(p)?.sub {
+                    Text(sub)
+                        .ymText(YMText.caption)
+                        .foregroundStyle(YMUi.textSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                }
             }
             .frame(width: 150, alignment: .topLeading).frame(minHeight: 242, alignment: .topLeading)
             .background(YMUi.card)

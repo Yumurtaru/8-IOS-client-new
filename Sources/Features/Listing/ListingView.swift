@@ -709,6 +709,9 @@ struct ProductGridCard: View {
     var onTap: () -> Void = {}
     var onAdd: () -> Void = {}
 
+    /// Цена за 100 г / 100 мл (nil — цена как раньше).
+    private var per100: UnitPriceDisplay? { UnitPrice.of(product) }
+
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
@@ -737,11 +740,14 @@ struct ProductGridCard: View {
                 }
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(Money.format(Money.dec(product.price)))
+                        Text(per100?.main ?? Money.format(Money.dec(product.price)))
                             .ymFont(15, weight: .heavy)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .foregroundStyle(YMColor.text)
+                        if let sub = per100?.sub {
+                            Text(sub).ymFont(11).foregroundStyle(YMColor.muted).lineLimit(1)
+                        }
                         if let w = product.wholesaleLabel {
                             Text(w).ymFont(11).foregroundStyle(YMColor.muted).lineLimit(1)
                         }
@@ -781,7 +787,12 @@ struct ProductGridCard: View {
         if product.stopped == true {
             parts.append("нет в наличии")
         } else {
-            parts.append(Money.format(Money.dec(product.price)))
+            if let d = per100 {
+                parts.append(d.main)
+                if let sub = d.sub { parts.append(sub) }
+            } else {
+                parts.append(Money.format(Money.dec(product.price)))
+            }
             if let w = product.wholesaleLabel, !w.isEmpty { parts.append("оптовая цена " + w) }
         }
         return parts.joined(separator: ", ")
