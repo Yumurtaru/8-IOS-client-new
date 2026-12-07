@@ -50,6 +50,12 @@ workflows:
         script: |
           which xcodegen || brew install xcodegen
           cd "$CM_BUILD_DIR" && xcodegen generate
+      - name: SwiftLint (отчёт, сборку не роняет)
+        script: |
+          # Первый этап: только отчёт в лог. Конфиг — .swiftlint.yml в корне репозитория.
+          which swiftlint || brew install swiftlint || true
+          cd "$CM_BUILD_DIR"
+          swiftlint lint --reporter github-actions-logging || true
 
       # Версию пишем ПОСЛЕ XcodeGen и прямо в готовый Info.plist.
       #
