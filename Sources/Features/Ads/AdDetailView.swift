@@ -281,7 +281,7 @@ struct AdDetailView: View {
                     Rectangle().fill(YMColor.surface2)
                     let shown = bigPhoto ?? photos.first?.full ?? photos.first?.card
                     if let u = API.imageURL(shown) {
-                        CachedAsyncImage(url: u) { phase in
+                        CachedAsyncImage(url: u, maxPixel: ImagePipeline.screenMaxPixel) { phase in
                             if let img = phase.image { img.resizable().aspectRatio(contentMode: .fit) }
                             // П-19.2: файла нет (404) — заглушка, а не вечная крутилка.
                             else if case .failure = phase {

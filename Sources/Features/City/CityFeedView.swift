@@ -279,8 +279,10 @@ struct CityFeedView: View {
             emptyState
         } else {
             ForEach(items) { p in
-                CityPostCard(post: p, actions: actions, onOpen: { route = .post(p.id) },
+                CityPostCard(post: p, actions: actions, following: actions.followingShops.contains(p.author.id),
+                             onOpen: { route = .post(p.id) },
                              apply: { replace($0) }, onDelete: { deleteTarget = $0 })
+                    .equatable()
                     .onAppear { if items.suffix(5).contains(where: { $0.id == p.id }) { loadMore() } }
             }
             // Сторож: лента из кэша долистана до конца, пока шёл ответ, — onAppear карточек уже прошёл.
@@ -572,7 +574,8 @@ struct CityPostScreen: View {
             ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: YMSpace.md) {
                 if let p = post {
-                    CityPostCard(post: p, actions: actions, detailed: true, onOpen: nil,
+                    CityPostCard(post: p, actions: actions,
+                                 following: actions.followingShops.contains(p.author.id), detailed: true, onOpen: nil,
                                  apply: { setPost($0) }, onDelete: { _ in askDeletePost = true })
                     commentsBlock(p)
                 } else if let e = error {

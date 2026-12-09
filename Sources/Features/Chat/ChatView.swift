@@ -98,7 +98,7 @@ private struct ChatListScreen: View {
     // переписку и раздваивал панель навигации.
     var body: some View {
             ScrollView {
-                VStack(spacing: YMSpace.md) {
+                LazyVStack(spacing: YMSpace.md) {
                     SearchField(placeholder: "Поиск по чатам", text: $query, active: !query.isEmpty)
                         .padding(.horizontal, YMSpace.xl)
                         .padding(.top, YMSpace.xs)
@@ -164,8 +164,10 @@ private struct ChatListScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, YMSpace.xl)
             }
-            VStack(spacing: 0) {
-                ForEach(filtered) { dialog in
+            LazyVStack(spacing: 0) {
+                let list = filtered
+                let lastId = list.last?.id
+                ForEach(list) { dialog in
                     // Диалог без заказа открывал чат «заказа 0» и опрашивал 404.
                     if let oid = dialog.orderId, oid > 0 {
                         NavigationLink(value: oid) {
@@ -175,7 +177,7 @@ private struct ChatListScreen: View {
                     } else {
                         ChatListRow(dialog: dialog)
                     }
-                    if dialog.id != filtered.last?.id {
+                    if dialog.id != lastId {
                         Divider().overlay(YMColor.hairline).padding(.leading, 82)
                     }
                 }
@@ -275,6 +277,9 @@ private final class ChatThreadViewModel: ObservableObject {
     @Published var historyDenied: String?
 
     private var lastChatId = 0
+    /// Наибольший id в первой загруженной истории: эти пузыри не «выезжают» заново при прокрутке назад,
+    /// анимируются только новые сообщения.
+    private(set) var historyMaxId = 0
     private var pollTimer: Timer?
 
     init(orderId: Int) { self.orderId = orderId }
@@ -318,13 +323,15 @@ private final class ChatThreadViewModel: ObservableObject {
             }
             return false
         }
-        historyFailed = false
-        historyDenied = nil
+        // Присваиваем только при изменении: @Published перерисовывает весь экран при каждом опросе (6 с).
+        if historyFailed { historyFailed = false }
+        if historyDenied != nil { historyDenied = nil }
         // Круг И (П-97 №14): meta.read_upto — «прочитано» у своих сообщений id ≤ read_upto и на открытом экране.
         // Только если сервер прислал отметку; уже полученное «прочитано» не снимаем.
         if let ru = readUpto, ru > 0 { markReadUpTo(ru) }
         guard !batch.isEmpty else { return true }
         if lastChatId == 0 {
+            historyMaxId = batch.compactMap { $0.id }.max() ?? 0
             // Локальные фото «отправляется/ошибка» не стираем первой порцией
             // истории — раньше неудачное фото пропадало без следа.
             messages = batch + messages.filter { $0.localState != nil }
@@ -694,7 +701,8 @@ private struct ChatThreadScreen: View {
                     } else {
                         ForEach(Array(vm.messages.enumerated()), id: \.element.stableId) { idx, m in
                             if let sep = daySeparator(before: idx) { dateChip(sep) }
-                            ChatBubble(message: m, onRetry: retryAction(for: m))
+                            ChatBubble(message: m, onRetry: retryAction(for: m),
+                                       animateIn: (m.id ?? Int.max) > vm.historyMaxId)
                                 .id(m.stableId)
                                 .onAppear { if idx >= vm.messages.count - 2 { nearBottom = true } }
                                 .onDisappear { if idx >= vm.messages.count - 2 { nearBottom = false } }
@@ -939,7 +947,24 @@ private struct ChatBubble: View {
     var onRetry: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var appeared = false
+    @State private var appeared: Bool
+
+    /// animateIn = false: сообщение из загруженной истории — показываем сразу, без выезда при прокрутке назад.
+    init(message: ChatMessage, onRetry: (() -> Void)? = nil, animateIn: Bool = true) {
+        self.message = message
+        self.onRetry = onRetry
+        _appeared = State(initialValue: !animateIn)
+    }
+
+    /// Превью локального фото декодируется один раз, а не в каждом проходе body.
+    private static let localPreviews = NSCache<NSString, UIImage>()
+    private func localPreview(_ data: Data) -> UIImage? {
+        let key = message.stableId as NSString
+        if let c = Self.localPreviews.object(forKey: key) { return c }
+        guard let ui = UIImage(data: data) else { return nil }
+        Self.localPreviews.setObject(ui, forKey: key, cost: data.count)
+        return ui
+    }
 
     /// «Моё» сообщение — из серверного поля mine (fallback на строку sender для совместимости).
     private var mine: Bool {
@@ -1025,6 +1050,7 @@ private struct ChatBubble: View {
         .opacity(appeared || reduceMotion ? 1 : 0)
         .offset(y: appeared || reduceMotion ? 0 : 8)
         .onAppear {
+            guard !appeared else { return }
             guard !reduceMotion else { appeared = true; return }
             withAnimation(.easeOut(duration: 0.28)) { appeared = true }
         }
@@ -1033,7 +1059,7 @@ private struct ChatBubble: View {
     /// Фото в пузыре: локальное превью (при отправке) или загрузка по URL.
     @ViewBuilder private var bubbleImage: some View {
         Group {
-            if let data = message.localImage, let ui = UIImage(data: data) {
+            if let data = message.localImage, let ui = localPreview(data) {
                 Image(uiImage: ui).resizable().scaledToFill()
             } else if let url = API.imageURL(message.attachment) {
                 CachedAsyncImage(url: url, maxPixel: 700) { phase in

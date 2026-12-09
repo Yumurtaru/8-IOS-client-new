@@ -716,10 +716,12 @@ struct HomeView: View {
                                 priceText: UnitPrice.of(item)?.main ?? Money.format(Money.dec(item.price)),
                                 wholesaleLabel: item.wholesaleLabel,
                                 unitPriceText: UnitPrice.of(item)?.sub,
-                                isFav: favBinding(product: item.id)
+                                isFav: favPopular.contains(item.id),
+                                onFav: { setFavProduct(item.id, on: $0) }
                             ) {
                                 go(.product(item.id))   // → карточка товара
                             }
+                            .equatable()
                         }
                     }
                     .padding(.horizontal, YMSpace.xl)
@@ -744,10 +746,12 @@ struct HomeView: View {
                                 priceText: UnitPrice.of(item)?.main ?? Money.format(Money.dec(item.price)),
                                 wholesaleLabel: item.wholesaleLabel,
                                 unitPriceText: UnitPrice.of(item)?.sub,
-                                isFav: favBinding(product: item.id)
+                                isFav: favPopular.contains(item.id),
+                                onFav: { setFavProduct(item.id, on: $0) }
                             ) {
                                 go(.product(item.id))   // → карточка товара
                             }
+                            .equatable()
                         }
                     }
                     .padding(.horizontal, YMSpace.xl)
@@ -765,9 +769,11 @@ struct HomeView: View {
                 LazyVStack(spacing: YMSpace.lg) {
                     ForEach(Array(vm.shops.enumerated()), id: \.element.id) { idx, shop in
                         VStack(spacing: YMSpace.lg) {
-                            OrgCard(shop: shop, tone: idx, isFav: favBinding(shop: shop.id)) {
+                            OrgCard(shop: shop, tone: idx, isFav: favShops.contains(shop.id),
+                                    onFav: { setFavShop(shop.id, on: $0) }) {
                                 go(.shop(shop))   // → карточка организации
                             }
+                            .equatable()
                             .opacity(appeared || reduceMotion ? 1 : 0)
                             .offset(y: appeared || reduceMotion ? 0 : 12)
                             .animation(
@@ -966,49 +972,45 @@ struct HomeView: View {
 
     // MARK: Fav bindings (с сервером, откат при ошибке)
 
-    private func favBinding(shop id: Int) -> Binding<Bool> {
-        Binding(get: { favShops.contains(id) }, set: { on in
-            guard session.isLoggedIn else { showAuth = true; return }
-            // Предыдущий запрос по этому заведению ещё идёт — тап игнорируем.
-            guard !favBusyShops.contains(id) else { return }
-            favBusyShops.insert(id)
-            if on { favShops.insert(id) } else { favShops.remove(id) }
-            Task {
-                do {
-                    if on { try await API.shared.postVoid("api/v1/favorites/\(id)") }
-                    else  { try await API.shared.deleteVoid("api/v1/favorites/\(id)") }
-                    await MainActor.run { OrgFavIds.shared.mark(id, on: on) }
-                } catch {
-                    await MainActor.run {
-                        if on { favShops.remove(id) } else { favShops.insert(id) }
-                        favError = error.userMessage
-                    }
+    private func setFavShop(_ id: Int, on: Bool) {
+        guard session.isLoggedIn else { showAuth = true; return }
+        // Предыдущий запрос по этому заведению ещё идёт — тап игнорируем.
+        guard !favBusyShops.contains(id) else { return }
+        favBusyShops.insert(id)
+        if on { favShops.insert(id) } else { favShops.remove(id) }
+        Task {
+            do {
+                if on { try await API.shared.postVoid("api/v1/favorites/\(id)") }
+                else  { try await API.shared.deleteVoid("api/v1/favorites/\(id)") }
+                await MainActor.run { OrgFavIds.shared.mark(id, on: on) }
+            } catch {
+                await MainActor.run {
+                    if on { favShops.remove(id) } else { favShops.insert(id) }
+                    favError = error.userMessage
                 }
-                await MainActor.run { _ = favBusyShops.remove(id) }
             }
-        })
+            await MainActor.run { _ = favBusyShops.remove(id) }
+        }
     }
-    private func favBinding(product id: Int) -> Binding<Bool> {
-        Binding(get: { favPopular.contains(id) }, set: { on in
-            guard session.isLoggedIn else { showAuth = true; return }
-            // Предыдущий запрос по этому товару ещё идёт — тап игнорируем.
-            guard !favBusyProducts.contains(id) else { return }
-            favBusyProducts.insert(id)
-            if on { favPopular.insert(id) } else { favPopular.remove(id) }
-            Task {
-                do {
-                    if on { try await API.shared.postVoid("api/v1/product-favorites/\(id)") }
-                    else  { try await API.shared.deleteVoid("api/v1/product-favorites/\(id)") }
-                    await FavReloadGate.productChanged()   // Круг Ц
-                } catch {
-                    await MainActor.run {
-                        if on { favPopular.remove(id) } else { favPopular.insert(id) }
-                        favError = error.userMessage
-                    }
+    private func setFavProduct(_ id: Int, on: Bool) {
+        guard session.isLoggedIn else { showAuth = true; return }
+        // Предыдущий запрос по этому товару ещё идёт — тап игнорируем.
+        guard !favBusyProducts.contains(id) else { return }
+        favBusyProducts.insert(id)
+        if on { favPopular.insert(id) } else { favPopular.remove(id) }
+        Task {
+            do {
+                if on { try await API.shared.postVoid("api/v1/product-favorites/\(id)") }
+                else  { try await API.shared.deleteVoid("api/v1/product-favorites/\(id)") }
+                await FavReloadGate.productChanged()   // Круг Ц
+            } catch {
+                await MainActor.run {
+                    if on { favPopular.remove(id) } else { favPopular.insert(id) }
+                    favError = error.userMessage
                 }
-                await MainActor.run { _ = favBusyProducts.remove(id) }
             }
-        })
+            await MainActor.run { _ = favBusyProducts.remove(id) }
+        }
     }
 
     /// Отметки избранного с сервера. Гостю — пусто (сердечки прежнего аккаунта

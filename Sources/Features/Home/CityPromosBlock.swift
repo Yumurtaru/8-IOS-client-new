@@ -115,11 +115,15 @@ struct CityPromosBlock: View {
     /// «до 12 дек»; нет даты или не разобралась — пусто.
     private func untilText(_ iso: String?) -> String {
         guard let d = CityJSON.date(iso) else { return "" }
+        return "до \(Self.untilFormatter.string(from: d))"
+    }
+
+    private static let untilFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "d MMM"
-        return "до \(f.string(from: d))"
-    }
+        return f
+    }()
 
     private func load() async {
         let cid = cityId
@@ -140,7 +144,8 @@ struct CityPromosBlock: View {
             itemsCity = cid
         } catch {
             if Task.isCancelled { return }
-            items = []
+            // Сбой: те же акции того же города не стираем (лента не прыгает); другой город — пусто (уже очищено выше).
+            if itemsCity != cid { items = [] }
             itemsCity = cid
         }
     }

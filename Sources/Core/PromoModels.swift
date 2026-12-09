@@ -100,6 +100,8 @@ struct PromoPreview: Codable {
     let deliveryFreeBy: String?
     /// O1: подсказки «до опта осталось немного» (показывать только near == true).
     @LossyList var wholesaleHints: [WholesaleHint]?
+    /// Рост среднего чека: «Ещё N ₽ — и скидка…» (0..2 шт.). Нет ключа — старый сервер, nil.
+    @LossyList var promoHints: [PromoHint]?
     // К-57 (лояльность «кэшбэк или скидка»). Всё необязательное: старый сервер ключей не шлёт.
     /// "cashback" | "discount" | nil (программа выключена).
     let loyaltyMode: String?
@@ -160,4 +162,6 @@ struct CartValidateResult: Decodable {
     @LenientDouble var subtotal: Double?
     @LenientBool var hasIssues: Bool?
     @LossyList var wholesaleHints: [WholesaleHint]?
+    /// Рост среднего чека: «Ещё N ₽ — и скидка…» (0..2 шт.). Нет ключа — старый сервер, nil.
+    @LossyList var promoHints: [PromoHint]?
 }

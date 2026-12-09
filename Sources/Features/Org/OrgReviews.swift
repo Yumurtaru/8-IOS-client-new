@@ -176,6 +176,9 @@ struct OrgReviewCard: View {
                 if (review.isVerified ?? 0) == 1 {
                     VerifiedBadge()
                 }
+                if review.rewarded == true {
+                    Text("за баллы").font(YMFont.caption).foregroundStyle(YMColor.muted)
+                }
             }
 
             if let t = review.text, !t.isEmpty {

@@ -896,6 +896,10 @@ struct OrderDetail: Codable, Identifiable {
     @LenientBool var hasReview: Bool?
     @LenientInt var reviewId: Int?
     @LenientBool var canReview: Bool?
+    /// Баллы за отзыв (review_reward_points, строкой "50.00"; "0.00"/нет — награды нет) и порог длины текста
+    /// (review_reward_min_len; 0/нет — без порога). Старый сервер — nil.
+    @LenientDecimal var reviewRewardPoints: Decimal?
+    @LenientInt var reviewRewardMinLen: Int?
     /// Предзаказ «ко времени»: "YYYY-MM-DD HH:MM:SS" по Москве или null (П-24 №7).
     /// Задан — ETA сервер не считает, показываем время предзаказа.
     let preorderAt: String?
@@ -1638,9 +1642,11 @@ struct Review: Codable, Identifiable {
     @LossyList var media: [ReviewMedia]?
     // Ответ продавца (Фаза 2.4, аддитивно): nil = ответа нет.
     let reply: String?; let replyAt: String?
+    /// Отзыв оставлен за баллы (rewarded; честная пометка «за баллы»). nil — старый сервер.
+    @LenientBool var rewarded: Bool?
     // Ключи в camelCase: декодер сам переводит snake_case; serverId ← "id".
     enum CodingKeys: String, CodingKey {
-        case serverId = "id", ratingOverall, text, author, isVerified, createdAt, photos, media, reply, replyAt
+        case serverId = "id", ratingOverall, text, author, isVerified, createdAt, photos, media, reply, replyAt, rewarded
     }
 }
 

@@ -82,20 +82,20 @@ enum YMPalette {
 
 /// Использование: `YMColor.bg`, `YMColor.accent` и т.д. — сами подстраиваются под light/dark.
 enum YMColor {
-    static var bg: Color        { .init(light: YMPalette.screenGray,  dark: YMPalette.graphite900) }
-    static var surface: Color   { .init(light: YMPalette.white,       dark: YMPalette.graphite800) }
-    static var surface2: Color  { .init(light: YMPalette.segmentGray, dark: YMPalette.graphite700) }
-    static var text: Color      { .init(light: YMPalette.ink111,      dark: YMPalette.inkLight) }
-    static var muted: Color     { YMPalette.gray8E }
-    static var accent: Color    { .init(light: YMPalette.goldOnLight, dark: YMPalette.gold) }
-    static var onAccent: Color  { YMPalette.goldInk }
-    static var hairline: Color  { .init(light: Color.black.opacity(0.07), dark: Color.white.opacity(0.08)) }
+    static let bg: Color        = .init(light: YMPalette.screenGray,  dark: YMPalette.graphite900)
+    static let surface: Color   = .init(light: YMPalette.white,       dark: YMPalette.graphite800)
+    static let surface2: Color  = .init(light: YMPalette.segmentGray, dark: YMPalette.graphite700)
+    static let text: Color      = .init(light: YMPalette.ink111,      dark: YMPalette.inkLight)
+    static let muted: Color     = YMPalette.gray8E
+    static let accent: Color    = .init(light: YMPalette.goldOnLight, dark: YMPalette.gold)
+    static let onAccent: Color  = YMPalette.goldInk
+    static let hairline: Color  = .init(light: Color.black.opacity(0.07), dark: Color.white.opacity(0.08))
 
     // Статусы
-    static var statusPending: Color { .init(light: YMPalette.statusPendingL, dark: YMPalette.statusPending) }
-    static var statusEnRoute: Color { accent }
-    static var statusDone: Color    { .init(light: YMPalette.statusDoneL,   dark: YMPalette.statusDone) }
-    static var statusCancel: Color  { .init(light: YMPalette.statusCancelL, dark: YMPalette.statusCancel) }
+    static let statusPending: Color = .init(light: YMPalette.statusPendingL, dark: YMPalette.statusPending)
+    static let statusEnRoute: Color = accent
+    static let statusDone: Color    = .init(light: YMPalette.statusDoneL,   dark: YMPalette.statusDone)
+    static let statusCancel: Color  = .init(light: YMPalette.statusCancelL, dark: YMPalette.statusCancel)
 }
 
 extension Color {
@@ -327,13 +327,18 @@ struct YMCard: ViewModifier {
     func body(content: Content) -> some View {
         let (col, blur, x, y) = YMShadow.card(scheme == .dark)
         content
-            .background(YMColor.surface)
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(YMColor.hairline, lineWidth: 1)
             )
-            .shadow(color: col, radius: blur, x: x, y: y)
+            // Поверхность и тень — на фоновой форме (после clipShape, чтобы тень не обрезалась):
+            // без offscreen-прохода на весь составной вью в каждой ячейке.
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(YMColor.surface)
+                    .shadow(color: col, radius: blur, x: x, y: y)
+            )
     }
 }
 

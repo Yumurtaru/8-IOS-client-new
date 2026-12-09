@@ -546,11 +546,15 @@ enum CityMapText {
     /// «5 дек, 14:30» из ISO-строки; не разобралось — пусто.
     static func dateTime(_ iso: String?) -> String {
         guard let d = CityJSON.date(iso) else { return "" }
+        return dateTimeFormatter.string(from: d)
+    }
+
+    private static let dateTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "d MMM, HH:mm"
-        return f.string(from: d)
-    }
+        return f
+    }()
 
     /// «Отключение: вода · до 5 дек, 14:30».
     /// Круг Ф: начало в будущем — «Плановое отключение: вода · с … до …».

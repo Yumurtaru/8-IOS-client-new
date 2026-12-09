@@ -606,8 +606,9 @@ private struct SearchSection: View {
     }
 
     // ── Результаты: Товары (горизонтально) + Организации (строки со ★) ──
-    private var resultsBlock: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    /// Без обёртки VStack: элементы — прямые дети внешнего LazyVStack (строки организаций создаются лениво).
+    @ViewBuilder private var resultsBlock: some View {
+        Group {
             if let corr = correctedQuery, !corr.isEmpty, !(products.isEmpty && shops.isEmpty) {
                 Text("Показаны результаты по запросу «\(corr)»")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)

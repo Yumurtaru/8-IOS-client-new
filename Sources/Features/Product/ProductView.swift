@@ -179,7 +179,7 @@ final class ProductViewModel: ObservableObject {
 
 struct ProductView: View {
     @StateObject private var vm: ProductViewModel
-    @StateObject private var cart = Cart.shared
+    @ObservedObject private var cart = Cart.shared
     @EnvironmentObject private var coord: NavCoordinator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1805,11 +1805,24 @@ struct ProductView: View {
 
     struct DayItem { let dow: String; let num: String; let date: Date }
 
+    /// Общие форматтеры дней записи (пояс выставляется перед каждым использованием, вызовы — с главного потока).
+    private static let dowFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.dateFormat = "EEEEEE"
+        return f
+    }()
+    private static let dayParamFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
     /// Список дней: если у слотов есть даты — берём их; иначе ближайшие 7 дней.
     private var dayList: [DayItem] {
         // П-81: дни записи — по поясу заведения (timezone карточки); нет — как раньше (пояс телефона).
         var cal = Calendar.current
-        let df = DateFormatter(); df.locale = Locale(identifier: "ru_RU"); df.dateFormat = "EEEEEE"
+        let df = Self.dowFormatter
+        df.timeZone = TimeZone.current
         if let tzId = vm.detail?.timezone, !tzId.isEmpty {
             let tz = ShopTime.zone(tzId)
             cal.timeZone = tz; df.timeZone = tz
@@ -1828,9 +1841,8 @@ struct ProductView: View {
     private func dayParam(_ index: Int) -> String? {
         let days = dayList
         guard index > 0, days.indices.contains(index) else { return nil }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
+        let df = Self.dayParamFormatter
+        df.timeZone = TimeZone.current
         if let tzId = vm.detail?.timezone, !tzId.isEmpty { df.timeZone = ShopTime.zone(tzId) }
         return df.string(from: days[index].date)
     }

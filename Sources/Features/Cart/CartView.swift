@@ -45,8 +45,14 @@ struct CartView: View {
     @State private var stockNotes: [String: CartV2StockNote] = [:]
     @State private var stockCaps: [String: Double] = [:]
     @State private var priceNote: String?
+    /// promo_hints последней сверки и состав, для которого они получены (чужому составу не показываем).
+    @State private var promoHints: [PromoHint] = []
+    @State private var promoHintsSig = ""
     /// П-112: сверка корзины получила 403 shop_blocked — сообщение, затем очистка корзины и на главную.
     @State private var shopBlockedAlert = false
+
+    /// Подсказки «Ещё N ₽ — и …» показываем только для текущего состава корзины.
+    private var freshPromoHints: [PromoHint] { promoHintsSig == validateSig ? promoHints : [] }
 
     private var serviceFee: Decimal { Fees.service(subtotal: cart.total, shop: feeShop) }
     private var cartGrand: Decimal { cart.total + serviceFee }
@@ -91,7 +97,7 @@ struct CartView: View {
     /// Запускается task(id: validateSig): новый состав отменяет прошлую сверку вместе с запросом.
     private func validateCart(_ sig: String) async {
         guard !sig.isEmpty, let sid = cart.shopId else {
-            await MainActor.run { stockNotes = [:]; priceNote = nil }
+            await MainActor.run { stockNotes = [:]; priceNote = nil; promoHints = []; promoHintsSig = "" }
             return
         }
         // Пауза ~500 мс: быстрые «+»/«−» не шлют запрос на каждое нажатие.
@@ -117,6 +123,10 @@ struct CartView: View {
 
     /// Ответ сверки — только к тому же составу, что отправляли.
     private func applyValidation(_ v: CartValidateResult?, sent: [CartLine], sig: String) {
+        if sig == validateSig {
+            promoHints = v?.promoHints ?? []
+            promoHintsSig = sig
+        }
         guard let rows = v?.items, sig == validateSig else { return }
         var notes: [String: CartV2StockNote] = [:]
         var caps: [String: Double] = stockCaps.filter { kv in sent.contains { $0.key == kv.key } }
@@ -532,6 +542,7 @@ struct CartView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            PromoHintCardsView(hints: freshPromoHints, newLook: false)
         }
         .padding(YMSpace.lg)
         .background(YMColor.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -688,6 +699,7 @@ struct CartView: View {
 
                     if let pn = priceNote { priceNoteView(pn) }
                     CartV2Totals(count: cart.count, total: cart.total, fee: serviceFee, hints: deliveryHints)
+                    PromoHintCardsView(hints: freshPromoHints, newLook: true)
                     if cart.pendingOrder == nil { SaveCartAsListButton() }
                     Color.clear.frame(height: YMSpace.lg)
                 }

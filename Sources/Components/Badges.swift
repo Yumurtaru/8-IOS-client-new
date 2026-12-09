@@ -10,8 +10,7 @@ struct RatingBadge: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(.ultraThinMaterial.opacity(0.9), in: Capsule())
-        .background(Color.black.opacity(0.35), in: Capsule())
+        .background(Color.black.opacity(0.5), in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Рейтинг " + RatingFmt.one(rating))
     }
@@ -46,8 +45,7 @@ struct HeartButton: View {
                 .font(.system(size: size * 0.5, weight: .semibold))
                 .foregroundStyle(isFav ? favColor : .white)
                 .frame(width: size, height: size)
-                .background(Color.black.opacity(0.42), in: Circle())
-                .background(.ultraThinMaterial, in: Circle())
+                .background(Color.black.opacity(0.5), in: Circle())
                 .contentShape(Circle().inset(by: -max(0, (44 - size) / 2)))   // зона нажатия 44 pt
                 .scaleEffect(bump ? 1.35 : 1)
                 .overlay(
@@ -74,8 +72,7 @@ struct BlurInfoBadge: View {
             .ymFont(12, weight: .semibold)
             .foregroundStyle(.white)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Color.black.opacity(0.55), in: Capsule())
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.6), in: Capsule())
     }
 }
 

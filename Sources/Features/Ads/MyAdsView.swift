@@ -340,7 +340,7 @@ struct MyAdsView: View {
 
     private var list: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 Text("Активных: \(vm.active) из \(vm.maxActive) · на кошельке \(Money.format(vm.balance))")
                     .font(YMFont.caption).foregroundStyle(YMColor.muted)
 

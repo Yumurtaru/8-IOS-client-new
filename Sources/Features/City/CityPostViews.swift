@@ -173,9 +173,12 @@ struct CityPhotoGrid: View {
     }
 }
 
-struct CityPostCard: View {
+struct CityPostCard: View, Equatable {
     let post: FeedPost
-    @ObservedObject var actions: CityActions
+    /// Не @ObservedObject: любое toast/sheet/metaLoading в CityActions не должно перерисовывать все карточки ленты.
+    /// От подписок зависит только `following` — его передаёт экран.
+    let actions: CityActions
+    var following: Bool = false
     /// Подробный вид: текст целиком, без перехода по тапу.
     var detailed = false
     var onOpen: (() -> Void)? = nil
@@ -183,7 +186,10 @@ struct CityPostCard: View {
     var onDelete: ((FeedPost) -> Void)? = nil
     @ObservedObject private var features = FeaturesStore.shared
 
-    private var following: Bool { actions.followingShops.contains(post.author.id) }
+    /// Замыкания не сравниваются: они читают состояние экрана в момент вызова (replace/route/deleteTarget).
+    static func == (a: CityPostCard, b: CityPostCard) -> Bool {
+        a.post == b.post && a.following == b.following && a.detailed == b.detailed && a.actions === b.actions
+    }
     private var canFollow: Bool { post.author.isShop && !post.author.isMe && post.author.id > 0 }
     private var canBlock: Bool { !post.author.isMe && !post.author.isCity }
 

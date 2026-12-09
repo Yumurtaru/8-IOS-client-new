@@ -135,6 +135,27 @@ enum OrderFlow {
 
 // MARK: - GoldStatusRibbon (signature: золотая живая лента статуса)
 
+/// Раскладка: единственный вложенный вид занимает долю `fraction` ширины (не меньше `minWidth`), прижат влево.
+private struct RibbonFillLayout: Layout {
+    var fraction: Double
+    var minWidth: CGFloat
+
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 100, height: proposal.height ?? minWidth)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let s = subviews.first else { return }
+        let w = max(bounds.width * CGFloat(fraction), minWidth)
+        s.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: w, height: bounds.height))
+    }
+}
+
 /// Золотой прогресс-бар с мягким пульсом — сквозной сигнатурный элемент.
 /// progress 0…1. Пульс мягко «дышит» на активной части (у статуса «В пути»),
 /// деградирует при Reduce Motion (статичная золотая заливка без свечения).
@@ -150,27 +171,33 @@ struct GoldStatusRibbon: View {
 
     private var clamped: Double { min(max(progress, 0), 1) }
 
+    private var glowing: Bool { pulsing && !cancelled && !reduceMotion }
+
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            ZStack(alignment: .leading) {
-                // Дорожка
-                Capsule().fill(YMColor.surface2)
-                // Золотая заливка (градиент для «премиального» блеска)
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: cancelled
-                                ? [YMColor.statusCancel, YMColor.statusCancel]
-                                : [YMPalette.goldBright, YMPalette.gold, YMPalette.goldDeep],
-                            startPoint: .leading, endPoint: .trailing)
-                    )
-                    .frame(width: max(w * clamped, height))
-                    // Мягкое золотое свечение-пульс на активной ленте.
-                    .shadow(color: (pulsing && !cancelled && !reduceMotion)
-                            ? YMPalette.gold.opacity(breathe ? 0.55 : 0.15) : .clear,
-                            radius: breathe ? 10 : 4)
-                    .opacity((pulsing && !reduceMotion) ? (breathe ? 1 : 0.82) : 1)
+        ZStack(alignment: .leading) {
+            // Дорожка
+            Capsule().fill(YMColor.surface2)
+            // Ширина заливки — через Layout (без GeometryReader в каждой карточке заказа).
+            RibbonFillLayout(fraction: clamped, minWidth: height) {
+                ZStack {
+                    // Свечение — отдельный слой: радиус тени постоянный, «дышит» только прозрачность.
+                    if glowing {
+                        Capsule()
+                            .fill(YMPalette.gold)
+                            .shadow(color: YMPalette.gold.opacity(0.55), radius: 7)
+                            .opacity(breathe ? 1 : 0.3)
+                    }
+                    // Золотая заливка (градиент для «премиального» блеска)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: cancelled
+                                    ? [YMColor.statusCancel, YMColor.statusCancel]
+                                    : [YMPalette.goldBright, YMPalette.gold, YMPalette.goldDeep],
+                                startPoint: .leading, endPoint: .trailing)
+                        )
+                        .opacity((pulsing && !reduceMotion) ? (breathe ? 1 : 0.82) : 1)
+                }
             }
         }
         .frame(height: height)
@@ -197,9 +224,11 @@ struct StatusDot: View {
     var body: some View {
         ZStack {
             if pulsing && !reduceMotion {
+                // Кольцо растёт через scaleEffect (без перекладки на каждом кадре).
                 Circle()
                     .stroke(color.opacity(ring ? 0 : 0.5), lineWidth: 2)
-                    .frame(width: size + (ring ? 12 : 0), height: size + (ring ? 12 : 0))
+                    .frame(width: size + 12, height: size + 12)
+                    .scaleEffect(ring ? 1 : size / (size + 12))
             }
             Circle().fill(color).frame(width: size, height: size)
         }
@@ -631,7 +660,7 @@ private struct OrderCard: View {
     /// Подпись справа в строке статуса.
     /// Для отменённых/доставленных — их статус; иначе — реальная дата/время заказа
     /// из created_at в формате «DD.MM, HH:mm» (паритет с Android formatOrderWhen).
-    private var etaText: String {
+    private func etaText(when: String) -> String {
         // А64: бронь жилья — «отменена» / «завершена», а не «доставлен».
         if cancelled { return order.shopType == "lodging" ? "отменена" : "отменён" }
         // Самовывоз, заказ за столиком и запись не «доставлены».
@@ -642,7 +671,7 @@ private struct OrderCard: View {
             if let dt = order.deliveryType, !dt.isEmpty, dt != "delivery" { return "выполнен" }
             return "доставлен"
         }
-        return Self.formatOrderWhen(order.createdAt)
+        return when
     }
 
     /// «2026-07-03 16:00:00» / ISO → «03.07, 16:00». Разбор текстом (без зависимости от локали
@@ -699,7 +728,7 @@ private struct OrderCard: View {
                         .foregroundStyle(OrderFlow.color(order.status))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(etaText).font(YMFont.caption).foregroundStyle(YMColor.muted)
+                    Text(etaText(when: when)).font(YMFont.caption).foregroundStyle(YMColor.muted)
                 }
 
                 // Предзаказ (П-24 №7): заказ «ко времени» — время видно сразу,

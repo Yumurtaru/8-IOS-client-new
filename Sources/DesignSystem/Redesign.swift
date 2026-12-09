@@ -79,34 +79,34 @@ extension View {
 enum YMUi {
     /// Заливка главной кнопки: фирменное золото в обеих темах (тёмный текст `YMColor.onAccent` поверх,
     /// контраст ≈ 10:1). Для золотого ТЕКСТА на светлом фоне остаётся более тёмный `YMColor.accent`.
-    static var accentFill: Color      { YMPalette.gold }
-    static var screenBg: Color        { .init(light: Color(hex: "#F2F2F4"), dark: Color(hex: "#0E0E10")) }
-    static var card: Color            { .init(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#1A1A1D")) }
+    static let accentFill: Color      = YMPalette.gold
+    static let screenBg: Color        = .init(light: Color(hex: "#F2F2F4"), dark: Color(hex: "#0E0E10"))
+    static let card: Color            = .init(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#1A1A1D"))
     /// Шапка и профиль — чёрные в обеих темах.
-    static var header: Color          { Color(hex: "#000000") }
-    static var onHeader: Color        { Color(hex: "#FFFFFF") }
-    static var text: Color            { .init(light: Color(hex: "#111111"), dark: Color(hex: "#F6F5F1")) }
-    static var textSecondary: Color   { Color(hex: "#8E8E93") }
-    static var disabledBg: Color      { .init(light: Color(hex: "#E5E5EA"), dark: Color(hex: "#2C2C2E")) }
-    static var disabledText: Color    { .init(light: Color(hex: "#8E8E93"), dark: Color(hex: "#6C6C70")) }
+    static let header: Color          = Color(hex: "#000000")
+    static let onHeader: Color        = Color(hex: "#FFFFFF")
+    static let text: Color            = .init(light: Color(hex: "#111111"), dark: Color(hex: "#F6F5F1"))
+    static let textSecondary: Color   = Color(hex: "#8E8E93")
+    static let disabledBg: Color      = .init(light: Color(hex: "#E5E5EA"), dark: Color(hex: "#2C2C2E"))
+    static let disabledText: Color    = .init(light: Color(hex: "#8E8E93"), dark: Color(hex: "#6C6C70"))
     /// Серая подложка переключателя и вкладок; выбранное — на белой плашке.
-    static var segmentBg: Color       { .init(light: Color(hex: "#E9E9EE"), dark: Color(hex: "#242428")) }
-    static var segmentSelected: Color { .init(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#3A3A3F")) }
+    static let segmentBg: Color       = .init(light: Color(hex: "#E9E9EE"), dark: Color(hex: "#242428"))
+    static let segmentSelected: Color = .init(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#3A3A3F"))
     /// Серая круглая рамка счётчика «− 1 +».
-    static var stepperBg: Color       { .init(light: Color(hex: "#F2F2F4"), dark: Color(hex: "#242428")) }
+    static let stepperBg: Color       = .init(light: Color(hex: "#F2F2F4"), dark: Color(hex: "#242428"))
     /// Светло-серая плитка под фото товара.
-    static var photoBg: Color         { .init(light: Color(hex: "#F2F2F4"), dark: Color(hex: "#242428")) }
-    static var scrim: Color           { .init(light: Color.black.opacity(0.40), dark: Color.black.opacity(0.60)) }
+    static let photoBg: Color         = .init(light: Color(hex: "#F2F2F4"), dark: Color(hex: "#242428"))
+    static let scrim: Color           = .init(light: Color.black.opacity(0.40), dark: Color.black.opacity(0.60))
 
-    static var badgeHitBg: Color      { Color(hex: "#E5484D") }
-    static var badgeHitText: Color    { Color(hex: "#FFFFFF") }
-    static var badgeNewBg: Color      { Color(hex: "#1E9E55") }
-    static var badgeNewText: Color    { Color(hex: "#FFFFFF") }
-    static var badgePropBg: Color     { .init(light: Color(hex: "#E3F1FD"), dark: Color(hex: "#1B2A3A")) }
-    static var badgePropText: Color   { .init(light: Color(hex: "#1F6FD1"), dark: Color(hex: "#7DB5F5")) }
+    static let badgeHitBg: Color      = Color(hex: "#E5484D")
+    static let badgeHitText: Color    = Color(hex: "#FFFFFF")
+    static let badgeNewBg: Color      = Color(hex: "#1E9E55")
+    static let badgeNewText: Color    = Color(hex: "#FFFFFF")
+    static let badgePropBg: Color     = .init(light: Color(hex: "#E3F1FD"), dark: Color(hex: "#1B2A3A"))
+    static let badgePropText: Color   = .init(light: Color(hex: "#1F6FD1"), dark: Color(hex: "#7DB5F5"))
     /// «Скидка от N шт» (опт от количества): тёмно-оранжевый, белый текст — контраст 5,2:1 (WCAG AA). Паритет с Android.
-    static var badgeDealBg: Color     { Color(hex: "#C2410C") }
-    static var badgeDealText: Color   { Color(hex: "#FFFFFF") }
+    static let badgeDealBg: Color     = Color(hex: "#C2410C")
+    static let badgeDealText: Color   = Color(hex: "#FFFFFF")
 }
 
 // MARK: - Формы и отступы

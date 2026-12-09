@@ -155,9 +155,19 @@ enum ListsLogic {
 final class BuyAgainLoader: ObservableObject {
     @Published private(set) var items: [BuyAgainItem] = []
 
+    /// Последний ответ по ключу (заведение/город + аккаунт): полка в ленте создаётся заново при прокрутке,
+    /// без этого каждое появление давало запрос fresh и мигание. Свежее 60 с — не перезапрашиваем.
+    private static var cache: (key: String, at: Date, items: [BuyAgainItem])?
+    private static let cacheTTL: TimeInterval = 20
+
     /// Нет данных, гость или сбой — полки нет (она необязательная); прежний список при сбое не стираем.
     func load(shopId: Int?, loggedIn: Bool) async {
-        guard loggedIn else { items = []; return }
+        guard loggedIn else { items = []; Self.cache = nil; return }
+        let key = "\(shopId ?? 0)|\(Session.shared.cityId ?? 0)|\(Session.shared.accountEpoch)"
+        if let c = Self.cache, c.key == key {
+            items = c.items
+            if Date().timeIntervalSince(c.at) < Self.cacheTTL { return }
+        }
         var q: [String: String] = [:]
         if let s = shopId { q["shop_id"] = String(s) }
         // П-94: полка на главной — по городу из шапки (без него сервер берёт город пользователя).
@@ -165,6 +175,7 @@ final class BuyAgainLoader: ObservableObject {
         do {
             let p: ListPayload<BuyAgainItem> = try await API.shared.get("api/v1/buy-again", query: q, fresh: true)
             items = ListsLogic.cleanBuyAgain(p.items)
+            Self.cache = (key, Date(), items)
         } catch {
             // оставляем прежнее
         }
@@ -201,7 +212,7 @@ struct BuyAgainShelf: View {
                 }
             }
         }
-        .task(id: "\(shopId ?? 0)-\(session.isLoggedIn)") {
+        .task(id: "\(shopId ?? 0)-\(session.isLoggedIn)-\(session.cityId ?? 0)-\(session.accountEpoch)") {
             await loader.load(shopId: shopId, loggedIn: session.isLoggedIn)
         }
     }

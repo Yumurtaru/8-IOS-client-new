@@ -89,21 +89,29 @@ enum CityJSON {
             return String(chars[11..<16])
         }
         guard let d = date(t) else { return "" }
+        return clockFormatter.string(from: d)
+    }
+
+    private static let clockFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "HH:mm"
-        return f.string(from: d)
-    }
+        return f
+    }()
+    /// Пояс — autoupdatingCurrent: смена часового пояса телефона подхватывается без пересоздания форматтера.
+    private static let localClockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.timeZone = TimeZone.autoupdatingCurrent
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 
     /// «16:40» по часам телефона: сервер отдаёт время в своём поясе (Москва), человек ждёт своё местное.
     /// Не разобралось как дата — запасной путь clock().
     static func localClock(_ iso: String?) -> String {
         guard let d = date(iso) else { return clock(iso) }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.timeZone = TimeZone.current
-        f.dateFormat = "HH:mm"
-        return f.string(from: d)
+        return localClockFormatter.string(from: d)
     }
 
     /// «5 мин назад», «2 ч назад», «вчера», иначе «01.12.2026».
@@ -130,12 +138,16 @@ enum CityJSON {
     /// «12», «0,5», «1,25» — без «.0» у целых.
     static func qtyText(_ q: Double) -> String {
         if q == q.rounded() && abs(q) < 1e15 { return String(Int(q)) }
+        return qtyFormatter.string(from: NSNumber(value: q)) ?? String(q)
+    }
+
+    private static let qtyFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.minimumFractionDigits = 0
         f.maximumFractionDigits = 3
-        return f.string(from: NSNumber(value: q)) ?? String(q)
-    }
+        return f
+    }()
 }
 
 // MARK: - Лента
@@ -215,7 +227,7 @@ struct FeedPoll: Hashable {
     }
 }
 
-struct FeedPost: Identifiable {
+struct FeedPost: Identifiable, Equatable {
     var id = 0
     var cityId = 0
     var author = FeedAuthor()

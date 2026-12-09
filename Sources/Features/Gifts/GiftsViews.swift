@@ -73,7 +73,7 @@ struct GiftsListView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 tabs
                 content
             }
@@ -421,6 +421,7 @@ struct HangingHomeBlock: View {
 
     @ObservedObject private var features = FeaturesStore.shared
     @State private var total: Double = 0
+    @State private var loadedCity: Int?
 
     private var taskKey: String { "\(features.current.gifts)|\(cityId ?? 0)" }
 
@@ -465,8 +466,11 @@ struct HangingHomeBlock: View {
         guard features.current.gifts else { total = 0; return }
         do {
             total = try await GiftsAPI.citySummary(cityId: cityId).total
+            loadedCity = cityId
         } catch {
-            total = 0
+            // Сбой связи: уже показанный блок не убираем (лента не прыгает); данных не было — блока и нет (total == 0).
+            // Но счётчик другого города не показываем: после смены города при сбое блок прячем.
+            if loadedCity != cityId { total = 0 }
         }
     }
 }

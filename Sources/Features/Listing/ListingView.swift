@@ -762,8 +762,8 @@ struct ProductGridCard: View {
                             .ymIcon(15, weight: .heavy)
                             .foregroundStyle(YMColor.onAccent)
                             .frame(width: 30, height: 30)
-                            .background(YMColor.accent, in: Circle())
-                            .shadow(color: YMPalette.gold.opacity(0.5), radius: 8, y: 2)
+                            // Тень — на фоновом круге, а не на составной кнопке (без offscreen-прохода в каждой ячейке).
+                            .background(Circle().fill(YMColor.accent).shadow(color: YMPalette.gold.opacity(0.5), radius: 8, y: 2))
                             .contentShape(Circle().inset(by: -7))   // зона нажатия 44 pt
                     }
                     .buttonStyle(.plain)

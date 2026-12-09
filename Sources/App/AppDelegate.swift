@@ -547,6 +547,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if type.hasPrefix("pd_request") {
             return profileScreen(.myData, fromProfile: fromProfile)
         }
+        // Баллы за отзыв (type=review_reward, amount; order_id может быть) — «Бонусы» в профиле, как bonus_expiring.
+        // До ветки order_id: иначе тап открыл бы карточку заказа.
+        if type == "review_reward" {
+            return profileScreen(.bonuses, fromProfile: fromProfile)
+        }
         if let id = orderId, id > 0 {
             return {
                 // Вышли из аккаунта, а push о заказе пришёл: раньше открывалась
@@ -598,7 +603,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // retention_30; в data только type) — главная. review_request несёт order_id —
         // его выше уже ведёт карточка заказа (форма отзыва).
         // Рассылка (type=campaign) в ленте не хранится — тоже главная.
-        if type == "retention" || type == "retention_30" || type == "campaign" {
+        if type == "retention" || type == "retention_30" || type == "campaign" || type == "birthday" {
             return { nav.revealForPush(closeAll: true) { DeepLinkRouter.shared.requestedTab = 0 } }
         }
         // Волна 4313: «вы кое-что забыли в корзине» (abandoned_cart, только type) —

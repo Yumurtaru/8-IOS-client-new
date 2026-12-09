@@ -354,7 +354,7 @@ struct WalletView: View {
 
     private var content: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 heroCard
 
                 // Обновление (жестом, после оплаты) не прошло, а старый баланс на
@@ -423,7 +423,7 @@ struct WalletView: View {
                         .font(YMFont.body)
                         .foregroundStyle(YMColor.muted)
                 } else {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         // Ключ = stableId + номер повтора (не позиция: при добавлении
                         // сверху позиции сдвигались и все строки пересоздавались).
                         let keyed = walletKeyedTxs(txs)

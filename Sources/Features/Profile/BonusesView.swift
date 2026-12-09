@@ -55,7 +55,7 @@ struct BonusesView: View {
 
     private var content: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 heroCard
 
                 if !balances.isEmpty {
@@ -85,7 +85,7 @@ struct BonusesView: View {
                         .font(YMFont.title3)
                         .foregroundStyle(YMColor.text)
                         .padding(.top, YMSpace.sm)
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         // П-25 №3: в истории shop_id может быть null — ключ по id
                         // операции (догрузка страниц не путает строки).
                         ForEach(Array(history.enumerated()), id: \.element.stableId) { idx, t in

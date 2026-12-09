@@ -118,7 +118,7 @@ struct MyReviewsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 content
             }
             .padding(.horizontal, YMSpace.xl)

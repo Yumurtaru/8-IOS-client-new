@@ -50,6 +50,16 @@ struct MyReservationCancelResp: Decodable {
 
 // MARK: - Чистая логика
 
+/// Разбор срока возврата депозита: форматтеры создаются один раз, а не в каждой строке списка.
+private enum ReservationISO {
+    static let plain = ISO8601DateFormatter()
+    static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+}
+
 enum MyReservationsLogic {
     private static let months = ["января", "февраля", "марта", "апреля", "мая", "июня",
                                  "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -116,13 +126,8 @@ enum MyReservationsLogic {
     static func refundableNow(_ d: ReservationDeposit?, now: Date = Date()) -> Bool? {
         guard let d else { return nil }
         if let raw = d.refundUntil?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime]
-            var date = f.date(from: raw)
-            if date == nil {
-                f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                date = f.date(from: raw)
-            }
+            var date = ReservationISO.plain.date(from: raw)
+            if date == nil { date = ReservationISO.fractional.date(from: raw) }
             if let date { return now < date }
         }
         return d.refundableNow
@@ -162,7 +167,7 @@ struct MyReservationsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: YMSpace.md) {
+            LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 content
             }
             .padding(.horizontal, YMSpace.xl)

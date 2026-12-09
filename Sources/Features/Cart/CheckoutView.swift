@@ -1050,6 +1050,7 @@ struct CheckoutView: View {
                 promoCard
 
                 totalsCard.padding(.top, YMSpace.lg)
+                PromoHintCardsView(hints: freshPromoHints, newLook: false).padding(.top, YMSpace.md)
 
                 // Ошибка оформления теперь над кнопкой (bottomCTA): в самом низу
                 // прокрутки её не было видно — нажал «Оформить», и ничего.
@@ -1433,6 +1434,12 @@ struct CheckoutView: View {
     // Карточки нет, если движок ничего не нашёл: экран остаётся прежним (и на
     // старом сервере без ручки предпросмотра — тоже).
     private var promoCard: some View { promoCardView(withPoints: true) }
+
+    /// promo_hints — только по свежему пересчёту ровно этого состава (как подсказки опта).
+    private var freshPromoHints: [PromoHint] {
+        if !promoPending, promoFor == cartSig { return promo?.promoHints ?? [] }
+        return []
+    }
 
     /// withPoints == false — новый вид: переключатель баллов вынесен в карточку «Бонусы».
     @ViewBuilder
@@ -1879,6 +1886,7 @@ struct CheckoutView: View {
                 } promo: {
                     promoCodeField
                 }
+                PromoHintCardsView(hints: freshPromoHints, newLook: true)
 
                 Color.clear.frame(height: YMSpace.lg)
             }

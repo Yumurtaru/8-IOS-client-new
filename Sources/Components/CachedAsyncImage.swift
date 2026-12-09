@@ -98,12 +98,29 @@ enum ImagePipeline {
     private static let memory: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 400
-        c.totalCostLimit = 64 * 1024 * 1024   // байты раскодированных картинок
+        // Байты раскодированных картинок: 1/8 физической памяти, но не больше 256 МБ и не меньше 64 МБ.
+        let eighth = Int(min(ProcessInfo.processInfo.physicalMemory / 8, UInt64(256 * 1024 * 1024)))
+        c.totalCostLimit = max(64 * 1024 * 1024, eighth)
         // Нехватка памяти — сбрасываем кэш картинок (загрузятся заново из дискового кэша).
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
                                                object: nil, queue: nil) { [weak c] _ in c?.removeAllObjects() }
         return c
     }()
+
+    /// Крупные кадры (просмотрщики фото, 2000+ px) — в отдельном малом кэше: иначе 2–3 таких кадра вытесняют
+    /// из общего кэша сотни миниатюр ленты.
+    private static let largeMemory: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 8
+        c.totalCostLimit = 96 * 1024 * 1024
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: nil) { [weak c] _ in c?.removeAllObjects() }
+        return c
+    }()
+    private static let largePixelThreshold: CGFloat = 1900
+    private static func cache(for maxPixel: CGFloat) -> NSCache<NSString, UIImage> {
+        maxPixel >= largePixelThreshold ? largeMemory : memory
+    }
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -134,7 +151,7 @@ enum ImagePipeline {
     }
 
     static func memoryImage(for url: URL, maxPixel: CGFloat = 2000) -> UIImage? {
-        memory.object(forKey: cacheKey(url, maxPixel))
+        cache(for: maxPixel).object(forKey: cacheKey(url, maxPixel))
     }
 
     // ── Склейка одинаковых загрузок и кэш неудач ──
@@ -172,7 +189,8 @@ enum ImagePipeline {
             return (f, t)
         }
         let f = Flight()
-        let t: Task<UIImage, Error> = Task {
+        // detached: раскодирование не должно уходить на главный поток, даже если вызывающий — на MainActor.
+        let t: Task<UIImage, Error> = Task.detached(priority: .userInitiated) {
             defer { finishFlight(key, f) }
             return try await download(url, maxPixel: maxPixel, key: key)
         }
@@ -232,7 +250,7 @@ enum ImagePipeline {
             img = prepared ?? raw
         }
         let cost = Int(img.size.width * img.scale * img.size.height * img.scale * 4)
-        memory.setObject(img, forKey: cacheKey(url, maxPixel), cost: cost)
+        cache(for: maxPixel).setObject(img, forKey: cacheKey(url, maxPixel), cost: cost)
         return img
     }
 

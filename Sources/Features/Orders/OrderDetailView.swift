@@ -240,13 +240,17 @@ final class OrderDetailViewModel: ObservableObject {
         func part(_ v: Int) -> Int? { (1...5).contains(v) ? v : nil }
         do {
             // retryKey: повтор после обрыва уходит с тем же Idempotency-Key и теми же байтами тела.
-            try await API.shared.postVoid("api/v1/reviews",
+            let sent: ReviewRewardResp = try await API.shared.post("api/v1/reviews",
                 body: OrderReviewBody(orderId: id, rating: rating,
                                       ratingFood: part(food), ratingDelivery: part(delivery), ratingService: part(service),
                                       text: t.isEmpty ? nil : t, photos: b64.isEmpty ? nil : b64,
                                       mediaIds: (extras?.mediaIds).flatMap { $0.isEmpty ? nil : $0 },
                                       items: (extras?.likeItems).flatMap { $0.isEmpty ? nil : $0 }),
                 retryKey: true)
+            Haptics.success(); reviewSent = true
+            toast = ReviewRewardText.thanks(points: sent.rewardPoints) ?? "Спасибо за отзыв!"
+        } catch APIError.decoding {
+            // Отзыв принят (2xx), но тело ответа не разобралось — это успех, просто без суммы баллов.
             Haptics.success(); reviewSent = true; toast = "Спасибо за отзыв!"
         } catch let e as APIError where e.rejectStatus == 409 {
             if reviewAttemptUnknown {
@@ -1418,12 +1422,17 @@ struct OrderDetailView: View {
                     .background(YMColor.surface2, in: RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: YMRadius.control, style: .continuous)
                         .strokeBorder(YMColor.hairline, lineWidth: 1))
+                reviewRewardHint(o)
                 ReviewPhotosField(photos: $reviewPhotos, busy: vm.actionBusy) {
                     Haptics.warning(); vm.toast = "Одно фото не удалось прочитать"
                 }
                 ReviewExtrasField(extras: reviewExtras,
                                   dishes: reviewDishes(o),
                                   busy: vm.actionBusy || reviewExtras.uploading)
+                if let rewardLabel = ReviewRewardText.label(points: o.reviewRewardPoints, minLen: o.reviewRewardMinLen) {
+                    Text(rewardLabel)
+                        .font(YMFont.subhead).foregroundStyle(YMColor.accent)
+                }
                 Button {
                     Task {
                         await vm.sendReview(rating: reviewRating, food: reviewFood, delivery: reviewDelivery,
@@ -1450,6 +1459,14 @@ struct OrderDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YMSpace.lg)
         .ymCard(radius: YMForm.cardRadius)
+    }
+
+    /// Живой счётчик символов под полем отзыва (только если за отзыв есть баллы). Отправку не блокирует.
+    @ViewBuilder
+    private func reviewRewardHint(_ o: OrderDetail) -> some View {
+        if let hint = ReviewRewardText.counter(points: o.reviewRewardPoints, minLen: o.reviewRewardMinLen, text: reviewText) {
+            Text(hint).font(YMFont.caption).foregroundStyle(YMColor.muted)
+        }
     }
 
     /// Блюда заказа для «понравилось» (без повторов по product_id).

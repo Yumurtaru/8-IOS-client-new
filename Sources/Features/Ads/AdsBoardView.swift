@@ -712,20 +712,22 @@ struct AdGridCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                Rectangle().fill(YMColor.surface2)
-                // API.imageURL — сервер отдаёт путь от корня сайта, нужна база.
-                if let u = API.imageURL(ad.photoURL) {
-                    CachedAsyncImage(url: u, maxPixel: 700) { phase in
-                        if let img = phase.image { img.resizable().aspectRatio(contentMode: .fill) }
-                        else { Image(systemName: "photo").font(.system(size: 28)).foregroundStyle(YMColor.muted) }
+            // Рамка 4:3 задаётся прозрачным слоем, фото — в overlay: высота ячейки не прыгает при подгрузке.
+            Color.clear
+                .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                .background(YMColor.surface2)
+                .overlay {
+                    // API.imageURL — сервер отдаёт путь от корня сайта, нужна база.
+                    if let u = API.imageURL(ad.photoURL) {
+                        CachedAsyncImage(url: u, maxPixel: 700) { phase in
+                            if let img = phase.image { img.resizable().aspectRatio(contentMode: .fill) }
+                            else { Image(systemName: "photo").font(.system(size: 28)).foregroundStyle(YMColor.muted) }
+                        }
+                    } else {
+                        Image(systemName: "photo").font(.system(size: 28)).foregroundStyle(YMColor.muted)
                     }
-                } else {
-                    Image(systemName: "photo").font(.system(size: 28)).foregroundStyle(YMColor.muted)
                 }
-            }
-            .aspectRatio(4.0 / 3.0, contentMode: .fill)
-            .clipped()
+                .clipped()
             .overlay(alignment: .bottomTrailing) {
                 if (ad.photosCount ?? 0) > 1 {
                     Text("\(ad.photosCount ?? 0)")

@@ -57,7 +57,7 @@ struct PhotoPlaceholder: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .ymClip(radius: radius)
         // КРИТИЧНО. Картинка внутри — .scaledToFill(), то есть её РЕАЛЬНЫЙ размер
         // заметно больше рамки: квадратное фото товара в полосе 120pt по высоте
         // вылезает больше чем на сотню точек вверх и вниз. clipShape и clipped()
@@ -115,5 +115,16 @@ struct PhotoPlaceholder: View {
         // abs: отрицательный tone (id-заглушка) давал индекс < 0 — вылет.
         let pair = pool[abs(tone % pool.count)]
         return LinearGradient(colors: pair, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+private extension View {
+    /// Скругление фото; при радиусе 0 — обычная прямоугольная обрезка (дешевле маски со скруглением).
+    @ViewBuilder func ymClip(radius: CGFloat) -> some View {
+        if radius <= 0 {
+            self.clipped()
+        } else {
+            self.clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        }
     }
 }

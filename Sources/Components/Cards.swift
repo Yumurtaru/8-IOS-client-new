@@ -11,12 +11,22 @@ import SwiftUI
 /// фото 150pt, бейдж статуса «Открыто» (зелёный), ♡ 32×32 на blur,
 /// время доставки на blur, название 17/heavy, ★рейтинг, кухня/тег,
 /// цена золотом · «Доставка бесплатно».
-struct OrgCard: View {
+struct OrgCard: View, Equatable {
     let shop: Shop
     /// Индекс для детерминированного тона плейсхолдера (карусель/список разнообразны).
     var tone: Int = 0
-    @Binding var isFav: Bool
+    /// Значение, а не Binding: Binding нельзя сравнить (его get читает живое состояние экрана), а карточка
+    /// сравнивается через .equatable(), чтобы не перерисовываться при каждом пересчёте Главной.
+    let isFav: Bool
+    var onFav: (Bool) -> Void = { _ in }
     var onTap: () -> Void = {}
+
+    /// Замыкания не сравниваются: они вызывают методы экрана в момент нажатия. Тема — через @Environment.
+    static func == (a: OrgCard, b: OrgCard) -> Bool {
+        a.shop == b.shop && a.tone == b.tone && a.isFav == b.isFav
+    }
+
+    private var favBinding: Binding<Bool> { Binding(get: { isFav }, set: { onFav($0) }) }
 
     @Environment(\.colorScheme) private var scheme
 
@@ -75,7 +85,7 @@ struct OrgCard: View {
                     }
                     .overlay(alignment: .topTrailing) {
                         // В избранном → залитое красное сердечко.
-                        HeartButton(isFav: $isFav, size: 32, favColor: YMColor.statusCancel).padding(11)
+                        HeartButton(isFav: favBinding, size: 32, favColor: YMColor.statusCancel).padding(11)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if let t = timeText {
@@ -146,7 +156,7 @@ struct OrgCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(a11yLabel)
         .accessibilityHint("Открыть заведение")
-        .accessibilityAction(named: isFav ? "Убрать из избранного" : "В избранное") { isFav.toggle() }
+        .accessibilityAction(named: isFav ? "Убрать из избранного" : "В избранное") { onFav(!isFav) }
     }
 
     /// Голосовая подпись карточки: название, статус, рейтинг, время, способ получения.
@@ -164,7 +174,7 @@ struct OrgCard: View {
 
 /// Компактная карточка карусели «Популярное в городе» (146pt):
 /// фото 104pt, бейдж рейтинга на blur, ♡, название/тег.
-struct PopularCard: View {
+struct PopularCard: View, Equatable {
     let title: String
     var tag: String? = nil
     var rating: Double? = nil
@@ -176,8 +186,18 @@ struct PopularCard: View {
     var wholesaleLabel: String? = nil
     /// Цена за 100 г / 100 мл: мелкая обычная цена («560 ₽/кг») под крупной. nil — без строки.
     var unitPriceText: String? = nil
-    @Binding var isFav: Bool
+    /// Значение + колбэк вместо Binding (см. OrgCard): карточку можно сравнивать и не перерисовывать зря.
+    let isFav: Bool
+    var onFav: (Bool) -> Void = { _ in }
     var onTap: () -> Void = {}
+
+    static func == (a: PopularCard, b: PopularCard) -> Bool {
+        a.title == b.title && a.tag == b.tag && a.rating == b.rating && a.photoURL == b.photoURL
+            && a.tone == b.tone && a.priceText == b.priceText && a.wholesaleLabel == b.wholesaleLabel
+            && a.unitPriceText == b.unitPriceText && a.isFav == b.isFav
+    }
+
+    private var favBinding: Binding<Bool> { Binding(get: { isFav }, set: { onFav($0) }) }
 
     var body: some View {
         Button(action: { Haptics.light(); onTap() }) {
@@ -192,7 +212,7 @@ struct PopularCard: View {
                     }
                     .overlay(alignment: .topTrailing) {
                         // В избранном → залитое красное сердечко.
-                        HeartButton(isFav: $isFav, size: 26, favColor: YMColor.statusCancel).padding(7)
+                        HeartButton(isFav: favBinding, size: 26, favColor: YMColor.statusCancel).padding(7)
                     }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -232,7 +252,7 @@ struct PopularCard: View {
         .buttonStyle(CardPressStyle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(a11yLabel)
-        .accessibilityAction(named: isFav ? "Убрать из избранного" : "В избранное") { isFav.toggle() }
+        .accessibilityAction(named: isFav ? "Убрать из избранного" : "В избранное") { onFav(!isFav) }
     }
 
     /// Название, цена, оптовая цена, рейтинг — одной фразой для VoiceOver.

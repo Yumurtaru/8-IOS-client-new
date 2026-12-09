@@ -87,7 +87,7 @@ struct ParcelsListView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: YMSpace.md) {
+            LazyVStack(spacing: YMSpace.md) {
                 YMSegmented(options: ["all", "active", "closed"], selection: $filter,
                             title: { $0 == "all" ? "Все" : ($0 == "active" ? "В пути" : "Завершённые") })
                 if loading && items.isEmpty {

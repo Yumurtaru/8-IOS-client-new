@@ -477,7 +477,7 @@ func fetchShopMenu(slug: String, pages: ClosedRange<Int> = 1...20) async throws 
 
 struct OrgView: View {
     @StateObject private var vm: OrgViewModel
-    @StateObject private var cart = Cart.shared
+    @ObservedObject private var cart = Cart.shared
     @EnvironmentObject private var coord: NavCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
@@ -711,15 +711,10 @@ struct OrgView: View {
                                     label: "ОБЛОЖКА", radius: 0, tone: 0, maxPixel: ImagePipeline.screenMaxPixel)
                             }
                         } else {
-                            PhotoPlaceholder(
-                                url: API.imageURL(vm.detail?.cover ?? vm.detail?.banner ?? seedCover),
-                                // Подпись видна, когда у заведения нет обложки: служебное
-                                // «· ПАРАЛЛАКС» из макета человеку не показываем.
-                                label: "ОБЛОЖКА",
-                                radius: 0, tone: 0,
-                                maxPixel: ImagePipeline.screenMaxPixel
-                            )
-                            .scaleEffect(coverBreath ? 1.06 : 1.0)
+                            // Вход сравнивается по адресу: на каждом кадре параллакса картинка не пересоздаётся.
+                            OrgHeroImage(url: API.imageURL(vm.detail?.cover ?? vm.detail?.banner ?? seedCover))
+                                .equatable()
+                                .scaleEffect(coverBreath ? 1.06 : 1.0)
                         }
                     }
                     .frame(width: geo.size.width, height: heroHeight + stretch)
@@ -1186,6 +1181,7 @@ struct OrgView: View {
                     onMinus: { if let l = simpleLine(p.id) { cart.dec(l.key) } },
                     onInc: { if let l = simpleLine(p.id) { cart.inc(l.key) } }
                 )
+                .equatable()
             }
             .padding(.bottom, 14)
 
@@ -1305,6 +1301,7 @@ struct OrgView: View {
                         onMinus: { if let l = simpleLine(p.id) { cart.dec(l.key) } },
                         onInc: { if let l = simpleLine(p.id) { cart.inc(l.key) } }
                     )
+                    .equatable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if row.items.count == 1 { Color.clear.frame(maxWidth: .infinity) }
@@ -1964,11 +1961,33 @@ struct OrgView: View {
     }
 }
 
+/// Обложка заведения (фото): отдельный Equatable-вид, чтобы GeometryReader параллакса не пересоздавал её каждый кадр.
+struct OrgHeroImage: View, Equatable {
+    let url: URL?
+    var body: some View {
+        // Подпись видна, когда у заведения нет обложки: служебное «· ПАРАЛЛАКС» из макета человеку не показываем.
+        PhotoPlaceholder(url: url, label: "ОБЛОЖКА", radius: 0, tone: 0, maxPixel: ImagePipeline.screenMaxPixel)
+    }
+}
+
 // MARK: - ProductTile (плитка товара, редизайн этап 4, ТЗ 5.4)
 
 /// Белая карточка r20: квадратное фото на светло-серой плитке (вписано), метки в левом нижнем углу,
 /// название в 2 строки, цена слева и круглая «+» справа; у товара в корзине «+» превращается в «− N +».
-struct ProductTile: View {
+struct ProductTile: View, Equatable {
+    /// Сравниваем всё, что влияет на вид; замыкания не сравниваются (они читают корзину и состояние экрана
+    /// в момент нажатия через self, а не захватывают значения). Тема и размер шрифта — через @Environment,
+    /// их смена перерисовывает плитку независимо от ==.
+    static func == (a: ProductTile, b: ProductTile) -> Bool {
+        guard a.product == b.product, a.busy == b.busy, a.reduceMotion == b.reduceMotion else { return false }
+        switch (a.line, b.line) {
+        case (nil, nil): return true
+        case let (x?, y?):
+            return x.key == y.key && x.qty == y.qty && x.unit == y.unit && x.qtyFractional == y.qtyFractional
+                && x.qtyPresets == y.qtyPresets && x.qtyStep == y.qtyStep
+        default: return false
+        }
+    }
     @Environment(\.colorScheme) private var tileScheme
     let product: Product
     var line: CartLine? = nil
