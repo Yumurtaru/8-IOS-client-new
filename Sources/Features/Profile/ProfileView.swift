@@ -370,6 +370,8 @@ struct ProfileView: View {
         case .shopThreads:  ShopThreadsListView()
         case .shopThread(let id): ShopChatRoomView(threadId: id, initial: nil)
         case .giveaways:    GiveawaysView()
+        case .productAlerts: ProductAlertsView()
+        case .challenges:   ChallengesView()
         }
     }
 
@@ -535,6 +537,9 @@ struct ProfileView: View {
             divider
             menuRow(icon: "star.circle", label: "Бонусы") { path.append(ProfileRoute.bonuses) }
             divider
+            // Волна 2: челленджи «N заказов за M дней».
+            menuRow(icon: "target", label: "Задания") { path.append(ProfileRoute.challenges) }
+            divider
             menuRow(icon: "gift", label: "Подарочная карта") { path.append(ProfileRoute.gift) }
             divider
             menuRow(icon: "person.2", label: "Пригласить друга") { path.append(ProfileRoute.referral) }
@@ -578,6 +583,9 @@ struct ProfileView: View {
                 // «Избранное» переехало сюда из нижней вкладки: её место занял
                 // раздел объявлений.
                 menuRow(icon: "heart", label: "Избранное", detail: favCount > 0 ? "\(favCount)" : nil) { path.append(ProfileRoute.favorites) }
+                divider
+                // Волна 2: «Сообщить о снижении цены / о поступлении» — список подписок.
+                menuRow(icon: "bell.badge", label: "Подписки на товары") { path.append(ProfileRoute.productAlerts) }
             }
             loyaltyMenu
             if parcelSendShown || parcelCanSend || hasParcels || courierShown { parcelMenu }
@@ -1096,6 +1104,8 @@ struct ProfileView: View {
             }
         case .myAds: path.append(ProfileRoute.myAds)
         case .giveaways: path.append(ProfileRoute.giveaways)
+        // Волна 2: push type=challenge — экран «Задания».
+        case .challenges: path.append(ProfileRoute.challenges)
         // Круг Т: push «Пост скрыт из ленты» — «Мои посты» (там видна причина); как Android Push.kt:510.
         case .cityMyPosts: path.append(ProfileRoute.cityMyPosts)
         case .cityFeed: openCityFeedRoot()
@@ -1151,7 +1161,7 @@ enum PurchaseLive {
 }
 
 enum ProfilePushIntent {
-    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData, adThread(Int), shopThread(Int), myAds, giveaways, cityFeed, cityMyPosts }   // Круг Т: cityFeed — лента (yumurta://feed), cityMyPosts — push «Пост скрыт»
+    enum Screen { case wallet, support, bonuses, notifications, parcel(Int), parcelNew, courier, ticket(Int), purchase(Int), myReservations, returns, cityPost(Int), giftOpen(Int), chatRoom(Int, Int, Int), myData, adThread(Int), shopThread(Int), myAds, giveaways, cityFeed, cityMyPosts, challenges }   // Волна 2: challenges — push «Задание» (открывает экран заданий). Круг Т: cityFeed — лента (yumurta://feed), cityMyPosts — push «Пост скрыт»
     static let note = Notification.Name("ym.profilePushIntent")
     private static var pending: (screen: Screen, at: Date)?
 
@@ -1192,6 +1202,8 @@ private enum ProfileRoute: Hashable {
     case shopThread(Int)  // Круг Н: переписка с заведением (push shop_message)
     case giveaways        // Круг И: «Розыгрыши»
     case about            // kM_ios_promos: «О Yumurta»
+    case productAlerts    // Волна 2: «Подписки на товары»
+    case challenges       // Волна 2: «Задания» (челленджи)
 }
 
 /// Опция темы ↔ значение @AppStorage(AppStorageKey.theme) ("system"|"light"|"dark").

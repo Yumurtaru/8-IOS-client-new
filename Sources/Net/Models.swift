@@ -283,6 +283,10 @@ struct Banner: Codable, Identifiable {
     let id: Int; let imageWebp: String?; let title: String?; let link: String?
     /// П-95: превью 200 px; nil — нет поля / превью нет, берём image_webp.
     var imageThumb: String? = nil
+    /// Волна 2: баннер оплачен магазином (is_ad), подпись «Реклама · …» (ad_label), маркировка ОРД (erid). Нет полей — nil.
+    @LenientBool var isAd: Bool?
+    @LenientText var adLabel: String?
+    @LenientText var erid: String?
     var image: String? { imageWebp }
 }
 struct Category: Codable, Identifiable, Hashable {
@@ -349,6 +353,11 @@ struct Shop: Codable, Identifiable, Hashable {
     var pauseReason: String?
     /// П-68: срок паузы unix-секундами (nil — бессрочно или без паузы).
     @LenientInt var pauseUntilTs: Int?
+    /// Волна 2 (продвижение с оплатой за заказ): заведение показано на рекламном месте списка.
+    /// sponsored — да/нет, ad_label — «Реклама · <юр. имя>», erid — маркировка ОРД. Нет полей (старый сервер) — nil.
+    @LenientBool var sponsored: Bool?
+    @LenientText var adLabel: String?
+    @LenientText var erid: String?
 }
 // Категория организации (магазин/услуга). Ключи snake_case декодируются авто-конвертером — CodingKeys НЕ добавляем.
 struct OrgCategory: Codable, Identifiable, Hashable {
@@ -651,6 +660,9 @@ struct ProductDetail: Codable, Identifiable {
     @LenientDecimal var pricePer100: Decimal?
     @LenientDecimal var priceOldPer100: Decimal?
     var per100Label: String?
+    /// Волна 2: человек подписан на «снижение цены» / «поступление» (у гостя false; нет поля — nil).
+    @LenientBool var priceAlert: Bool?
+    @LenientBool var waitlist: Bool?
 }
 struct ModifierGroup: Codable, Identifiable {
     let id: Int; let name: String?; let type: String?; @LenientBool var isRequired: Bool?

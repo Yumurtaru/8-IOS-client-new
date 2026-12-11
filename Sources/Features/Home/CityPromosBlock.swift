@@ -84,6 +84,10 @@ struct CityPromosBlock: View {
             if !until.isEmpty {
                 Text(until).font(YMFont.caption).foregroundStyle(YMColor.muted)
             }
+            // Волна 2: расстояние («850 м», «1,2 км») — только если сервер его прислал.
+            if let dist = CityPromoDistance.text(s.distanceM) {
+                Text(dist).font(YMFont.caption).foregroundStyle(YMColor.muted)
+            }
             Spacer(minLength: 0)
         }
         .padding(12)
@@ -130,7 +134,10 @@ struct CityPromosBlock: View {
         // Круг У: другой город — акции прежнего скрываем сразу, до ответа.
         if itemsCity != cid { items = [] }
         // Новая лёгкая ручка; nil — старый сервер / сбой → прежний путь через карту.
-        if let fresh = await CityPromosAPI.fetch(cityId: cid, limit: 12) {
+        // Волна 2: координаты адреса доставки, если они известны (гость / нет точки — как раньше).
+        let geo = await DeliveryGeo.resolve()
+        if Task.isCancelled { return }
+        if let fresh = await CityPromosAPI.fetch(cityId: cid, limit: 12, lat: geo?.lat, lng: geo?.lng) {
             if Task.isCancelled { return }
             items = fresh
             itemsCity = cid

@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // П-24 №6 (А62): push прежнего аккаунта на этом телефоне не показываем.
         let info = notification.request.content.userInfo
         if Self.isForeign(info) { completionHandler([]); return }
+        // Волна 2: личный промокод из пуша (data.promo_code) — запомнить для оформления.
+        PendingPromoCode.remember(from: info)
         // Волна 4313: открытые деталь заказа / чат по нему перечитываются сразу,
         // а не ждут своего опроса.
         if let id = Self.buyerOrderId(info) {
@@ -268,6 +270,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // П-24 №6: чужой push (прежний аккаунт) — просто открываем приложение,
         // без перехода к чужому заказу или чату.
         if Self.isForeign(userInfo) { return }
+        // Волна 2: личный промокод из пуша (data.promo_code) — запомнить для оформления.
+        PendingPromoCode.remember(from: userInfo)
         // Текст уведомления тоже в ключе: два разных сообщения чата по одному
         // заказу за 5 с раньше склеивались в одно. Дубль одного push совпадает.
         let alert = (userInfo["aps"] as? [String: Any])?["alert"]
@@ -551,6 +555,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // До ветки order_id: иначе тап открыл бы карточку заказа.
         if type == "review_reward" {
             return profileScreen(.bonuses, fromProfile: fromProfile)
+        }
+        // Волна 2: задание-челлендж («Остался 1 заказ…», «Задание выполнено») — экран «Задания». До ветки order_id.
+        if type == "challenge" {
+            return profileScreen(.challenges, fromProfile: fromProfile)
         }
         if let id = orderId, id > 0 {
             return {

@@ -167,7 +167,7 @@ final class ListingViewModel: ObservableObject {
         let list: [Address] = (try? await API.shared.list("api/v1/profile/addresses")) ?? []
         let pick = list.first { $0.isDefaultBool && $0.lat != nil && $0.lng != nil }
             ?? list.first { $0.lat != nil && $0.lng != nil }
-        if let a = pick, let la = a.lat, let ln = a.lng { geo = (la, ln) }
+        if let a = pick, let la = a.lat, let ln = a.lng { geo = (la, ln); DeliveryGeo.remember(lat: la, lng: ln) }
     }
 
     func load() async {
@@ -623,7 +623,8 @@ struct OrgListRow: View {
     }
 
     var body: some View {
-        Button(action: onTap) {
+        // Волна 2: тап по спонсорскому заведению — ads/click (fire-and-forget), затем обычный переход.
+        Button(action: { AdsClick.tapped(shop, placement: "shops"); onTap() }) {
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomLeading) {
                     // Слот 76 pt (228 px на @3x): баннер приходит вариантом 1200 px —
@@ -666,7 +667,9 @@ struct OrgListRow: View {
                     }
                     // Паритет с Android: платное продвижение помечаем «Реклама» —
                     // сервер ставит такие заведения первыми (is_promoted).
-                    if (shop.isPromoted ?? 0) == 1 {
+                    if let ad = shop.sponsoredLabel {
+                        SponsoredBadge(text: ad)
+                    } else if (shop.isPromoted ?? 0) == 1 {
                         StatusPill(text: "Реклама", kind: .pending, solid: false)
                     }
                     HStack(spacing: 8) {

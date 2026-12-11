@@ -531,6 +531,16 @@ struct ProductView: View {
             }
             .padding(.top, 6)
 
+            // Волна 2: колокольчик «Сообщить о снижении цены» / «о поступлении» — в прокручиваемой
+            // части, а не в закреплённой нижней панели (не отнимает высоту у кнопки «В корзину»).
+            if let d = vm.detail {
+                ProductAlertButton(productId: d.id, unavailable: isStopped,
+                                   initialPriceAlert: d.priceAlert ?? false,
+                                   initialWaitlist: d.waitlist ?? false,
+                                   onNeedLogin: { showAuth = true },
+                                   onError: { favError = $0 })
+            }
+
             // Описание: 3 строки + «Всё описание».
             if let desc = descText, !desc.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {

@@ -20,6 +20,8 @@ struct OrgCard: View, Equatable {
     let isFav: Bool
     var onFav: (Bool) -> Void = { _ in }
     var onTap: () -> Void = {}
+    /// Волна 2: где стоит карточка — для POST ads/click у спонсорского заведения (home | shops | search).
+    var adPlacement: String = "home"
 
     /// Замыкания не сравниваются: они вызывают методы экрана в момент нажатия. Тема — через @Environment.
     static func == (a: OrgCard, b: OrgCard) -> Bool {
@@ -69,7 +71,7 @@ struct OrgCard: View, Equatable {
     }
 
     var body: some View {
-        Button(action: { Haptics.light(); onTap() }) {
+        Button(action: { Haptics.light(); AdsClick.tapped(shop, placement: adPlacement); onTap() }) {
             VStack(alignment: .leading, spacing: 0) {
                 // ── Фото + оверлеи ──
                 PhotoPlaceholder(url: photoURL, label: "ОБЛОЖКА", radius: 0, tone: tone, maxPixel: ImagePipeline.screenMaxPixel)
@@ -96,7 +98,12 @@ struct OrgCard: View, Equatable {
                     // не было вовсе: сервер отдаёт is_promoted, а бейджа не
                     // рисовал никто (на Android и на сайте он есть).
                     .overlay(alignment: .bottomLeading) {
-                        if (shop.isPromoted ?? 0) == 1 {
+                        // Волна 2: спонсорское заведение (оплата за заказ) — «Реклама · <юр. имя>».
+                        if let ad = shop.sponsoredLabel {
+                            SponsoredBadge(text: ad)
+                                .frame(maxWidth: 210, alignment: .leading)
+                                .padding(12)
+                        } else if (shop.isPromoted ?? 0) == 1 {
                             Text("Реклама")
                                 .ymFont(10, weight: .bold)
                                 .foregroundStyle(.white)

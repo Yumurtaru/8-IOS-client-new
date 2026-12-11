@@ -137,6 +137,7 @@ final class Session: ObservableObject {
         Task { @MainActor in CartV2Menu.clear() }   // Круг Ц: меню заведений прежнего аккаунта — из памяти
         OfflineCache.shared.clearAll()   // списки и профиль прежнего аккаунта не должны пережить выход
         accountEpoch += 1
+        DeliveryGeo.reset()   // Волна 2: координаты адреса прежнего человека («Акции рядом») не переживают выход
         token = nil
         TokenStore.clear()
         AppleSignInState.forget()   // П-110: Apple user id прежнего входа не переживает выход

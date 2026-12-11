@@ -58,6 +58,9 @@ struct BonusesView: View {
             LazyVStack(alignment: .leading, spacing: YMSpace.md) {
                 heroCard
 
+                // Волна 2: «Задания» (челленджи «N заказов за M дней»). Нет заданий / старый сервер — блока нет.
+                ChallengesList(standalone: false)
+
                 if !balances.isEmpty {
                     Text("Баланс по магазинам")
                         .font(YMFont.title3)

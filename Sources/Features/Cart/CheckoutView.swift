@@ -428,6 +428,20 @@ struct CheckoutView: View {
         return max(0, subtotal + effectiveDelivery + serviceFee + tipAmount - discountAll - pointsSpent)
     }
 
+    /// Волна 2: тап по чипу личного кода.
+    private func pickPersonalCode(_ code: String) {
+        guard appliedCode == nil, !checkingCode else { return }
+        promoInput = code
+        Task { await applyCode(code) }
+    }
+
+    /// Волна 2: код из пуша (data.promo_code) — подставить и применить, если поле пустое.
+    private func applyPendingPromo() {
+        guard appliedCode == nil, promoInput.isEmpty, let c = PendingPromoCode.take() else { return }
+        promoInput = c
+        Task { await applyCode(c) }
+    }
+
     /// Проверить/применить промокод. silent — перепроверка после изменения корзины.
     private func applyCode(_ raw: String, silent: Bool = false) async {
         let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -880,6 +894,7 @@ struct CheckoutView: View {
         // После карточки: только тогда известно, есть ли у заведения зоны (адрес без
         // координат у заведения без зон тоже считается).
         await quoteDelivery()
+        await MainActor.run { applyPendingPromo() }
     }
 
     private func loadShopIfAny(_ slug: String?) async {
@@ -1411,6 +1426,8 @@ struct CheckoutView: View {
                 Text(m).font(YMFont.caption)
                     .foregroundStyle(appliedCode != nil ? YMColor.accent : YMColor.statusCancel)
             }
+            // Волна 2: личные коды (CART-/BACK-/BDAY-) чипами — тап применяет.
+            PersonalPromoChips(applied: appliedCode, busy: checkingCode) { code in pickPersonalCode(code) }
         }
         // Промокод в черновик пишет onChange(draftSnapshot) на корне экрана.
     }

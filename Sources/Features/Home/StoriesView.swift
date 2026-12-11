@@ -54,7 +54,9 @@ struct StoriesView: View {
                         ForEach(Array(banners.enumerated()), id: \.element.id) { idx, b in
                             StoryCircle(banner: b, tone: idx) {
                                 Haptics.light(); openIndex = idx
+                                BannerEvents.sendClick(b.id)   // Волна 2: тап по баннеру
                             }
+                            .trackBannerView(b.id)   // Волна 2: ≥ 50 % на экране ≥ 1 с — показ
                         }
                     }
                     .padding(.horizontal, YMSpace.xl)
@@ -132,6 +134,13 @@ private struct StoryCircle: View {
                     .foregroundStyle(YMColor.muted)
                     .lineLimit(1)
                     .frame(width: 66)
+                // Волна 2: маркировка рекламы под подписью (полная подпись и erid — в просмотре).
+                if banner.adText != nil {
+                    Text("Реклама")
+                        .ymFont(9, weight: .semibold)
+                        .foregroundStyle(YMColor.muted)
+                        .frame(width: 66)
+                }
             }
         }
         .buttonStyle(CardPressStyle())
@@ -262,6 +271,18 @@ private struct StoriesPlayer: View {
                 }
                 Spacer()
 
+                // Волна 2: маркировка рекламы — «Реклама · Магазин» и erid; нет полей — ничего.
+                if let ad = current?.adText {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ad).ymFont(12, weight: .semibold).foregroundStyle(.white.opacity(0.85))
+                        if let e = current?.eridText {
+                            Text("erid: \(e)").ymFont(11, weight: .regular).foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, YMSpace.sm)
+                }
+
                 // Кнопка «Подробнее» — если у баннера есть ссылка.
                 // Только веб-ссылки и ссылки самого приложения — не произвольные схемы.
                 if let url = storyURL(current?.link) {
@@ -290,6 +311,12 @@ private struct StoriesPlayer: View {
             }
         }
         .onAppear { startTimer() }
+        // Волна 2: кадр на весь экран ≥ 1 с — показ баннера (раз за запуск на баннер).
+        .task(id: index) {
+            let i = index
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if !Task.isCancelled, banners.indices.contains(i) { BannerEvents.sendView(banners[i].id) }
+        }
         // Страховка (как Android: delay(2000) → frameReady): картинка не ответила — через 2 с кадр считается готовым.
         .task(id: index) {
             let i = index

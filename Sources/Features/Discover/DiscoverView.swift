@@ -679,7 +679,7 @@ private struct SearchSection: View {
     }
 
     private func orgResultRow(_ s: Shop, tone: Int) -> some View {
-        Button { rememberQuery(); go(.shop(s)) } label: {
+        Button { rememberQuery(); AdsClick.tapped(s, placement: "search"); go(.shop(s)) } label: {
             HStack(spacing: YMSpace.md) {
                 PhotoPlaceholder(url: API.thumbURL(s.logoThumb, s.logo ?? s.cover), label: "ЛОГО", radius: 12, tone: tone)
                     .frame(width: 44, height: 44)
@@ -687,6 +687,10 @@ private struct SearchSection: View {
                     Text(s.name ?? "—").ymFont(14, weight: .bold).foregroundStyle(YMColor.text).lineLimit(1)
                     if let cat = s.category, !cat.isEmpty {
                         Text(cat).ymFont(12, weight: .regular).foregroundStyle(YMColor.muted).lineLimit(1)
+                    }
+                    // Волна 2: спонсорское заведение — «Реклама · <юр. имя>».
+                    if let ad = s.sponsoredLabel {
+                        SponsoredBadge(text: ad)
                     }
                 }
                 Spacer(minLength: 8)
